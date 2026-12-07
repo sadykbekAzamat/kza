@@ -2,6 +2,9 @@
 //! when compiled to a native executable (`kzrunb build`): the same output, the same error
 //! messages, the same exit code.
 //!
+//! Native programs run with `KZA_GC_STRESS=1`, which makes the garbage collector run before
+//! every allocation: a block freed while still in use shows up as a wrong result.
+//!
 //! These tests need a C compiler. Without one they are skipped, unless the environment
 //! variable `KZA_REQUIRE_CC` is set (CI sets it, so the tests cannot pass silently there).
 
@@ -85,13 +88,20 @@ fn build(source_path: &Path, name: &str) -> Option<PathBuf> {
     Some(exe)
 }
 
+/// Runs a native program, collecting garbage before every allocation.
+fn native(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.env("KZA_GC_STRESS", "1");
+    command
+}
+
 /// Runs the program at `path` both ways and compares the results.
 fn same_behaviour_at(path: &Path, name: &str, input: &str) {
     let interpreted = outcome_with_input(kzrunb().arg("run").arg(path), input);
     let Some(exe) = build(path, name) else {
         return;
     };
-    let native = outcome_with_input(&mut Command::new(&exe), input);
+    let native = outcome_with_input(&mut native(&exe), input);
     assert_eq!(
         native, interpreted,
         "{name}: native and interpreted runs differ"
@@ -616,6 +626,85 @@ fn closure_errors() {
     }
 }
 
+/// How many iterations `garbage_is_collected` runs.
+const GC_LOOPS: u64 = 2_000_000;
+
+/// A long loop makes new strings, lists, objects and closures every iteration, while a chain
+/// of objects grows on the side. Collected properly, the program allocates hundreds of
+/// megabytes but its heap stays small, and the chain survives every collection intact.
+#[test]
+fn garbage_is_collected() {
+    let path = work_dir().join("garbage.kza");
+    let source = r#"
+сынып Жазба {
+    аты: мәтін;
+    сандар: тізім<бүтін>;
+    конструктор(аты: мәтін, n: бүтін) {
+        бұл.аты = аты;
+        бұл.сандар = [n, n + 1];
+    }
+}
+сынып Түйін {
+    мән: бүтін;
+    келесі: Түйін;
+    конструктор(мән: бүтін, келесі: Түйін) {
+        бұл.мән = мән;
+        бұл.келесі = келесі;
+    }
+}
+функция қосқыш(n: бүтін): функция(бүтін): бүтін {
+    функция қос(x: бүтін): бүтін { қайтар x + n; }
+    қайтар қос;
+}
+айнымалы жалпы = 0;
+айнымалы тізбек: Түйін = бос;
+үшін i ішінде 0..LOOPS {
+    тұрақты жол = "жол " + i;
+    тұрақты жазба = жаңа Жазба(жол, i);
+    тұрақты ф = қосқыш(i);
+    жалпы = жалпы + ұзындық(жазба.аты) + жазба.сандар[1] + ф(1);
+    егер i % 1000 == 0 {
+        тізбек = жаңа Түйін(i, тізбек);
+    }
+}
+айнымалы тізбек_қосындысы = 0;
+айнымалы т = тізбек;
+әзірге т != бос {
+    тізбек_қосындысы = тізбек_қосындысы + т.мән;
+    т = т.келесі;
+}
+жаз(жалпы, тізбек_қосындысы);
+"#
+    .replace("LOOPS", &GC_LOOPS.to_string());
+    fs::write(&path, source).unwrap();
+    let Some(exe) = build(&path, "garbage") else {
+        return;
+    };
+    let result = outcome(Command::new(&exe).env("KZA_GC_STATS", "1"));
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+
+    // Each iteration adds the length of "жол <i>" (4 characters and the digits of i), i + 1
+    // from the list and i + 1 from the closure.
+    let total: u64 = (0..GC_LOOPS)
+        .map(|i| 4 + i.to_string().len() as u64 + 2 * (i + 1))
+        .sum();
+    let chain: u64 = (0..GC_LOOPS).step_by(1000).sum();
+    assert_eq!(result.stdout, format!("{total} {chain}\n"));
+
+    // "kza gc: collections N, allocated A bytes, peak heap P bytes"
+    let numbers: Vec<u64> = result
+        .stderr
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    let [collections, allocated, peak] = numbers[..] else {
+        panic!("unexpected statistics: {}", result.stderr);
+    };
+    assert!(collections > 10, "{}", result.stderr);
+    assert!(allocated > 300 << 20, "{}", result.stderr);
+    assert!(peak < 64 << 20, "{}", result.stderr);
+}
+
 /// The start of an executable for each system: Windows (`MZ`), Linux (ELF), macOS (64-bit
 /// Mach-O, little-endian).
 const MAGIC: [(&str, &[u8]); 3] = [
@@ -689,7 +778,7 @@ fn cross_compiled_for_this_machine_behaves_the_same() {
         return;
     }
     let interpreted = outcome(kzrunb().arg("run").arg(&source));
-    assert_eq!(outcome(&mut Command::new(&exe)), interpreted);
+    assert_eq!(outcome(&mut native(&exe)), interpreted);
 }
 
 #[test]

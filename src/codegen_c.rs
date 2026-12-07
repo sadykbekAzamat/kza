@@ -24,6 +24,10 @@
 //!
 //! Function values are `kza_fn *`: a "trampoline" with one calling convention for every
 //! function of a type, the environment, and the object of a method taken as a value.
+//!
+//! Memory: the runtime's garbage collector finds live values by scanning the stack and the
+//! registers, so the generated code needs no bookkeeping. The generator only writes
+//! `kza_mark_globals`, which shows the collector the global variables that hold pointers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -122,12 +126,19 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         writeln!(structs, "}};").unwrap();
     }
 
+    // Globals, and the function that shows the garbage collector the ones holding pointers.
     let mut globals = String::new();
+    let mut mark_globals = String::from("static void kza_mark_globals(void) {\n");
     for (i, global) in module.globals.iter().enumerate() {
         let ty = c_type(&global.ty);
         writeln!(globals, "static {ty} g{i}; /* {} */", comment(&global.name)).unwrap();
         writeln!(globals, "static bool g{i}_set;").unwrap();
+        if holds_pointers(&global.ty) {
+            writeln!(mark_globals, "    kza_mark_range(&g{i}, sizeof g{i});").unwrap();
+        }
     }
+    mark_globals.push_str("}\n");
+    globals.push_str(&mark_globals);
 
     let mut c = String::new();
     writeln!(
@@ -159,7 +170,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
     }
     writeln!(
         c,
-        "int main(void) {{\n    kza_init();\n    {}();\n    kza_finish();\n    return 0;\n}}",
+        "int main(void) {{\n    return kza_main({});\n}}",
         fn_name(MAIN)
     )
     .unwrap();
@@ -215,6 +226,17 @@ fn c_type(ty: &Type) -> String {
         Type::Function(_) => "kza_fn *".into(),
         // A built-in function or a class as a value carries no data: its type says it all.
         Type::Builtin(_) | Type::Class(_) => "char".into(),
+        Type::Error => unreachable!("checked modules have no error types"),
+    }
+}
+
+/// Whether a value of this type may point to memory the garbage collector manages.
+fn holds_pointers(ty: &Type) -> bool {
+    match ty {
+        Type::Str | Type::List(_) | Type::Object(_) | Type::Function(_) => true,
+        Type::Int | Type::Float | Type::Bool | Type::Null | Type::Builtin(_) | Type::Class(_) => {
+            false
+        }
         Type::Error => unreachable!("checked modules have no error types"),
     }
 }

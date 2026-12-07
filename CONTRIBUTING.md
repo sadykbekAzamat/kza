@@ -81,6 +81,16 @@ locally; CI sets `KZA_REQUIRE_CC=1` so they always run there. The cross-compilat
 (`cargo test --test native cross`) need Zig: run `cargo run -- setup` once. CI builds every
 example on macOS for Windows and Linux and runs the programs on those systems.
 
+Native programs manage memory with a conservative mark-and-sweep garbage collector
+(`runtime/kza_runtime.c`, section "memory"). It finds live values by scanning the stack, the
+registers and the program's global variables (`kza_mark_globals`, written by the code
+generator), so generated code needs no bookkeeping. Two rules keep it correct: allocate every
+program value with `kza_alloc` (or `kza_alloc_text` for text, which never holds pointers),
+never with `malloc`; and keep pointers as plain pointers, never hidden in some other form.
+`tests/native.rs` runs every program with `KZA_GC_STRESS=1`, which collects before every
+allocation and spoils freed memory, so a value freed too early shows up as a test failure.
+`KZA_GC_STATS=1` prints how much a program allocated and the largest its heap grew.
+
 If you add a keyword or a built-in function, also add it to
 `editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.
 

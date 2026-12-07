@@ -93,9 +93,9 @@ is about 30–80 KB and needs nothing else to run.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
 runs about 100 times faster. Every language feature is supported: lists, classes, function
-values and closures included. One limit for now: compiled programs do not free memory yet
-(garbage collection is on the roadmap), so a long-running program that creates many strings,
-lists or objects keeps growing.
+values and closures included. Memory is managed automatically: a garbage collector built into
+the program frees strings, lists and objects that are no longer used, so a long-running loop
+keeps using the same small amount of memory.
 
 ## Editor support
 
@@ -260,7 +260,7 @@ The compiler is written in Rust with no external dependencies.
 **Phase 3 — Native compiler (KZA → C → native executable)**
 - [x] Typed intermediate representation (KIR)
 - [x] C code generation and `kzrunb build`: the whole language, closures included
-- [ ] Memory management (garbage collection)
+- [x] Memory management (garbage collection)
 - [x] Building for another OS (`--target windows`) without installing a C compiler
 - [ ] Exceptions
 

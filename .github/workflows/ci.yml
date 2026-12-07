@@ -82,6 +82,9 @@ jobs:
           path: cross
       - name: Run and compare with the interpreter
         shell: bash
+        env:
+          # Collect garbage before every allocation, so that the collector is exercised here.
+          KZA_GC_STRESS: "1"
         run: |
           cd cross
           for expected in *.expected; do

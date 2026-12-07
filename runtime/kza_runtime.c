@@ -8,6 +8,7 @@
  *   KZA_MSG_DIV_ZERO, KZA_MSG_OVERFLOW, KZA_MSG_DEPTH, KZA_MSG_INDEX, KZA_MSG_RANGE,
  *   KZA_MSG_FLOAT_TO_INT, KZA_MSG_STR_TO_INT, KZA_MSG_STR_TO_FLOAT
  *   KZA_WORD_TRUE, KZA_WORD_FALSE, KZA_WORD_NULL
+ * and, after it, `kza_mark_globals` (see "memory" below).
  * The Kazakh texts arrive as escaped UTF-8, so this file stays ASCII and every C compiler
  * reads it the same way.
  *
@@ -36,6 +37,7 @@ static const char KZA_MSG_STR_TO_FLOAT[] = "\" cannot become a float";
 static const char KZA_WORD_TRUE[] = "true";
 static const char KZA_WORD_FALSE[] = "false";
 static const char KZA_WORD_NULL[] = "null";
+static void kza_mark_globals(void) {}
 #endif
 
 #ifdef _WIN32
@@ -53,6 +55,7 @@ static const char KZA_WORD_NULL[] = "null";
 #include <float.h>
 #include <inttypes.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -62,10 +65,20 @@ static const char KZA_WORD_NULL[] = "null";
 
 #if defined(__GNUC__) || defined(__clang__)
 #define KZA_NORETURN __attribute__((noreturn))
+#define KZA_NOINLINE __attribute__((noinline))
+/* The collector reads every word of the stack, including what AddressSanitizer guards. */
+#define KZA_NO_ASAN __attribute__((no_sanitize_address))
+typedef uintptr_t __attribute__((may_alias)) kza_word;
 #elif defined(_MSC_VER)
 #define KZA_NORETURN __declspec(noreturn)
+#define KZA_NOINLINE __declspec(noinline)
+#define KZA_NO_ASAN
+typedef uintptr_t kza_word;
 #else
 #define KZA_NORETURN
+#define KZA_NOINLINE
+#define KZA_NO_ASAN
+typedef uintptr_t kza_word;
 #endif
 
 /* ------------------------------------------------------------------ errors */
@@ -136,22 +149,297 @@ KZA_NORETURN static void kza_fail(const char *title, const char *message, int li
     exit(1);
 }
 
+/* ------------------------------------------------------------------ memory */
+
+/*
+ * Garbage collection: a conservative mark-and-sweep collector.
+ *
+ * Every string, list, object, frame and function value comes from `kza_alloc`. When enough
+ * has been allocated since the last collection, `kza_gc` marks every object the program can
+ * still reach and frees the rest. The roots are the machine stack (from the current function
+ * up to `main`), the registers and the program's global variables (`kza_mark_globals`, which
+ * the code generator writes). "Conservative": any word that looks like an address inside an
+ * object keeps it alive, so the generated code needs no bookkeeping. A number that happens to
+ * look like an address may keep some garbage, but an object in use is never freed.
+ *
+ * Small objects live in 64 KB pages of equal-sized slots; a free slot is on its size class's
+ * free list. A larger object gets a "page" of its own. Pages are few, so finding the object
+ * an address points into is a binary search over pages and a division.
+ *
+ * Environment variables, for testing: KZA_GC_STRESS=1 collects before every allocation and
+ * spoils freed objects; KZA_GC_STATS=1 prints, at the end, how much was allocated and the
+ * largest the heap grew.
+ */
+
+#define KZA_PAGE_BYTES ((size_t)64 << 10)
+#define KZA_MIN_THRESHOLD ((size_t)8 << 20)
+#define KZA_USED 1
+#define KZA_MARKED 2
+
+/* Slot sizes; anything larger gets its own page. Multiples of 16, so every slot is aligned
+ * for any C type. */
+static const size_t kza_class_size[] = {16,  32,  48,  64,  80,  96,   128,  160,  192,
+                                        256, 320, 384, 512, 768, 1024, 1536, 2048};
+#define KZA_CLASSES (sizeof kza_class_size / sizeof kza_class_size[0])
+
+typedef struct {
+    char *start;
+    size_t slot;  /* bytes per slot */
+    size_t count; /* slots: 1 for a large object */
+    size_t span;  /* bytes of memory: count * slot */
+    int cls;      /* size class, -1 for a large object */
+    char atomic;  /* holds no pointers (text), so marking does not look inside */
+    unsigned char flags[];  /* per slot: KZA_USED, KZA_MARKED */
+} kza_page;
+
+typedef struct kza_free_slot {
+    struct kza_free_slot *next;
+    kza_page *page;
+} kza_free_slot;
+
+typedef struct {
+    char *start;
+    size_t size;
+} kza_span;
+
+static kza_page **kza_pages;
+static size_t kza_page_count, kza_page_cap;
+static kza_free_slot *kza_free[2][KZA_CLASSES]; /* [atomic][class] */
+static size_t kza_heap_bytes;   /* memory in pages now */
+static size_t kza_since_gc;     /* allocated since the last collection */
+static size_t kza_gc_threshold = KZA_MIN_THRESHOLD;
+static size_t kza_gc_count, kza_peak_bytes;
+static uint64_t kza_total_bytes;
+static int kza_gc_stress;
+static char *kza_stack_bottom;  /* an address in `main`, above every KZA stack frame */
+static uintptr_t kza_heap_lo, kza_heap_hi;
+static kza_span *kza_mark_stack;
+static size_t kza_mark_len, kza_mark_cap;
+
+static void kza_mark_globals(void); /* generated: marks the program's global variables */
+
+KZA_NORETURN static void kza_out_of_memory(void) {
+    fflush(stdout);
+    fputs("kza: out of memory\n", stderr);
+    exit(1);
+}
+
+static void *kza_malloc(size_t size) {
+    void *p = malloc(size);
+    if (!p) kza_out_of_memory();
+    return p;
+}
+
+static void kza_push_free(kza_page *page, size_t index) {
+    kza_free_slot *slot = (kza_free_slot *)(page->start + index * page->slot);
+    slot->next = kza_free[(int)page->atomic][page->cls];
+    slot->page = page;
+    kza_free[(int)page->atomic][page->cls] = slot;
+}
+
+static kza_page *kza_new_page(int cls, size_t slot, char atomic) {
+    size_t count = cls < 0 ? 1 : KZA_PAGE_BYTES / slot, i;
+    kza_page *page = (kza_page *)kza_malloc(sizeof(kza_page) + count);
+    page->start = (char *)kza_malloc(count * slot);
+    page->slot = slot;
+    page->count = count;
+    page->span = count * slot;
+    page->cls = cls;
+    page->atomic = atomic;
+    memset(page->flags, 0, count);
+    if (kza_page_count == kza_page_cap) {
+        kza_page_cap = kza_page_cap ? kza_page_cap * 2 : 64;
+        kza_pages = (kza_page **)realloc(kza_pages, kza_page_cap * sizeof(kza_page *));
+        if (!kza_pages) kza_out_of_memory();
+    }
+    kza_pages[kza_page_count++] = page;
+    kza_heap_bytes += page->span;
+    if (kza_heap_bytes > kza_peak_bytes) kza_peak_bytes = kza_heap_bytes;
+    if (cls >= 0) {
+        for (i = count; i-- > 0;) kza_push_free(page, i);
+    }
+    return page;
+}
+
+static int kza_page_order(const void *a, const void *b) {
+    uintptr_t x = (uintptr_t)(*(kza_page *const *)a)->start;
+    uintptr_t y = (uintptr_t)(*(kza_page *const *)b)->start;
+    return x < y ? -1 : x > y;
+}
+
+/* Marks the object that `addr` points into, if any. */
+static void kza_mark_address(uintptr_t addr) {
+    size_t lo = 0, hi = kza_page_count;
+    if (addr < kza_heap_lo || addr >= kza_heap_hi) return;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        kza_page *page = kza_pages[mid];
+        uintptr_t start = (uintptr_t)page->start;
+        if (addr < start) {
+            hi = mid;
+        } else if (addr >= start + page->span) {
+            lo = mid + 1;
+        } else {
+            size_t index = (size_t)(addr - start) / page->slot;
+            if (page->flags[index] != KZA_USED) return; /* free, or marked already */
+            page->flags[index] = KZA_USED | KZA_MARKED;
+            if (page->atomic) return;
+            if (kza_mark_len == kza_mark_cap) {
+                kza_mark_cap = kza_mark_cap ? kza_mark_cap * 2 : 1024;
+                kza_mark_stack =
+                    (kza_span *)realloc(kza_mark_stack, kza_mark_cap * sizeof(kza_span));
+                if (!kza_mark_stack) kza_out_of_memory();
+            }
+            kza_mark_stack[kza_mark_len].start = page->start + index * page->slot;
+            kza_mark_stack[kza_mark_len].size = page->slot;
+            kza_mark_len++;
+            return;
+        }
+    }
+}
+
+/* Marks every object that a word in [from, from + size) points into. */
+KZA_NO_ASAN static void kza_mark_range(const void *from, size_t size) {
+    const char *p = (const char *)from, *end = p + size;
+    uintptr_t misalign = (uintptr_t)p % sizeof(kza_word);
+    if (misalign) p += sizeof(kza_word) - misalign;
+    for (; p + sizeof(kza_word) <= end; p += sizeof(kza_word)) {
+        kza_mark_address(*(const kza_word *)p);
+    }
+}
+
+/* Marks what the marked objects point to, and so on. */
+static void kza_mark_children(void) {
+    while (kza_mark_len > 0) {
+        kza_span s = kza_mark_stack[--kza_mark_len];
+        kza_mark_range(s.start, s.size);
+    }
+}
+
+KZA_NOINLINE static void kza_gc_scan(void) {
+    volatile char top = 0;
+    char *here = (char *)&top;
+    /* The stack grows down on every supported system; this works either way. */
+    if (here < kza_stack_bottom)
+        kza_mark_range(here, (size_t)(kza_stack_bottom - here));
+    else
+        kza_mark_range(kza_stack_bottom, (size_t)(here - kza_stack_bottom));
+    kza_mark_children();
+    kza_mark_globals();
+    kza_mark_children();
+}
+
+/* Frees what is not marked: empty pages go back to the system, free slots to the lists. */
+static void kza_sweep(void) {
+    size_t i, kept = 0, live_bytes = 0;
+    memset(kza_free, 0, sizeof kza_free);
+    kza_heap_bytes = 0;
+    for (i = 0; i < kza_page_count; i++) {
+        kza_page *page = kza_pages[i];
+        size_t live = 0, j;
+        for (j = 0; j < page->count; j++) {
+            if (page->flags[j] & KZA_MARKED) {
+                page->flags[j] = KZA_USED;
+                live++;
+            } else {
+                /* Under stress, spoil freed objects so that a use after free shows. */
+                if (kza_gc_stress && page->flags[j])
+                    memset(page->start + j * page->slot, 0xAB, page->slot);
+                page->flags[j] = 0;
+            }
+        }
+        if (live == 0) {
+            free(page->start);
+            free(page);
+            continue;
+        }
+        if (page->cls >= 0) {
+            for (j = page->count; j-- > 0;) {
+                if (!page->flags[j]) kza_push_free(page, j);
+            }
+        }
+        live_bytes += live * page->slot;
+        kza_heap_bytes += page->span;
+        kza_pages[kept++] = page;
+    }
+    kza_page_count = kept;
+    /* Collect again after allocating as much as is live now (at least 8 MB). */
+    kza_gc_threshold = live_bytes > KZA_MIN_THRESHOLD ? live_bytes : KZA_MIN_THRESHOLD;
+}
+
+KZA_NOINLINE static void kza_gc(void) {
+    jmp_buf registers;
+    kza_since_gc = 0;
+    if (!kza_stack_bottom || kza_page_count == 0) return;
+    qsort(kza_pages, kza_page_count, sizeof(kza_page *), kza_page_order);
+    kza_heap_lo = (uintptr_t)kza_pages[0]->start;
+    kza_heap_hi = (uintptr_t)kza_pages[kza_page_count - 1]->start;
+    kza_heap_hi += kza_pages[kza_page_count - 1]->span;
+    /* Puts the registers on the stack, where kza_gc_scan finds them. */
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_unwind_init();
+#endif
+    if (setjmp(registers) == 0) kza_gc_scan();
+    kza_sweep();
+    kza_gc_count++;
+}
+
+static void *kza_alloc_block(size_t size, char atomic) {
+    /* One spare byte, so that a pointer just past the end still points into the object. */
+    size_t need = size + 1, slot;
+    int cls;
+    char *p;
+    if (size > SIZE_MAX / 2) kza_out_of_memory();
+    if (kza_gc_stress || kza_since_gc >= kza_gc_threshold) kza_gc();
+    for (cls = 0; cls < (int)KZA_CLASSES && kza_class_size[cls] < need; cls++) {
+    }
+    if (cls < (int)KZA_CLASSES) {
+        kza_free_slot *free_slot = kza_free[(int)atomic][cls];
+        size_t index;
+        if (!free_slot) {
+            kza_new_page(cls, kza_class_size[cls], atomic);
+            free_slot = kza_free[(int)atomic][cls];
+        }
+        kza_free[(int)atomic][cls] = free_slot->next;
+        p = (char *)free_slot;
+        index = (size_t)(p - free_slot->page->start) / free_slot->page->slot;
+        free_slot->page->flags[index] = KZA_USED;
+        slot = kza_class_size[cls];
+    } else {
+        kza_page *page;
+        slot = (need + 15) / 16 * 16;
+        page = kza_new_page(-1, slot, atomic);
+        page->flags[0] = KZA_USED;
+        p = page->start;
+    }
+    memset(p, 0, slot);
+    kza_since_gc += slot;
+    kza_total_bytes += size;
+    return p;
+}
+
+/* Zeroed memory that may hold pointers to other objects. */
+static void *kza_alloc(size_t size) {
+    return kza_alloc_block(size, 0);
+}
+
+/* Zeroed memory for text: never holds pointers. */
+static char *kza_alloc_text(size_t size) {
+    return (char *)kza_alloc_block(size, 1);
+}
+
+static void kza_gc_report(void) {
+    if (!getenv("KZA_GC_STATS")) return;
+    fprintf(stderr, "kza gc: collections %lu, allocated %" PRIu64 " bytes, peak heap %lu bytes\n",
+            (unsigned long)kza_gc_count, kza_total_bytes, (unsigned long)kza_peak_bytes);
+}
+
 /* ---------------------------------------------------------------- strings */
 
 typedef struct {
     const char *ptr;
     int64_t len; /* bytes of UTF-8 */
 } kza_str;
-
-static void *kza_alloc(size_t size) {
-    void *p = malloc(size ? size : 1);
-    if (!p) {
-        fflush(stdout);
-        fputs("kza: out of memory\n", stderr);
-        exit(1);
-    }
-    return p;
-}
 
 static kza_str kza_str_lit(const char *ptr, int64_t len) {
     kza_str s;
@@ -165,7 +453,7 @@ static kza_str kza_cstr(const char *text) {
 }
 
 static kza_str kza_str_copy(const char *ptr, size_t len) {
-    char *p = (char *)kza_alloc(len + 1);
+    char *p = kza_alloc_text(len + 1);
     memcpy(p, ptr, len);
     p[len] = '\0';
     return kza_str_lit(p, (int64_t)len);
@@ -173,7 +461,7 @@ static kza_str kza_str_copy(const char *ptr, size_t len) {
 
 static kza_str kza_concat(kza_str a, kza_str b) {
     size_t len = (size_t)(a.len + b.len);
-    char *p = (char *)kza_alloc(len + 1);
+    char *p = kza_alloc_text(len + 1);
     memcpy(p, a.ptr, (size_t)a.len);
     memcpy(p + a.len, b.ptr, (size_t)b.len);
     p[len] = '\0';
@@ -300,9 +588,7 @@ static int64_t kza_neg_int(int64_t a, int line, int col) {
 
 /* A new object: a struct of its fields, zeroed until the field initializers run. */
 static void *kza_new_object(size_t size) {
-    void *p = calloc(1, size ? size : 1);
-    if (!p) kza_alloc((size_t)-1); /* reports "out of memory" */
-    return p;
+    return kza_alloc(size);
 }
 
 /* ------------------------------------------------------- frames, closures */
@@ -357,14 +643,16 @@ typedef struct {
 static void kza_buf_init(kza_buf *b) {
     b->cap = 32;
     b->len = 0;
-    b->data = (char *)kza_alloc(b->cap);
+    b->data = kza_alloc_text(b->cap);
 }
 
 static void kza_buf_add_bytes(kza_buf *b, const char *bytes, size_t n) {
     if (b->len + n + 1 > b->cap) {
+        char *data;
         while (b->len + n + 1 > b->cap) b->cap *= 2;
-        b->data = (char *)realloc(b->data, b->cap);
-        if (!b->data) kza_alloc((size_t)-1); /* reports "out of memory" */
+        data = kza_alloc_text(b->cap);
+        memcpy(data, b->data, b->len);
+        b->data = data;
     }
     memcpy(b->data + b->len, bytes, n);
     b->len += n;
@@ -703,4 +991,20 @@ static void kza_init(void) {
 
 static void kza_finish(void) {
     fflush(stdout);
+    kza_gc_report();
+}
+
+/* Runs the program in a frame below `main`'s, where the collector scans the stack. */
+KZA_NOINLINE static void kza_run(void (*program)(void)) {
+    program();
+}
+
+static int kza_main(void (*program)(void)) {
+    volatile char bottom = 0;
+    kza_stack_bottom = (char *)&bottom;
+    kza_gc_stress = getenv("KZA_GC_STRESS") != NULL;
+    kza_init();
+    kza_run(program);
+    kza_finish();
+    return 0;
 }
