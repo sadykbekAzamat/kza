@@ -75,7 +75,7 @@ code --install-extension kza-language-0.1.0.vsix
 | Command                  | What it does                                          |
 |--------------------------|-------------------------------------------------------|
 | `kzrunb run [file.kza]`  | Run a program (`main.kza` by default)                 |
-| `kzrunb check file.kza`  | Check for syntax errors without running               |
+| `kzrunb check file.kza`  | Check for errors without running                      |
 | `kzrunb new <name>`      | Create a new project                                  |
 | `kzrunb build file.kza`  | Compile to a native executable — *not available yet* |
 | `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
@@ -151,6 +151,8 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 
 ### Errors in Kazakh
 
+Name and type errors are found before the program runs, all at once:
+
 ```text
 Түр қатесі: 'жас' айнымалысы: бүтін күтілді, бірақ мәтін берілді
  --> main.kza:1:23
@@ -162,8 +164,8 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 ## How it works
 
 ```text
-source.kza → Lexer → Parser → AST → Interpreter            (today)
-                                  └→ Type checker → LLVM IR → native binary   (planned)
+source.kza → Lexer → Parser → AST → Type checker → Interpreter          (today)
+                                                 └→ LLVM IR → native binary   (planned)
 ```
 
 | Path                                       | Contents                                   |
@@ -171,6 +173,7 @@ source.kza → Lexer → Parser → AST → Interpreter            (today)
 | [`src/lexer.rs`](src/lexer.rs)             | Source text → tokens (Unicode identifiers) |
 | [`src/parser.rs`](src/parser.rs)           | Tokens → AST (recursive descent)           |
 | [`src/ast.rs`](src/ast.rs)                 | Syntax tree types                          |
+| [`src/checker.rs`](src/checker.rs)         | Static type checker                        |
 | [`src/interpreter.rs`](src/interpreter.rs) | Reference interpreter                      |
 | [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
 | [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
@@ -186,9 +189,8 @@ The compiler is written in Rust with no external dependencies.
 - [x] Variables, constants, functions, recursion, closures
 - [x] Conditions and loops (`егер`, `әзірге`, `үшін`)
 - [x] Lists and strings
-- [x] Type annotations checked at run time
+- [x] Static type checker: name and type errors are found before the program runs
 - [x] Error messages in Kazakh with source locations
-- [ ] Static type checker (errors before the program runs)
 - [ ] Formal language specification
 
 **Phase 2 — Object-oriented programming**

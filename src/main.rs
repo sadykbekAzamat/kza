@@ -16,7 +16,7 @@ USAGE:
 
 COMMANDS:
     run [file.kza]     Run a program (default: main.kza)
-    check <file.kza>   Check a program for syntax errors without running it
+    check <file.kza>   Check a program for errors without running it
     new <name>         Create a new project
     build <file.kza>   Compile to a native executable (not available yet)
     ast <file.kza>     Print the syntax tree (for compiler development)
@@ -83,6 +83,18 @@ fn report(error: &kza::KzaError, source: &str, path: &str) {
     eprint!("{}", error.render(source, path, color));
 }
 
+fn report_all(errors: &[kza::KzaError], source: &str, path: &str) {
+    for (i, error) in errors.iter().enumerate() {
+        if i > 0 {
+            eprintln!();
+        }
+        report(error, source, path);
+    }
+    if errors.len() > 1 {
+        eprintln!("\n{} қате табылды", errors.len());
+    }
+}
+
 fn cmd_run(path: &str) -> u8 {
     let Some(source) = read_source(path) else {
         return 1;
@@ -92,9 +104,12 @@ fn cmd_run(path: &str) -> u8 {
         .name("kza-main".into())
         .stack_size(STACK_SIZE)
         .spawn(move || {
+            let program = kza::compile(&thread_source)?;
             let stdout = io::stdout();
             let mut out = stdout.lock();
-            kza::run_source(&thread_source, &mut out)
+            kza::interpreter::Interpreter::new(&mut out)
+                .run(&program)
+                .map_err(|e| vec![e])
         });
     let result = match handle {
         Ok(handle) => handle.join(),
@@ -105,8 +120,8 @@ fn cmd_run(path: &str) -> u8 {
     };
     match result {
         Ok(Ok(())) => 0,
-        Ok(Err(error)) => {
-            report(&error, &source, path);
+        Ok(Err(errors)) => {
+            report_all(&errors, &source, path);
             1
         }
         // The panic message has already been printed by the default hook.
@@ -118,13 +133,13 @@ fn cmd_check(path: &str) -> u8 {
     let Some(source) = read_source(path) else {
         return 1;
     };
-    match kza::parse(&source) {
+    match kza::compile(&source) {
         Ok(_) => {
             println!("✓ {path}: қате табылмады");
             0
         }
-        Err(error) => {
-            report(&error, &source, path);
+        Err(errors) => {
+            report_all(&errors, &source, path);
             1
         }
     }

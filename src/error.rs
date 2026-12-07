@@ -7,6 +7,8 @@ use std::fmt;
 pub enum ErrorKind {
     /// The source text is not a valid program.
     Syntax,
+    /// A name is unknown or declared twice (found before the program runs).
+    Name,
     /// A value has the wrong type.
     Type,
     /// Any other error raised while the program runs.
@@ -17,6 +19,7 @@ impl ErrorKind {
     pub fn title(self) -> &'static str {
         match self {
             ErrorKind::Syntax => "Синтаксис қатесі",
+            ErrorKind::Name => "Атау қатесі",
             ErrorKind::Type => "Түр қатесі",
             ErrorKind::Runtime => "Орындау қатесі",
         }

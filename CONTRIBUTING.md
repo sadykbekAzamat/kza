@@ -54,6 +54,7 @@ the idea before writing code. Describe:
 | `src/lexer.rs`         | Source text → tokens                      |
 | `src/parser.rs`        | Tokens → syntax tree                      |
 | `src/ast.rs`           | Syntax tree types                         |
+| `src/checker.rs`       | Static type checker                       |
 | `src/interpreter.rs`   | Reference interpreter                     |
 | `src/value.rs`         | Runtime values and scopes                 |
 | `src/error.rs`         | Diagnostics                               |
@@ -62,6 +63,9 @@ the idea before writing code. Describe:
 | `examples/`            | Example programs (all are run by CI)      |
 | `docs/SPEC.md`         | Language reference                        |
 | `editors/vscode/`      | VS Code extension (TextMate grammar, snippets) |
+
+A language feature needs both `src/checker.rs` (rules checked before running) and
+`src/interpreter.rs` (behaviour while running); their rules must agree.
 
 If you add a keyword or a built-in function, also add it to
 `editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.

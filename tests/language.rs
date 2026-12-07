@@ -34,6 +34,14 @@ fn run_err(source: &str) -> KzaError {
     }
 }
 
+/// Errors found before running (syntax, names, types).
+fn compile_errors(source: &str) -> Vec<KzaError> {
+    match kza::compile(source) {
+        Err(errors) => errors,
+        Ok(_) => panic!("expected errors before running:\n{source}"),
+    }
+}
+
 #[test]
 fn arithmetic_and_precedence() {
     assert_eq!(run("жаз(1 + 2 * 3, (1 + 2) * 3, -2 * 3);"), "7 9 -6\n");
@@ -315,32 +323,127 @@ fn type_errors() {
         "функция f(): бүтін { қайтар \"а\"; } f();",
         "функция f() { қайтар 1; } f();",
         "функция f(): бүтін { } f();",
-        "айнымалы x: Белгісіз = бос;",
         "сынып А { x: бүтін; } тұрақты а = жаңа А(); а.x = \"а\";",
+        "тұрақты x = 1; x = 2;",
+        "функция f(а: бүтін) { } f();",
+        "сынып А { } жаңа А().жоқ();",
+        "сынып А { } жаз(жаңа А().жоқ);",
+        "сынып А { } жаңа А(1);",
+        "сынып А { } А();",
+        "жаз(ұзындық(5));",
+        "айнымалы т = [1]; т.жоқ();",
+        "үшін x ішінде 5 { }",
+        "үшін x ішінде 0..\"он\" { }",
     ];
     for src in cases {
-        assert_eq!(run_err(src).kind, ErrorKind::Type, "{src}");
+        let errors = compile_errors(src);
+        assert_eq!(errors[0].kind, ErrorKind::Type, "{src}");
+    }
+}
+
+#[test]
+fn name_errors() {
+    let cases = [
+        "жаз(белгісіз);",
+        "белгісіз = 1;",
+        "айнымалы x: Белгісіз = бос;",
+        "функция f(а: Белгісіз) { }",
+        "жаңа Белгісіз();",
+        "айнымалы x = 1; айнымалы x = 2;",
+        "функция f() { } функция f() { }",
+    ];
+    for src in cases {
+        let errors = compile_errors(src);
+        assert_eq!(errors[0].kind, ErrorKind::Name, "{src}");
     }
 }
 
 #[test]
 fn runtime_errors() {
     let cases = [
-        "жаз(белгісіз);",
-        "тұрақты x = 1; x = 2;",
         "жаз(1 / 0);",
         "жаз(5 % 0);",
         "жаз([1, 2][5]);",
         "жаз(9223372036854775807 + 1);",
-        "функция f(а: бүтін) { } f();",
-        "сынып А { } жаңа А().жоқ();",
-        "сынып А { } жаз(жаңа А().жоқ);",
         "жаз(бүтінге(\"сан емес\"));",
-        "айнымалы x = 1; айнымалы x = 2;",
     ];
     for src in cases {
+        assert!(kza::compile(src).is_ok(), "{src} should pass the checker");
         assert_eq!(run_err(src).kind, ErrorKind::Runtime, "{src}");
     }
+}
+
+// ------------------------------------------------------------ static checks
+
+#[test]
+fn errors_are_found_before_the_program_runs() {
+    let (out, result) = execute("жаз(\"бастау\");\nайнымалы x: бүтін = \"а\";");
+    assert_eq!(out, "", "nothing may run when the program has a type error");
+    let err = result.unwrap_err();
+    assert_eq!((err.kind, err.span.line), (ErrorKind::Type, 2));
+}
+
+#[test]
+fn errors_in_functions_that_are_never_called_are_found() {
+    assert_eq!(
+        compile_errors("функция f() { жаз(\"а\" - 1); }")[0].kind,
+        ErrorKind::Type
+    );
+    let src = "сынып А { әдіс() { жаз(бұл.жоқ); } }";
+    assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type);
+}
+
+#[test]
+fn all_errors_are_reported_in_source_order() {
+    let src = "жаз(а);\nайнымалы x: бүтін = \"а\";\nфункция f() { жаз(б); }\nжаз(1 + ақиқат);";
+    let lines: Vec<usize> = compile_errors(src).iter().map(|e| e.span.line).collect();
+    assert_eq!(lines, [1, 2, 3, 4]);
+}
+
+#[test]
+fn missing_return_is_found() {
+    let src = "функция f(x: бүтін): бүтін { егер x > 0 { қайтар 1; } }";
+    assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type);
+
+    let ok = "
+        функция а(x: бүтін): бүтін { егер x > 0 { қайтар 1; } әйтпесе { қайтар 2; } }
+        функция б(): бүтін { әзірге ақиқат { қайтар 1; } }
+        функция в(): бүтін { { қайтар 1; } }
+        жаз(а(1), б(), в());
+    ";
+    assert_eq!(run(ok), "1 1 1\n");
+
+    // A loop that can be left with `тоқта` may finish without returning.
+    let src = "функция f(): бүтін { әзірге ақиқат { тоқта; } }";
+    assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type);
+}
+
+#[test]
+fn functions_may_use_variables_declared_later() {
+    let src = "
+        функция көрсет() { жаз(хабар); }
+        айнымалы хабар = \"сәлем\";
+        көрсет();
+    ";
+    assert_eq!(run(src), "сәлем\n");
+}
+
+#[test]
+fn list_elements_are_checked_when_the_program_runs() {
+    assert_eq!(
+        run("айнымалы т = [1, \"а\"];\nжаз(т[0] + 1, т[1] + 1);"),
+        "2 а1\n"
+    );
+
+    let (out, result) = execute("жаз(\"бастау\");\nайнымалы т = [\"а\"];\nжаз(т[0] - 1);");
+    assert_eq!(out, "бастау\n");
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Type);
+}
+
+#[test]
+fn constants_keep_function_types() {
+    let src = "функция қос(а: бүтін, б: бүтін): бүтін { қайтар а + б; }\nтұрақты ф = қос;\nф(1);";
+    assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type);
 }
 
 #[test]

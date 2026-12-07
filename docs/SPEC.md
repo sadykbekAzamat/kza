@@ -63,7 +63,10 @@ Rules:
 - An `бүтін` value is converted to `бөлшек` automatically when a `бөлшек` is expected.
   No other conversion is implicit; use `мәтінге`, `бүтінге`, `бөлшекке`.
 - Object types are nullable: a variable of type `Адам` may hold `бос`.
-- In v0.1 types are checked when the program runs. A static type checker is planned.
+- Types are checked before the program runs. A program with a type or name error does not
+  start; `kzrunb check` runs only this step.
+- List elements are not typed yet (generics are planned), so a value taken from a list has
+  an unknown type. Operations on such values are checked while the program runs.
 
 ## 4. Declarations
 
@@ -77,7 +80,7 @@ Rules:
 ```
 
 A variable keeps its type for its whole life: assigning a value of another type is a type
-error. A name may be declared only once per block; inner blocks may shadow outer names.
+error. A variable declared without a type and initialised with `бос` may hold any value. A name may be declared only once per block; inner blocks may shadow outer names.
 
 ### Functions
 
@@ -92,13 +95,17 @@ error. A name may be declared only once per block; inner blocks may shadow outer
 ```
 
 - Every parameter must have a type.
-- A function with a return type must return a value of that type on every path.
+- A function with a return type must return a value of that type on every path. This is
+  checked before running; an `әзірге ақиқат { ... }` loop without `тоқта` counts as never
+  finishing.
 - A function without a return type must not return a value (`қайтар;` is allowed).
 - Functions are values: they can be stored in variables and lists. (Function types for
   parameters are planned.)
 - Functions capture the variables of the scope where they are declared (closures).
 - Functions and classes declared in a block can be used anywhere in that block, even
   before the declaration.
+- A function body may use variables declared later in the same block. Calling the function
+  before such a variable is declared is a run-time error.
 
 ### Classes
 
@@ -207,12 +214,14 @@ Built-in names can be shadowed by your own declarations.
 
 ## 8. Errors
 
-There are three kinds of errors, each reported with the file, line and column:
+Errors are reported with the file, line and column. All errors found before running are
+reported together, and the program does not start.
 
-| Kind                | When                                                 |
-|---------------------|------------------------------------------------------|
-| `Синтаксис қатесі`  | The text is not a valid program (found before running) |
-| `Түр қатесі`        | A value has the wrong type                           |
-| `Орындау қатесі`    | Other errors while running: unknown names, division by zero, index out of range, … |
+| Kind                | When                                                         |
+|---------------------|--------------------------------------------------------------|
+| `Синтаксис қатесі`  | Before running: the text is not a valid program              |
+| `Атау қатесі`       | Before running: an unknown name or type, or a name declared twice in one block |
+| `Түр қатесі`        | Before running: a value has the wrong type. For values taken from lists, while running |
+| `Орындау қатесі`    | While running: division by zero, index out of range, integer overflow, failed conversion, … |
 
 Calls nested deeper than 3000 levels stop with an error instead of crashing.
