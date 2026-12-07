@@ -57,7 +57,8 @@ the idea before writing code. Describe:
 | `src/checker.rs`       | Static type checker; builds KIR           |
 | `src/ir.rs`            | Typed intermediate representation (KIR)   |
 | `src/codegen_c.rs`     | KIR → C code generator (`kzrunb build`)   |
-| `src/native.rs`        | Finds and runs the C compiler             |
+| `src/native.rs`        | Finds and runs the C compiler or Zig; `kzrunb setup` |
+| `src/sha256.rs`        | SHA-256, to verify the downloaded Zig     |
 | `runtime/kza_runtime.c`| Runtime built into every native program   |
 | `src/interpreter.rs`   | Reference interpreter                     |
 | `src/value.rs`         | Runtime values and scopes                 |
@@ -76,7 +77,9 @@ must either support it — with a case in `tests/native.rs` — or report it as 
 yet (`Компиляция шектеуі`).
 
 `tests/native.rs` needs a C compiler (Clang, GCC or MSVC). Without one its tests are skipped
-locally; CI sets `KZA_REQUIRE_CC=1` so they always run there.
+locally; CI sets `KZA_REQUIRE_CC=1` so they always run there. The cross-compilation tests
+(`cargo test --test native cross`) need Zig: run `cargo run -- setup` once. CI builds every
+example on macOS for Windows and Linux and runs the programs on those systems.
 
 If you add a keyword or a built-in function, also add it to
 `editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.

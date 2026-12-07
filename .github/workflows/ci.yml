@@ -36,6 +36,67 @@ jobs:
           cargo run --quiet -- build examples/hello.kza -o hello
           ./hello
 
+  # Build every example on macOS for Windows and Linux (with Zig), then run the programs on
+  # those systems and compare with the interpreter.
+  cross:
+    name: Cross-compile on macOS
+    runs-on: macos-latest
+    env:
+      KZA_REQUIRE_ZIG: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: ~/.kza
+          key: zig-${{ hashFiles('src/native.rs') }}
+      - run: cargo run --quiet -- setup
+      - run: cargo test --locked --test native cross
+      - name: Build the examples for Windows and Linux
+        shell: bash
+        run: |
+          mkdir -p cross
+          for f in examples/*.kza; do
+            n=$(basename "$f" .kza)
+            cargo run --quiet -- build "$f" --target windows -o "cross/$n.exe"
+            cargo run --quiet -- build "$f" --target linux -o "cross/$n-linux"
+            cargo run --quiet -- run "$f" > "cross/$n.expected"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-built
+          path: cross/
+
+  cross-run:
+    name: Run cross-built programs (${{ matrix.os }})
+    needs: cross
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-built
+          path: cross
+      - name: Run and compare with the interpreter
+        shell: bash
+        run: |
+          cd cross
+          for expected in *.expected; do
+            n="${expected%.expected}"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              exe="./$n.exe"
+            else
+              exe="./$n-linux"
+              chmod +x "$exe"
+            fi
+            "$exe" > "$n.actual"
+            diff "$expected" "$n.actual"
+            echo "ok: $n"
+          done
+
   lint:
     name: Format and lint
     runs-on: ubuntu-latest

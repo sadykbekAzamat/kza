@@ -18,8 +18,12 @@ COMMANDS:
     run [file.kza]     Run a program (default: main.kza)
     check <file.kza>   Check a program for errors without running it
     new <name>         Create a new project
-    build <file.kza>   Compile to a native executable (needs a C compiler)
-                       options: -o <output>, --emit c (write the C code only)
+    build <file.kza>   Compile to a native executable
+                       options: -o <output>
+                                --target <os>  build for another system: windows, linux,
+                                               macos, windows-arm64, linux-arm64, macos-x64
+                                --emit c       write the C code only
+    setup              Download Zig (~50 MB, once): builds for every system, no C compiler needed
     ast <file.kza>     Print the syntax tree (for compiler development)
     ir <file.kza>      Print the typed intermediate representation (for compiler development)
     help               Show this message
@@ -45,6 +49,7 @@ fn main() -> ExitCode {
         Some("ast") => with_file(arg(1), "ast", cmd_ast),
         Some("ir") => with_file(arg(1), "ir", cmd_ir),
         Some("build") => cmd_build(&args[1..]),
+        Some("setup") => cmd_setup(),
         Some("new") => match arg(1) {
             Some(name) => cmd_new(name),
             None => usage("new <name>"),
@@ -184,15 +189,31 @@ fn cmd_ir(path: &str) -> u8 {
 const NO_C_COMPILER: u8 = 3;
 
 fn cmd_build(args: &[String]) -> u8 {
-    const USAGE: &str = "build <file.kza> [-o <output>] [--emit c]";
+    const USAGE: &str = "build <file.kza> [-o <output>] [--target <os>] [--emit c]";
     let mut input = None;
     let mut output = None;
+    let mut target = None;
     let mut emit_c = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-o" => match rest.next() {
                 Some(value) => output = Some(value.clone()),
+                None => return usage(USAGE),
+            },
+            "--target" => match rest.next() {
+                Some(name) => match kza::native::parse_target(name) {
+                    Some(t) => target = Some(t),
+                    None => {
+                        let names: Vec<&str> =
+                            kza::native::TARGETS.iter().map(|t| t.name).collect();
+                        eprintln!(
+                            "қате: белгісіз жүйе '{name}'. Мүмкін мәндер: windows, linux, macos, {}",
+                            names.join(", ")
+                        );
+                        return 2;
+                    }
+                },
                 None => return usage(USAGE),
             },
             "--emit" => match rest.next().map(String::as_str) {
@@ -239,14 +260,11 @@ fn cmd_build(args: &[String]) -> u8 {
     }
 
     let mut out = PathBuf::from(output.unwrap_or(stem));
-    if cfg!(windows) && out.extension().is_none() {
+    let windows = target.map_or(cfg!(windows), |t| t.windows);
+    if windows && out.extension().is_none() {
         out.set_extension("exe");
     }
-    let Some(compiler) = kza::native::find_c_compiler() else {
-        eprintln!(
-            "қате: C компиляторы табылмады. clang немесе gcc орнатыңыз, \
-             не KZA_CC айнымалысында компилятордың жолын көрсетіңіз."
-        );
+    let Some(compiler) = choose_compiler(target) else {
         return NO_C_COMPILER;
     };
     let dir = env::temp_dir().join(format!("kza-build-{}", process::id()));
@@ -266,9 +284,60 @@ fn cmd_build(args: &[String]) -> u8 {
             eprintln!(
                 "қате: C компиляторы ({}) қатемен аяқталды. Бұл kzrunb-ның қатесі, \
                  хабарлаңыз: https://github.com/sadykbekAzamat/kza/issues\n{details}",
-                compiler.path.display()
+                compiler.path().display()
             );
             4
+        }
+    }
+}
+
+/// The system C compiler for this machine, Zig otherwise; Zig for other systems. Explains
+/// what to install when there is none.
+fn choose_compiler(target: Option<kza::native::Target>) -> Option<kza::native::Compiler> {
+    use kza::native::{find_c_compiler, find_zig, Compiler};
+    if target.is_none() {
+        if let Some(compiler) = find_c_compiler() {
+            return Some(compiler);
+        }
+    }
+    if let Some(path) = find_zig() {
+        return Some(Compiler::Zig { path, target });
+    }
+    match target {
+        Some(target) => eprintln!(
+            "қате: '{}' үшін құрастыру Zig-ті қажет етеді. Оны бір рет орнатыңыз:\n\n    kzrunb setup\n",
+            target.name
+        ),
+        None => eprintln!(
+            "қате: C компиляторы табылмады. Zig-ті бір рет орнатыңыз:\n\n    kzrunb setup\n\n\
+             не clang немесе gcc орнатыңыз (KZA_CC айнымалысы компилятордың жолын көрсетеді)."
+        ),
+    }
+    None
+}
+
+fn cmd_setup() -> u8 {
+    if let Some(path) = kza::native::installed_zig().filter(|p| p.is_file()) {
+        println!(
+            "✓ Zig {} бұрыннан орнатылған: {}",
+            kza::native::ZIG_VERSION,
+            path.display()
+        );
+        return 0;
+    }
+    match kza::native::install_zig(|message| println!("… {message}")) {
+        Ok(path) => {
+            println!(
+                "✓ Zig {} орнатылды: {}",
+                kza::native::ZIG_VERSION,
+                path.display()
+            );
+            println!("\nЕнді кез келген жүйеге құрастыруға болады, мысалы:\n\n    kzrunb build main.kza --target windows");
+            0
+        }
+        Err(error) => {
+            eprintln!("қате: Zig орнатылмады: {error}");
+            1
         }
     }
 }

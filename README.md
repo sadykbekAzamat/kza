@@ -70,9 +70,26 @@ kzrunb build examples/fibonacci.kza        # creates ./fibonacci (fibonacci.exe 
 ./fibonacci
 ```
 
-It translates the program to C and builds it with a C compiler, so one must be installed:
-Clang, GCC or MSVC (`cl`). Set `KZA_CC` to choose one. `kzrunb build file.kza --emit c`
-writes the C code without compiling it.
+It translates the program to C and builds it with the C compiler of your system (Clang, GCC
+or MSVC; set `KZA_CC` to choose one). No C compiler? Run `kzrunb setup` once: it downloads
+[Zig](https://ziglang.org) (~50 MB, checked by SHA-256) into `~/.kza`, and `kzrunb` uses its
+built-in C compiler. `kzrunb build file.kza --emit c` writes the C code without compiling it.
+
+### Building for another system
+
+With Zig installed (`kzrunb setup`), any computer can build for any other — for example, a
+Windows `.exe` on a Mac:
+
+```bash
+kzrunb setup                                        # once
+kzrunb build main.kza --target windows              # main.exe for Windows (x64)
+kzrunb build main.kza --target linux                # a static Linux program: runs on any distribution
+kzrunb build main.kza --target macos                # macOS on Apple Silicon
+```
+
+Targets: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`,
+`macos-arm64` (`windows`, `linux` and `macos` are short for the most common ones). A program
+is about 30–80 KB and needs nothing else to run.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
 runs about 100 times faster. Every language feature is supported: lists, classes, function
@@ -98,7 +115,8 @@ code --install-extension kza-language-0.1.0.vsix
 | `kzrunb run [file.kza]`  | Run a program (`main.kza` by default)                 |
 | `kzrunb check file.kza`  | Check for errors without running                      |
 | `kzrunb new <name>`      | Create a new project                                  |
-| `kzrunb build file.kza`  | Compile to a native executable (`-o`, `--emit c`)    |
+| `kzrunb build file.kza`  | Compile to a native executable (`-o`, `--target`, `--emit c`) |
+| `kzrunb setup`           | Download Zig once, to build without a C compiler and for other systems |
 | `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
 | `kzrunb ir file.kza`     | Print the typed intermediate representation (KIR)     |
 | `kzrunb --version`       | Show the version                                      |
@@ -243,7 +261,7 @@ The compiler is written in Rust with no external dependencies.
 - [x] Typed intermediate representation (KIR)
 - [x] C code generation and `kzrunb build`: the whole language, closures included
 - [ ] Memory management (garbage collection)
-- [ ] Building for another OS (`--target windows`) without installing a C compiler
+- [x] Building for another OS (`--target windows`) without installing a C compiler
 - [ ] Exceptions
 
 **Phase 4 — Developer experience**

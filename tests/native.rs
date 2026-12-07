@@ -616,6 +616,82 @@ fn closure_errors() {
     }
 }
 
+/// The start of an executable for each system: Windows (`MZ`), Linux (ELF), macOS (64-bit
+/// Mach-O, little-endian).
+const MAGIC: [(&str, &[u8]); 3] = [
+    ("windows", b"MZ"),
+    ("linux", b"\x7fELF"),
+    ("macos", &[0xcf, 0xfa, 0xed, 0xfe]),
+];
+
+/// `None` when Zig is not installed: `--target` needs it (`kzrunb setup`).
+fn cross_build(source: &Path, target: &str, exe: &Path) -> Option<()> {
+    let result = outcome(
+        kzrunb()
+            .arg("build")
+            .arg(source)
+            .args(["--target", target, "-o"])
+            .arg(exe),
+    );
+    if result.code == Some(NO_C_COMPILER) {
+        assert!(
+            env::var_os("KZA_REQUIRE_ZIG").is_none(),
+            "Zig not found:\n{}",
+            result.stderr
+        );
+        eprintln!("skipped: Zig is not installed (kzrunb setup)");
+        return None;
+    }
+    assert_eq!(
+        result.code,
+        Some(0),
+        "{target}:\n{}{}",
+        result.stdout,
+        result.stderr
+    );
+    Some(())
+}
+
+#[test]
+fn cross_compilation_makes_executables_for_every_system() {
+    let source = work_dir().join("cross.kza");
+    fs::write(&source, "жаз(\"сәлем\", 1 + 2);").unwrap();
+    for (target, magic) in MAGIC {
+        let exe = work_dir().join(format!("cross-{target}"));
+        if cross_build(&source, target, &exe).is_none() {
+            return;
+        }
+        let exe = if target == "windows" {
+            exe.with_extension("exe")
+        } else {
+            exe
+        };
+        let bytes = fs::read(&exe).unwrap();
+        assert!(
+            bytes.starts_with(magic),
+            "{target}: not an executable for that system"
+        );
+    }
+}
+
+#[test]
+fn cross_compiled_for_this_machine_behaves_the_same() {
+    let Some(host) = kza::native::host_target() else {
+        return;
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/funksiyalar.kza");
+    let exe = work_dir().join(if host.windows {
+        "zig-host.exe"
+    } else {
+        "zig-host"
+    });
+    if cross_build(&source, host.name, &exe).is_none() {
+        return;
+    }
+    let interpreted = outcome(kzrunb().arg("run").arg(&source));
+    assert_eq!(outcome(&mut Command::new(&exe)), interpreted);
+}
+
 #[test]
 fn emit_c_writes_the_c_program() {
     let dir = work_dir();
