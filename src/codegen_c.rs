@@ -8,9 +8,14 @@
 //! statement at a time; the C compiler optimizes the temporaries away. Only literals are used
 //! in place.
 //!
-//! Not supported yet (reported as `ErrorKind::Unsupported`): lists, classes, function values,
-//! closures, character access on strings and some built-in functions — see `PLAN.md`.
+//! Lists are `kza_list *` holding elements of one C type. For every list type the program
+//! uses (`тізім<тізім<мәтін>>`, …) the generator writes a function that shows it as text and
+//! one that compares two lists.
+//!
+//! Not supported yet (reported as `ErrorKind::Unsupported`): classes, function values and
+//! closures — see `PLAN.md`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{ErrorKind, KzaError};
@@ -20,6 +25,7 @@ use crate::ir::{
     Type, UnaryOp, VarRef, MAIN,
 };
 use crate::token::Span;
+use crate::value::MAX_DISPLAY_DEPTH;
 
 const RUNTIME: &str = include_str!("../runtime/kza_runtime.c");
 
@@ -39,6 +45,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         indent: 0,
         temps: 0,
         func: MAIN,
+        lists: BTreeMap::new(),
     };
     let mut functions = String::new();
     let mut prototypes = String::new();
@@ -53,6 +60,28 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
             comment(name)
         )
         .unwrap();
+    }
+
+    // List helpers; writing one may ask for the helpers of its element type.
+    let mut helper_prototypes = String::new();
+    let mut helpers = String::new();
+    let mut written = BTreeSet::new();
+    loop {
+        let pending: Vec<(String, Type)> = gen
+            .lists
+            .iter()
+            .filter(|(name, _)| !written.contains(*name))
+            .map(|(name, elem)| (name.clone(), elem.clone()))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        for (name, elem) in pending {
+            let (prototype, code) = gen.list_helpers(&name, &elem)?;
+            helper_prototypes.push_str(&prototype);
+            helpers.push_str(&code);
+            written.insert(name);
+        }
     }
 
     let mut globals = String::new();
@@ -71,39 +100,22 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         comment(file_name)
     )
     .unwrap();
-    writeln!(c, "static const char KZA_FILE[] = {};", c_string(file_name)).unwrap();
-    writeln!(c, "{}", byte_array("KZA_SOURCE", source)).unwrap();
-    writeln!(c, "#define KZA_SOURCE_LEN {}", source.len()).unwrap();
-    writeln!(c, "#define KZA_MAX_DEPTH {}", interpreter::MAX_CALL_DEPTH).unwrap();
-    let texts = [
-        ("KZA_TITLE_RUNTIME", ErrorKind::Runtime.title().to_string()),
-        ("KZA_TITLE_TYPE", ErrorKind::Type.title().to_string()),
-        (
-            "KZA_MSG_DIV_ZERO",
-            interpreter::DIVISION_BY_ZERO.to_string(),
-        ),
-        (
-            "KZA_MSG_OVERFLOW",
-            interpreter::INTEGER_OVERFLOW.to_string(),
-        ),
-        ("KZA_MSG_DEPTH", interpreter::call_depth_message()),
-        ("KZA_WORD_TRUE", "ақиқат".to_string()),
-        ("KZA_WORD_FALSE", "жалған".to_string()),
-        ("KZA_WORD_NULL", "бос".to_string()),
-    ];
-    for (name, text) in texts {
-        writeln!(c, "static const char {name}[] = {};", c_string(&text)).unwrap();
-    }
+    c.push_str(&constants(source, file_name));
     c.push('\n');
     c.push_str(RUNTIME);
     c.push_str(
         "\n/* ---------------------------------------------------------------- program */\n\n",
     );
-    c.push_str(&globals);
-    c.push('\n');
-    c.push_str(&prototypes);
-    c.push('\n');
-    c.push_str(&functions);
+    for part in [
+        &globals,
+        &helper_prototypes,
+        &prototypes,
+        &helpers,
+        &functions,
+    ] {
+        c.push_str(part);
+        c.push('\n');
+    }
     writeln!(
         c,
         "int main(void) {{\n    kza_init();\n    {}();\n    kza_finish();\n    return 0;\n}}",
@@ -111,6 +123,38 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
     )
     .unwrap();
     Ok(c)
+}
+
+/// The definitions the runtime expects before it (see `runtime/kza_runtime.c`).
+fn constants(source: &str, file_name: &str) -> String {
+    let mut c = String::from("#define KZA_GENERATED 1\n");
+    writeln!(c, "static const char KZA_FILE[] = {};", c_string(file_name)).unwrap();
+    writeln!(c, "{}", byte_array("KZA_SOURCE", source)).unwrap();
+    writeln!(c, "#define KZA_SOURCE_LEN {}", source.len()).unwrap();
+    writeln!(c, "#define KZA_MAX_DEPTH {}", interpreter::MAX_CALL_DEPTH).unwrap();
+    writeln!(c, "#define KZA_MAX_RANGE {}", interpreter::MAX_RANGE_LIST).unwrap();
+    let texts = [
+        ("KZA_TITLE_RUNTIME", ErrorKind::Runtime.title().to_string()),
+        ("KZA_TITLE_TYPE", ErrorKind::Type.title().to_string()),
+        ("KZA_MSG_DIV_ZERO", interpreter::DIVISION_BY_ZERO.into()),
+        ("KZA_MSG_OVERFLOW", interpreter::INTEGER_OVERFLOW.into()),
+        ("KZA_MSG_DEPTH", interpreter::call_depth_message()),
+        ("KZA_MSG_INDEX", interpreter::INDEX_OUT_OF_RANGE.into()),
+        ("KZA_MSG_RANGE", interpreter::RANGE_TOO_LARGE.into()),
+        ("KZA_MSG_FLOAT_TO_INT", interpreter::NOT_AN_INTEGER.into()),
+        (
+            "KZA_MSG_STR_TO_INT",
+            interpreter::TEXT_NOT_AN_INTEGER.into(),
+        ),
+        ("KZA_MSG_STR_TO_FLOAT", interpreter::TEXT_NOT_A_FLOAT.into()),
+        ("KZA_WORD_TRUE", "ақиқат".into()),
+        ("KZA_WORD_FALSE", "жалған".into()),
+        ("KZA_WORD_NULL", "бос".into()),
+    ];
+    for (name, text) in texts {
+        writeln!(c, "static const char {name}[] = {};", c_string(&text)).unwrap();
+    }
+    c
 }
 
 fn unsupported(feature: &str, span: Span) -> KzaError {
@@ -122,6 +166,8 @@ fn unsupported(feature: &str, span: Span) -> KzaError {
         span,
     )
 }
+
+const CLOSURES: &str = "сыртқы айнымалыларды қолданатын ішкі функциялар";
 
 fn fn_name(id: FnId) -> String {
     format!("f{}", id.0)
@@ -135,13 +181,29 @@ fn c_type(ty: &Type, span: Span) -> Result<&'static str> {
         Type::Bool => "bool",
         Type::Str => "kza_str",
         Type::Null => "void *",
-        Type::List(_) => return Err(unsupported("тізімдер", span)),
+        Type::List(elem) => {
+            c_type(elem, span)?;
+            "kza_list *"
+        }
         Type::Object(_) => return Err(unsupported("сыныптар", span)),
         Type::Function(_) | Type::Builtin(_) | Type::Class(_) => {
             return Err(unsupported("функция мәндері", span))
         }
         Type::Error => unreachable!("checked modules have no error types"),
     })
+}
+
+/// A short name for a supported type, used in the names of list helpers.
+fn mangle(ty: &Type) -> String {
+    match ty {
+        Type::Int => "i".into(),
+        Type::Float => "f".into(),
+        Type::Bool => "b".into(),
+        Type::Str => "s".into(),
+        Type::Null => "n".into(),
+        Type::List(elem) => format!("l{}", mangle(elem)),
+        _ => unreachable!("c_type rejects the other types"),
+    }
 }
 
 /// A C string literal holding the UTF-8 bytes of `text`. Non-ASCII bytes are written as
@@ -159,6 +221,11 @@ fn c_string(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// A C expression for a string constant.
+fn str_literal(text: &str) -> String {
+    format!("kza_str_lit({}, {})", c_string(text), text.len())
 }
 
 /// A byte array (not a string literal: those have length limits in some compilers).
@@ -189,6 +256,13 @@ fn float_literal(value: f64) -> String {
     }
 }
 
+fn element_type(list: &Type) -> &Type {
+    match list {
+        Type::List(elem) => elem,
+        _ => unreachable!("the checker gives lists a list type"),
+    }
+}
+
 struct Gen<'a> {
     module: &'a Module,
     /// The body of the function being generated.
@@ -196,6 +270,8 @@ struct Gen<'a> {
     indent: usize,
     temps: usize,
     func: FnId,
+    /// List types that need helpers: mangled list type → element type.
+    lists: BTreeMap<String, Type>,
 }
 
 impl Gen<'_> {
@@ -220,14 +296,18 @@ impl Gen<'_> {
         name
     }
 
+    /// The mangled name of `тізім<elem>`, whose helpers will be written.
+    fn list_name(&mut self, elem: &Type) -> String {
+        let name = format!("l{}", mangle(elem));
+        self.lists.insert(name.clone(), elem.clone());
+        name
+    }
+
     /// Returns the C signature and body of a function.
     fn function(&mut self, id: FnId) -> Result<(String, String)> {
         let func = self.module.function(id);
         if !func.captures.is_empty() {
-            return Err(unsupported(
-                "сыртқы айнымалыларды қолданатын ішкі функциялар",
-                func.span,
-            ));
+            return Err(unsupported(CLOSURES, func.span));
         }
         self.func = id;
         self.body.clear();
@@ -253,6 +333,61 @@ impl Gen<'_> {
         Ok((signature, std::mem::take(&mut self.body)))
     }
 
+    /// The text and equality helpers of `тізім<elem>`, named after `name`.
+    fn list_helpers(&mut self, name: &str, elem: &Type) -> Result<(String, String)> {
+        let ty = c_type(elem, Span::new(1, 1))?;
+        let (show, equal) = match elem {
+            Type::Int => ("kza_int_to_str(x)".to_string(), "x == y".to_string()),
+            Type::Float => ("kza_float_to_str(x)".into(), "x == y".into()),
+            Type::Bool => ("kza_bool_to_str(x)".into(), "x == y".into()),
+            Type::Null => ("kza_null_to_str()".into(), "x == y".into()),
+            Type::Str => ("kza_str_debug(x)".into(), "kza_str_eq(x, y)".into()),
+            Type::List(inner) => {
+                let inner = self.list_name(inner);
+                (
+                    format!("kza_show_{inner}(x, depth + 1)"),
+                    format!("kza_eq_{inner}(x, y)"),
+                )
+            }
+            _ => unreachable!("c_type rejects the other types"),
+        };
+        let prototypes = format!(
+            "static kza_str kza_show_{name}(kza_list *l, int depth);\n\
+             static bool kza_eq_{name}(kza_list *a, kza_list *b);\n"
+        );
+        let code = format!(
+            "static kza_str kza_show_{name}(kza_list *l, int depth) {{
+    kza_buf b;
+    int64_t i;
+    if (depth >= {MAX_DISPLAY_DEPTH}) return kza_cstr(\"[...]\");
+    kza_buf_init(&b);
+    kza_buf_add_cstr(&b, \"[\");
+    for (i = 0; i < l->len; i++) {{
+        {ty} x = (({ty} *)l->data)[i];
+        if (i > 0) kza_buf_add_cstr(&b, \", \");
+        kza_buf_add(&b, {show});
+    }}
+    kza_buf_add_cstr(&b, \"]\");
+    return kza_buf_finish(&b);
+}}
+
+static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
+    int64_t i;
+    if (a == b) return true;
+    if (a->len != b->len) return false;
+    for (i = 0; i < a->len; i++) {{
+        {ty} x = (({ty} *)a->data)[i];
+        {ty} y = (({ty} *)b->data)[i];
+        if (!({equal})) return false;
+    }}
+    return true;
+}}
+
+"
+        );
+        Ok((prototypes, code))
+    }
+
     // ------------------------------------------------------------ statements
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<()> {
@@ -264,6 +399,13 @@ impl Gen<'_> {
         let result = self.stmts(stmts);
         self.indent -= 1;
         result
+    }
+
+    fn local_name(var: VarRef) -> String {
+        match var {
+            VarRef::Local(_, local) => format!("l{}", local.0),
+            VarRef::Global(_) => unreachable!("loop variables are locals"),
+        }
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
@@ -278,10 +420,7 @@ impl Gen<'_> {
                     VarRef::Local(func, local) => {
                         let local_info = &self.module.function(func).locals[local.0];
                         if local_info.captured {
-                            return Err(unsupported(
-                                "сыртқы айнымалыларды қолданатын ішкі функциялар",
-                                init.span,
-                            ));
+                            return Err(unsupported(CLOSURES, init.span));
                         }
                         let ty = c_type(&local_info.ty, init.span)?;
                         self.line(format!("{ty} l{} = {value};", local.0));
@@ -328,17 +467,44 @@ impl Gen<'_> {
                     "for (int64_t {counter} = {start}; {counter} < {end}; {counter}++) {{"
                 ));
                 self.indent += 1;
-                let VarRef::Local(_, local) = var else {
-                    unreachable!("loop variables are locals")
-                };
-                self.line(format!("int64_t l{} = {counter};", local.0));
+                self.line(format!("int64_t {} = {counter};", Self::local_name(*var)));
                 self.stmts(body)?;
                 self.indent -= 1;
                 self.line("}");
             }
-            Stmt::ForList { list, .. } => return Err(unsupported("тізімдер", list.span)),
-            Stmt::ForStr { string, .. } => {
-                return Err(unsupported("мәтін әріптерімен жұмыс", string.span))
+            Stmt::ForList { var, list, body } => {
+                let ty = c_type(element_type(&list.ty), list.span)?;
+                let value = self.expr(list)?;
+                // Iterate over the list as it was when the loop started.
+                let copy = self.temp("kza_list *", format!("kza_list_copy({value})"));
+                let counter = self.fresh("i");
+                self.line(format!(
+                    "for (int64_t {counter} = 0; {counter} < {copy}->len; {counter}++) {{"
+                ));
+                self.indent += 1;
+                self.line(format!(
+                    "{ty} {} = (({ty} *){copy}->data)[{counter}];",
+                    Self::local_name(*var)
+                ));
+                self.stmts(body)?;
+                self.indent -= 1;
+                self.line("}");
+            }
+            Stmt::ForStr { var, string, body } => {
+                let value = self.expr(string)?;
+                let text = self.temp("kza_str", value);
+                let pos = self.fresh("i");
+                let name = Self::local_name(*var);
+                self.line(format!("for (int64_t {pos} = 0; {pos} < {text}.len;) {{"));
+                self.indent += 1;
+                self.line(format!(
+                    "kza_str {name} = kza_str_lit({text}.ptr + {pos}, \
+                     kza_utf8_len((unsigned char){text}.ptr[{pos}]));"
+                ));
+                self.line(format!("{pos} += {name}.len;"));
+                self.stmts(body)?;
+                self.indent -= 1;
+                self.line("}");
             }
             Stmt::Break => self.line("break;"),
             Stmt::Continue => self.line("continue;"),
@@ -366,11 +532,12 @@ impl Gen<'_> {
     /// a literal or a temporary.
     fn expr(&mut self, expr: &Expr) -> Result<String> {
         let span = expr.span;
+        let (line, col) = (span.line, span.col);
         Ok(match &expr.kind {
             ExprKind::Int(v) => format!("INT64_C({v})"),
             ExprKind::Float(v) => float_literal(*v),
             ExprKind::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
-            ExprKind::Str(s) => format!("kza_str_lit({}, {})", c_string(s), s.len()),
+            ExprKind::Str(s) => str_literal(s),
             ExprKind::Null => {
                 c_type(&expr.ty, span)?;
                 "NULL".to_string()
@@ -378,7 +545,6 @@ impl Gen<'_> {
             ExprKind::Var(var) => self.read_var(*var, span)?,
             ExprKind::Unary(op, operand) => {
                 let a = self.expr(operand)?;
-                let (line, col) = (span.line, span.col);
                 match op {
                     UnaryOp::NegInt => {
                         self.temp("int64_t", format!("kza_neg_int({a}, {line}, {col})"))
@@ -390,7 +556,7 @@ impl Gen<'_> {
             ExprKind::Binary(op, left, right) => {
                 let a = self.expr(left)?;
                 let b = self.expr(right)?;
-                let (ty, value) = self.operation(*op, &a, &b, span)?;
+                let (ty, value) = self.operation(*op, &a, &b, &left.ty, span)?;
                 self.temp(ty, value)
             }
             ExprKind::And(left, right) => self.logical(true, left, right)?,
@@ -399,26 +565,90 @@ impl Gen<'_> {
             ExprKind::Assign { place, op, value } => self.assign(place, *op, value, expr)?,
             ExprKind::Call { func, args } => self.call(*func, args, span)?,
             ExprKind::Print(args) => self.print(args)?,
+            ExprKind::List(items) => {
+                let ty = c_type(element_type(&expr.ty), span)?;
+                let mut values = Vec::new();
+                for item in items {
+                    values.push(self.expr(item)?);
+                }
+                let list = self.temp(
+                    "kza_list *",
+                    format!("kza_list_new(sizeof({ty}), {})", values.len()),
+                );
+                for value in values {
+                    self.line(format!("KZA_PUSH({list}, {ty}, {value});"));
+                }
+                list
+            }
+            ExprKind::Range(start, end) => {
+                let a = self.expr(start)?;
+                let b = self.expr(end)?;
+                self.temp("kza_list *", format!("kza_range({a}, {b}, {line}, {col})"))
+            }
+            ExprKind::Index { object, index } => {
+                let o = self.expr(object)?;
+                let i = self.expr(index)?;
+                let (il, ic) = (index.span.line, index.span.col);
+                match &object.ty {
+                    Type::List(elem) => {
+                        let ty = c_type(elem, span)?;
+                        self.temp(ty, format!("*({ty} *)kza_list_at({o}, {i}, {il}, {ic})"))
+                    }
+                    _ => self.temp("kza_str", format!("kza_str_char_at({o}, {i}, {il}, {ic})")),
+                }
+            }
+            ExprKind::Len(object) => {
+                let o = self.expr(object)?;
+                match object.ty {
+                    Type::List(_) => self.temp("int64_t", format!("{o}->len")),
+                    _ => self.temp("int64_t", format!("kza_str_char_count({o})")),
+                }
+            }
+            ExprKind::Push { list, value } => {
+                let ty = c_type(element_type(&list.ty), span)?;
+                let l = self.expr(list)?;
+                let v = self.expr(value)?;
+                self.line(format!("KZA_PUSH({l}, {ty}, {v});"));
+                "NULL".to_string()
+            }
+            ExprKind::Read(prompt) => {
+                if let Some(prompt) = prompt {
+                    let value = self.expr(prompt)?;
+                    let text = self.text_of(&value, &prompt.ty, prompt.span)?;
+                    self.line(format!("kza_out({text});"));
+                }
+                self.temp("kza_str", "kza_read_line()".to_string())
+            }
+            ExprKind::TypeName(arg) => {
+                let name = match &arg.ty {
+                    Type::Int => "бүтін",
+                    Type::Float => "бөлшек",
+                    Type::Str => "мәтін",
+                    Type::Bool => "логикалық",
+                    Type::Null => "бос",
+                    Type::List(_) => "тізім",
+                    Type::Builtin(_) => "функция",
+                    Type::Class(_) => "сынып",
+                    other => {
+                        c_type(other, arg.span)?;
+                        unreachable!("c_type rejects the other types")
+                    }
+                };
+                // Built-in functions and classes have no run-time value to compute.
+                if !matches!(arg.ty, Type::Builtin(_) | Type::Class(_)) {
+                    self.expr(arg)?;
+                }
+                str_literal(name)
+            }
             ExprKind::Function(_)
             | ExprKind::Builtin(_)
             | ExprKind::Class(_)
             | ExprKind::CallValue { .. } => return Err(unsupported("функция мәндері", span)),
-            ExprKind::List(_) | ExprKind::Range(..) | ExprKind::Push { .. } => {
-                return Err(unsupported("тізімдер", span))
-            }
-            ExprKind::Index { object, .. } | ExprKind::Len(object) => {
-                return Err(match object.ty {
-                    Type::Str => unsupported("мәтін әріптерімен жұмыс", span),
-                    _ => unsupported("тізімдер", span),
-                })
-            }
             ExprKind::New { .. }
             | ExprKind::Field { .. }
             | ExprKind::Method { .. }
             | ExprKind::CallMethod { .. }
             | ExprKind::CallField { .. } => return Err(unsupported("сыныптар", span)),
-            ExprKind::Read(_) => return Err(unsupported("'оқы' функциясы", span)),
-            ExprKind::TypeName(_) => return Err(unsupported("'түрі' функциясы", span)),
         })
     }
 
@@ -440,10 +670,7 @@ impl Gen<'_> {
             }
             VarRef::Local(func, local) => {
                 if func != self.func {
-                    return Err(unsupported(
-                        "сыртқы айнымалыларды қолданатын ішкі функциялар",
-                        span,
-                    ));
+                    return Err(unsupported(CLOSURES, span));
                 }
                 let ty = c_type(&self.module.function(func).locals[local.0].ty, span)?;
                 Ok(self.temp(ty, format!("l{}", local.0)))
@@ -451,12 +678,13 @@ impl Gen<'_> {
         }
     }
 
-    /// The C type and expression of `a op b`.
+    /// The C type and expression of `a op b`; `left` is the type of `a`.
     fn operation(
-        &self,
+        &mut self,
         op: BinaryOp,
         a: &str,
         b: &str,
+        left: &Type,
         span: Span,
     ) -> Result<(&'static str, String)> {
         let (line, col) = (span.line, span.col);
@@ -484,7 +712,7 @@ impl Gen<'_> {
             BinaryOp::DivFloat => ("double", format!("{a} / {b}")),
             BinaryOp::RemFloat => ("double", format!("fmod({a}, {b})")),
             BinaryOp::Concat => ("kza_str", format!("kza_concat({a}, {b})")),
-            BinaryOp::ConcatList => return Err(unsupported("тізімдер", span)),
+            BinaryOp::ConcatList => ("kza_list *", format!("kza_list_concat({a}, {b})")),
             BinaryOp::Cmp(cmp, CmpKind::Int | CmpKind::Float) => {
                 ("bool", format!("{a} {} {b}", symbol(cmp)))
             }
@@ -498,7 +726,10 @@ impl Gen<'_> {
                     }
                     EqKind::Str => format!("kza_str_eq({a}, {b})"),
                     EqKind::Always => "true".to_string(),
-                    EqKind::List => return Err(unsupported("тізімдер", span)),
+                    EqKind::List => {
+                        let name = self.list_name(element_type(left));
+                        format!("kza_eq_{name}({a}, {b})")
+                    }
                 };
                 let value = if matches!(op, BinaryOp::Eq(_)) {
                     equal
@@ -529,36 +760,46 @@ impl Gen<'_> {
     }
 
     fn convert(&mut self, conversion: Conversion, operand: &Expr, expr: &Expr) -> Result<String> {
-        match conversion {
-            Conversion::IntToFloat => {
-                let a = self.expr(operand)?;
-                Ok(self.temp("double", format!("(double){a}")))
-            }
-            Conversion::ToStr => {
-                let a = self.expr(operand)?;
-                let text = self.to_str(&a, &operand.ty, operand.span)?;
-                Ok(self.temp("kza_str", text))
-            }
-            Conversion::Null => {
-                c_type(&expr.ty, expr.span)?;
-                self.expr(operand)?;
-                Ok("NULL".to_string())
-            }
-            Conversion::FloatToInt
-            | Conversion::BoolToInt
-            | Conversion::StrToInt
-            | Conversion::StrToFloat => Err(unsupported("'бүтінге' мен 'бөлшекке'", expr.span)),
+        let (line, col) = (expr.span.line, expr.span.col);
+        if conversion == Conversion::Null {
+            c_type(&expr.ty, expr.span)?;
+            self.expr(operand)?;
+            return Ok("NULL".to_string());
         }
+        let a = self.expr(operand)?;
+        Ok(match conversion {
+            Conversion::IntToFloat => self.temp("double", format!("(double){a}")),
+            Conversion::ToStr => {
+                let text = self.text_of(&a, &operand.ty, operand.span)?;
+                self.temp("kza_str", text)
+            }
+            Conversion::FloatToInt => {
+                self.temp("int64_t", format!("kza_float_to_int({a}, {line}, {col})"))
+            }
+            Conversion::BoolToInt => self.temp("int64_t", format!("({a} ? 1 : 0)")),
+            Conversion::StrToInt => {
+                self.temp("int64_t", format!("kza_str_to_int({a}, {line}, {col})"))
+            }
+            Conversion::StrToFloat => {
+                self.temp("double", format!("kza_str_to_float({a}, {line}, {col})"))
+            }
+            Conversion::Null => unreachable!("handled above"),
+        })
     }
 
     /// A C expression for the text of a value, as `жаз` prints it.
-    fn to_str(&self, value: &str, ty: &Type, span: Span) -> Result<String> {
+    fn text_of(&mut self, value: &str, ty: &Type, span: Span) -> Result<String> {
         Ok(match ty {
             Type::Int => format!("kza_int_to_str({value})"),
             Type::Float => format!("kza_float_to_str({value})"),
             Type::Bool => format!("kza_bool_to_str({value})"),
             Type::Null => "kza_null_to_str()".to_string(),
             Type::Str => value.to_string(),
+            Type::List(elem) => {
+                c_type(ty, span)?;
+                let name = self.list_name(elem);
+                format!("kza_show_{name}({value}, 0)")
+            }
             other => {
                 c_type(other, span)?;
                 unreachable!("c_type rejects the other types")
@@ -576,9 +817,11 @@ impl Gen<'_> {
         let (var, target_span) = match place {
             Place::Var { var, span } => (*var, *span),
             Place::Field { .. } => return Err(unsupported("сыныптар", expr.span)),
-            Place::Index { .. } => return Err(unsupported("тізімдер", expr.span)),
+            Place::Index { list, index } => {
+                return self.assign_element(list, index, op, value, expr)
+            }
         };
-        let (name, ty) = match var {
+        let (name, ty, var_ty) = match var {
             VarRef::Global(g) => {
                 let global = &self.module.globals[g.0];
                 if self.func != MAIN {
@@ -588,37 +831,67 @@ impl Gen<'_> {
                         g.0, target_span.line, target_span.col
                     ));
                 }
-                (format!("g{}", g.0), c_type(&global.ty, target_span)?)
+                let ty = c_type(&global.ty, target_span)?;
+                (format!("g{}", g.0), ty, &global.ty)
             }
             VarRef::Local(func, local) => {
                 if func != self.func {
-                    return Err(unsupported(
-                        "сыртқы айнымалыларды қолданатын ішкі функциялар",
-                        target_span,
-                    ));
+                    return Err(unsupported(CLOSURES, target_span));
                 }
-                let ty = c_type(&self.module.function(func).locals[local.0].ty, target_span)?;
-                (format!("l{}", local.0), ty)
+                let local_ty = &self.module.function(func).locals[local.0].ty;
+                (
+                    format!("l{}", local.0),
+                    c_type(local_ty, target_span)?,
+                    local_ty,
+                )
             }
         };
         // As in the interpreter: the value first, then the current value of the variable.
         let value = self.expr(value)?;
         let new_value = match op {
             None => value,
-            Some(op) => self.operation(op, &name, &value, expr.span)?.1,
+            Some(op) => self.operation(op, &name, &value, var_ty, expr.span)?.1,
         };
         let result = self.temp(ty, new_value);
         self.line(format!("{name} = {result};"));
         Ok(result)
     }
 
+    /// `тізім[i] = value` (or `op=`): the list, the index, the value, then the index check.
+    fn assign_element(
+        &mut self,
+        list: &Expr,
+        index: &Expr,
+        op: Option<BinaryOp>,
+        value: &Expr,
+        expr: &Expr,
+    ) -> Result<String> {
+        let elem = element_type(&list.ty);
+        let ty = c_type(elem, expr.span)?;
+        let l = self.expr(list)?;
+        let i = self.expr(index)?;
+        let v = self.expr(value)?;
+        let slot = self.fresh("p");
+        self.line(format!(
+            "{ty} *{slot} = ({ty} *)kza_list_at({l}, {i}, {}, {});",
+            index.span.line, index.span.col
+        ));
+        let new_value = match op {
+            None => v,
+            Some(op) => {
+                self.operation(op, &format!("*{slot}"), &v, elem, expr.span)?
+                    .1
+            }
+        };
+        let result = self.temp(ty, new_value);
+        self.line(format!("*{slot} = {result};"));
+        Ok(result)
+    }
+
     fn call(&mut self, func: FnId, args: &[Expr], span: Span) -> Result<String> {
         let callee = self.module.function(func);
         if !callee.captures.is_empty() {
-            return Err(unsupported(
-                "сыртқы айнымалыларды қолданатын ішкі функциялар",
-                span,
-            ));
+            return Err(unsupported(CLOSURES, span));
         }
         let mut values = Vec::new();
         for arg in args {
@@ -649,7 +922,7 @@ impl Gen<'_> {
             if i > 0 {
                 self.line("kza_out_cstr(\" \");");
             }
-            let text = self.to_str(value, &arg.ty, arg.span)?;
+            let text = self.text_of(value, &arg.ty, arg.span)?;
             self.line(format!("kza_out({text});"));
         }
         self.line("kza_out_end();");
@@ -672,5 +945,11 @@ mod tests {
         assert_eq!(float_literal(2.0), "2.0");
         assert_eq!(float_literal(0.1), "0.1");
         assert_eq!(float_literal(1e300), "1e300");
+    }
+
+    #[test]
+    fn list_types_have_short_names() {
+        let ty = Type::List(Box::new(Type::List(Box::new(Type::Str))));
+        assert_eq!(mangle(&ty), "lls");
     }
 }

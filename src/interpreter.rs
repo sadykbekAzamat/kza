@@ -24,13 +24,22 @@ pub const MAX_CALL_DEPTH: usize = 3_000;
 /// same text.
 pub const DIVISION_BY_ZERO: &str = "нөлге бөлуге болмайды";
 pub const INTEGER_OVERFLOW: &str = "бүтін сан толып кетті";
+pub const RANGE_TOO_LARGE: &str = "аралық тым үлкен";
+/// `"{index}{INDEX_OUT_OF_RANGE}{length})"`
+pub const INDEX_OUT_OF_RANGE: &str = " индексі шектен тыс (ұзындығы ";
+/// `"{value}{NOT_AN_INTEGER}"`
+pub const NOT_AN_INTEGER: &str = " мәнін бүтін санға түрлендіруге болмайды";
+/// `"\"{text}{TEXT_NOT_AN_INTEGER}"`
+pub const TEXT_NOT_AN_INTEGER: &str = "\" мәтінін бүтін санға түрлендіруге болмайды";
+/// `"\"{text}{TEXT_NOT_A_FLOAT}"`
+pub const TEXT_NOT_A_FLOAT: &str = "\" мәтінін бөлшек санға түрлендіруге болмайды";
 
 pub fn call_depth_message() -> String {
     format!("шақырулар тым терең ({MAX_CALL_DEPTH}-нан асты): шексіз рекурсия болуы мүмкін")
 }
 
 /// Largest list a range expression (`0..n`) may produce outside of a `үшін` loop.
-const MAX_RANGE_LIST: i64 = 10_000_000;
+pub const MAX_RANGE_LIST: i64 = 10_000_000;
 
 const THIS: &str = "бұл";
 
@@ -286,7 +295,7 @@ impl<'a> Interpreter<'a> {
             ExprKind::Range { start, end } => {
                 let (start, end) = self.eval_range_bounds(start, end, env)?;
                 if end.saturating_sub(start) > MAX_RANGE_LIST {
-                    return Err(KzaError::runtime("аралық тым үлкен", expr.span));
+                    return Err(KzaError::runtime(RANGE_TOO_LARGE, expr.span));
                 }
                 Ok(Value::list((start..end).map(Value::Int).collect()))
             }
@@ -751,13 +760,10 @@ impl<'a> Interpreter<'a> {
                         Ok(Value::Int(f.trunc() as i64))
                     }
                     Value::Str(s) => s.trim().parse::<i64>().map(Value::Int).map_err(|_| {
-                        KzaError::runtime(
-                            format!("\"{s}\" мәтінін бүтін санға түрлендіруге болмайды"),
-                            span,
-                        )
+                        KzaError::runtime(format!("\"{s}{TEXT_NOT_AN_INTEGER}"), span)
                     }),
                     other => Err(KzaError::type_error(
-                        format!("{other:?} мәнін бүтін санға түрлендіруге болмайды"),
+                        format!("{other:?}{NOT_AN_INTEGER}"),
                         span,
                     )),
                 }
@@ -767,12 +773,11 @@ impl<'a> Interpreter<'a> {
                 match &args[0] {
                     Value::Int(i) => Ok(Value::Float(*i as f64)),
                     Value::Float(f) => Ok(Value::Float(*f)),
-                    Value::Str(s) => s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
-                        KzaError::runtime(
-                            format!("\"{s}\" мәтінін бөлшек санға түрлендіруге болмайды"),
-                            span,
-                        )
-                    }),
+                    Value::Str(s) => {
+                        s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
+                            KzaError::runtime(format!("\"{s}{TEXT_NOT_A_FLOAT}"), span)
+                        })
+                    }
                     other => Err(KzaError::type_error(
                         format!("{other:?} мәнін бөлшек санға түрлендіруге болмайды"),
                         span,
@@ -903,7 +908,7 @@ fn list_index(len: usize, index: &Value, span: Span) -> Result<usize> {
     usize::try_from(*i)
         .ok()
         .filter(|&i| i < len)
-        .ok_or_else(|| KzaError::runtime(format!("{i} индексі шектен тыс (ұзындығы {len})"), span))
+        .ok_or_else(|| KzaError::runtime(format!("{i}{INDEX_OUT_OF_RANGE}{len})"), span))
 }
 
 fn unary(op: UnaryOp, value: Value, span: Span) -> Result<Value> {

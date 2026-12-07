@@ -7,8 +7,9 @@
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Exit code of `kzrunb build` when no C compiler is installed.
 const NO_C_COMPILER: i32 = 3;
@@ -21,10 +22,25 @@ struct Outcome {
 }
 
 fn outcome(command: &mut Command) -> Outcome {
-    let output = command
+    outcome_with_input(command, "")
+}
+
+/// Runs `command` with `input` as its standard input.
+fn outcome_with_input(command: &mut Command, input: &str) -> Outcome {
+    let mut child = command
         .env("NO_COLOR", "1")
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("start process");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().expect("wait for process");
     Outcome {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -70,12 +86,12 @@ fn build(source_path: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Runs the program at `path` both ways and compares the results.
-fn same_behaviour_at(path: &Path, name: &str) {
-    let interpreted = outcome(kzrunb().arg("run").arg(path));
+fn same_behaviour_at(path: &Path, name: &str, input: &str) {
+    let interpreted = outcome_with_input(kzrunb().arg("run").arg(path), input);
     let Some(exe) = build(path, name) else {
         return;
     };
-    let native = outcome(&mut Command::new(&exe));
+    let native = outcome_with_input(&mut Command::new(&exe), input);
     assert_eq!(
         native, interpreted,
         "{name}: native and interpreted runs differ"
@@ -83,16 +99,20 @@ fn same_behaviour_at(path: &Path, name: &str) {
 }
 
 fn same_behaviour(name: &str, source: &str) {
+    same_behaviour_with_input(name, source, "");
+}
+
+fn same_behaviour_with_input(name: &str, source: &str, input: &str) {
     let path = work_dir().join(format!("{name}.kza"));
     fs::write(&path, source).unwrap();
-    same_behaviour_at(&path, name);
+    same_behaviour_at(&path, name, input);
 }
 
 #[test]
 fn examples() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    for name in ["hello", "fibonacci"] {
-        same_behaviour_at(&dir.join(format!("{name}.kza")), name);
+    for name in ["hello", "fibonacci", "tizim"] {
+        same_behaviour_at(&dir.join(format!("{name}.kza")), name, "");
     }
 }
 
@@ -249,9 +269,120 @@ fn runtime_errors() {
 }
 
 #[test]
+fn lists() {
+    same_behaviour(
+        "lists",
+        r#"
+айнымалы т = [3, 1, 2];
+т.қосу(5);
+т[0] = 10;
+т[1] += 4;
+жаз(т, т.ұзындық(), ұзындық(т), т[3]);
+жаз(т + [7], т == [10, 5, 2, 5], т != т, [1.5, 2.0] == [1.5, 2.0]);
+айнымалы сөздер: тізім<мәтін> = [];
+сөздер.қосу("сәлем");
+сөздер.қосу("тырнақша \" және \\ мен \n жол\tтаб \0");
+жаз(сөздер, сөздер[0]);
+айнымалы кесте: тізім<тізім<бүтін>> = [[1, 2], []];
+кесте[1].қосу(3);
+жаз(кесте, кесте[0][1], кесте == [[1, 2], [3]]);
+жаз([ақиқат, жалған], [0.1 + 0.2], 0..5, [[[["терең"]]]]);
+тұрақты nan = [0.0 / 0];
+жаз(nan == nan, [0.0 / 0] == [0.0 / 0]);
+айнымалы өсетін = [1, 2];
+үшін x ішінде өсетін {
+    өсетін.қосу(x * 10);
+}
+жаз(өсетін);
+функция қосынды(сандар: тізім<бүтін>): бүтін {
+    айнымалы s = 0;
+    үшін сан ішінде сандар { s += сан; }
+    қайтар s;
+}
+жаз(қосынды(0..101), қосынды([]));
+функция бос_тізім(): тізім<мәтін> { қайтар []; }
+жаз(бос_тізім(), ұзындық(бос_тізім()));
+"#,
+    );
+}
+
+#[test]
+fn text_by_character() {
+    same_behaviour(
+        "characters",
+        r#"
+тұрақты сөз = "Қазақстан";
+жаз(ұзындық(сөз), сөз.ұзындық(), сөз[0], сөз[8], "abc"[1]);
+үшін әріп ішінде "Сәлем!" {
+    егер әріп == "л" { жалғастыр; }
+    жаз(әріп);
+}
+айнымалы кері = "";
+үшін ә ішінде сөз { кері = ә + кері; }
+жаз(кері, ұзындық(""));
+"#,
+    );
+}
+
+#[test]
+fn conversions_and_type_names() {
+    same_behaviour(
+        "conversions",
+        r#"
+жаз(бүтінге("42"), бүтінге("  -7 "), бүтінге("+5"), бүтінге(3.99), бүтінге(-3.99), бүтінге(ақиқат), бүтінге(5));
+жаз(бөлшекке("2.5"), бөлшекке("1e3"), бөлшекке(".5"), бөлшекке("5."), бөлшекке(" -0.25 "), бөлшекке(3));
+жаз(бөлшекке("inf"), бөлшекке("-Infinity"), бөлшекке("NaN"), бөлшекке("1e400"));
+жаз(мәтінге(12) + мәтінге(2.5) + мәтінге(ақиқат) + мәтінге([1, 2]) + мәтінге(бос));
+жаз(бүтінге("-9223372036854775808"), бүтінге("9223372036854775807"));
+жаз(түрі(1), түрі(1.5), түрі("а"), түрі(ақиқат), түрі(бос), түрі([1]), түрі(жаз));
+"#,
+    );
+}
+
+#[test]
+fn reading_input() {
+    same_behaviour_with_input(
+        "input",
+        r#"
+айнымалы есім = оқы("Атыңыз: ");
+жаз("Сәлем, " + есім + "!");
+тұрақты жас = бүтінге(оқы());
+жаз("Келесі жылы:", жас + 1);
+жаз("[" + оқы() + "]", "[" + оқы() + "]");
+"#,
+        "Айгүл\r\n  17 \n",
+    );
+}
+
+#[test]
+fn list_and_conversion_errors() {
+    let cases = [
+        ("index_read", "айнымалы т = [1, 2];\nжаз(т[2]);"),
+        ("index_negative", "жаз([1][-1]);"),
+        ("index_write", "айнымалы т = [1];\nт[5] = 2;"),
+        (
+            "index_write_order",
+            "айнымалы т = [1];\nт[7] += бүтінге(\"x\");",
+        ),
+        ("string_index", "жаз(\"сәлем\"[5]);"),
+        ("range_too_large", "жаз(ұзындық(0..20000000));"),
+        ("text_to_int", "жаз(бүтінге(\"12 3\"));"),
+        (
+            "text_to_int_overflow",
+            "жаз(бүтінге(\"9223372036854775808\"));",
+        ),
+        ("float_to_int", "жаз(бүтінге(1.0 / 0));"),
+        ("text_to_float", "жаз(бөлшекке(\"1e\"));"),
+    ];
+    for (name, source) in cases {
+        same_behaviour(name, source);
+    }
+}
+
+#[test]
 fn unsupported_features_are_reported() {
     let path = work_dir().join("unsupported.kza");
-    fs::write(&path, "айнымалы т = [1, 2];\nжаз(т);").unwrap();
+    fs::write(&path, "сынып Адам { }\nжаз(түрі(жаңа Адам()));").unwrap();
     let result = outcome(kzrunb().arg("build").arg(&path));
     assert_eq!(result.code, Some(1));
     assert!(
@@ -259,7 +390,7 @@ fn unsupported_features_are_reported() {
         "{}",
         result.stderr
     );
-    assert!(result.stderr.contains("тізімдер"), "{}", result.stderr);
+    assert!(result.stderr.contains("сыныптар"), "{}", result.stderr);
 }
 
 #[test]

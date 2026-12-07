@@ -38,8 +38,8 @@ package manager, editor support and a standard library.
 
 > **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today. `kzrunb build` already compiles programs
-> that use numbers, text, functions and loops into native executables; lists, classes and
-> closures are next. See the [roadmap](#roadmap).
+> that use numbers, text, lists, functions and loops into native executables; classes,
+> function values and closures are next. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -76,9 +76,10 @@ Clang, GCC or MSVC (`cl`). Set `KZA_CC` to choose one. `kzrunb build file.kza --
 writes the C code without compiling it.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
-runs about 100 times faster. For now it may use numbers, text, `логикалық`, variables,
-functions (also recursive), conditions and loops. Programs with lists, classes, function
-values or closures are reported as not supported yet; run them with `kzrunb run`.
+runs about 100 times faster. For now it may use numbers, text, `логикалық`, lists, variables,
+functions (also recursive), conditions, loops and every built-in function. Programs with
+classes, function values or closures are reported as not supported yet; run them with
+`kzrunb run`.
 
 ## Editor support
 
@@ -241,8 +242,8 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 3 — Native compiler (KZA → C → native executable)**
 - [x] Typed intermediate representation (KIR)
-- [x] C code generation and `kzrunb build`: numbers, text, functions, loops
-- [ ] Lists, classes, function values and closures in native code
+- [x] C code generation and `kzrunb build`: numbers, text, lists, functions, loops
+- [ ] Classes, function values and closures in native code
 - [ ] Memory management (garbage collection)
 - [ ] Building for another OS (`--target windows`) without installing a C compiler
 - [ ] Exceptions

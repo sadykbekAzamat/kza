@@ -209,7 +209,7 @@ impl fmt::Debug for Value {
 }
 
 /// Lists nested deeper than this are printed as `[...]` (also protects against self-containing lists).
-const MAX_DISPLAY_DEPTH: usize = 16;
+pub const MAX_DISPLAY_DEPTH: usize = 16;
 
 fn write_value(
     f: &mut fmt::Formatter<'_>,

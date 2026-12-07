@@ -3,9 +3,10 @@
  *
  * The code generator writes these definitions before this file:
  *   KZA_FILE, KZA_SOURCE, KZA_SOURCE_LEN   the program's file name and text (for errors)
- *   KZA_MAX_DEPTH                          the call-depth limit
+ *   KZA_MAX_DEPTH, KZA_MAX_RANGE           the call-depth and range-as-list limits
  *   KZA_TITLE_RUNTIME, KZA_TITLE_TYPE      error titles
- *   KZA_MSG_DIV_ZERO, KZA_MSG_OVERFLOW, KZA_MSG_DEPTH
+ *   KZA_MSG_DIV_ZERO, KZA_MSG_OVERFLOW, KZA_MSG_DEPTH, KZA_MSG_INDEX, KZA_MSG_RANGE,
+ *   KZA_MSG_FLOAT_TO_INT, KZA_MSG_STR_TO_INT, KZA_MSG_STR_TO_FLOAT
  *   KZA_WORD_TRUE, KZA_WORD_FALSE, KZA_WORD_NULL
  * The Kazakh texts arrive as escaped UTF-8, so this file stays ASCII and every C compiler
  * reads it the same way.
@@ -13,6 +14,29 @@
  * Behaviour must match the interpreter (src/interpreter.rs) exactly: the same output and the
  * same error messages. tests/native.rs checks this.
  */
+
+#ifndef KZA_GENERATED
+/* Placeholders so that editors can check this file on its own. `kzrunb build` defines
+ * KZA_GENERATED and the real values before this file. */
+static const char KZA_FILE[] = "program.kza";
+static const unsigned char KZA_SOURCE[] = {0};
+#define KZA_SOURCE_LEN 0
+#define KZA_MAX_DEPTH 3000
+#define KZA_MAX_RANGE 10000000
+static const char KZA_TITLE_RUNTIME[] = "runtime error";
+static const char KZA_TITLE_TYPE[] = "type error";
+static const char KZA_MSG_DIV_ZERO[] = "division by zero";
+static const char KZA_MSG_OVERFLOW[] = "integer overflow";
+static const char KZA_MSG_DEPTH[] = "calls nested too deep";
+static const char KZA_MSG_INDEX[] = " index out of range (length ";
+static const char KZA_MSG_RANGE[] = "range too large";
+static const char KZA_MSG_FLOAT_TO_INT[] = " cannot become an integer";
+static const char KZA_MSG_STR_TO_INT[] = "\" cannot become an integer";
+static const char KZA_MSG_STR_TO_FLOAT[] = "\" cannot become a float";
+static const char KZA_WORD_TRUE[] = "true";
+static const char KZA_WORD_FALSE[] = "false";
+static const char KZA_WORD_NULL[] = "null";
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -270,6 +294,311 @@ static int64_t kza_rem_int(int64_t a, int64_t b, int line, int col) {
 static int64_t kza_neg_int(int64_t a, int line, int col) {
     if (a == INT64_MIN) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_OVERFLOW, line, col);
     return -a;
+}
+
+/* ------------------------------------------------------------ text buffer */
+
+typedef struct {
+    char *data;
+    size_t len, cap;
+} kza_buf;
+
+static void kza_buf_init(kza_buf *b) {
+    b->cap = 32;
+    b->len = 0;
+    b->data = (char *)kza_alloc(b->cap);
+}
+
+static void kza_buf_add_bytes(kza_buf *b, const char *bytes, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        while (b->len + n + 1 > b->cap) b->cap *= 2;
+        b->data = (char *)realloc(b->data, b->cap);
+        if (!b->data) kza_alloc((size_t)-1); /* reports "out of memory" */
+    }
+    memcpy(b->data + b->len, bytes, n);
+    b->len += n;
+}
+
+static void kza_buf_add(kza_buf *b, kza_str s) {
+    kza_buf_add_bytes(b, s.ptr, (size_t)s.len);
+}
+
+static void kza_buf_add_cstr(kza_buf *b, const char *text) {
+    kza_buf_add_bytes(b, text, strlen(text));
+}
+
+static kza_str kza_buf_finish(kza_buf *b) {
+    b->data[b->len] = '\0';
+    return kza_str_lit(b->data, (int64_t)b->len);
+}
+
+/* A NUL-terminated copy, for C functions and error messages. */
+static char *kza_str_c(kza_str s) {
+    return (char *)kza_str_copy(s.ptr, (size_t)s.len).ptr;
+}
+
+/* ------------------------------------------------------------ UTF-8 text */
+
+/* Bytes in the UTF-8 character that starts with `lead`. */
+static int64_t kza_utf8_len(unsigned char lead) {
+    return lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+}
+
+static int64_t kza_str_char_count(kza_str s) {
+    int64_t i, count = 0;
+    for (i = 0; i < s.len; i++) {
+        if (((unsigned char)s.ptr[i] & 0xC0) != 0x80) count++;
+    }
+    return count;
+}
+
+static KZA_NORETURN void kza_index_error(int64_t index, int64_t len, int line, int col) {
+    char message[256];
+    snprintf(message, sizeof message, "%" PRId64 "%s%" PRId64 ")", index, KZA_MSG_INDEX, len);
+    kza_fail(KZA_TITLE_RUNTIME, message, line, col);
+}
+
+/* The character at `index`, as a string. */
+static kza_str kza_str_char_at(kza_str s, int64_t index, int line, int col) {
+    int64_t count = kza_str_char_count(s), pos = 0, i;
+    if (index < 0 || index >= count) kza_index_error(index, count, line, col);
+    for (i = 0; i < index; i++) pos += kza_utf8_len((unsigned char)s.ptr[pos]);
+    return kza_str_lit(s.ptr + pos, kza_utf8_len((unsigned char)s.ptr[pos]));
+}
+
+/*
+ * A string in quotes, as lists show their elements (Rust's `{:?}`): quotes, backslashes
+ * and control characters are escaped. (Rust also escapes a few non-printable Unicode
+ * characters, such as combining marks; those are written as they are here.)
+ */
+static kza_str kza_str_debug(kza_str s) {
+    kza_buf b;
+    int64_t i;
+    kza_buf_init(&b);
+    kza_buf_add_cstr(&b, "\"");
+    for (i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.ptr[i];
+        char escape[16];
+        switch (c) {
+        case '"': kza_buf_add_cstr(&b, "\\\""); break;
+        case '\\': kza_buf_add_cstr(&b, "\\\\"); break;
+        case '\n': kza_buf_add_cstr(&b, "\\n"); break;
+        case '\r': kza_buf_add_cstr(&b, "\\r"); break;
+        case '\t': kza_buf_add_cstr(&b, "\\t"); break;
+        case '\0': kza_buf_add_cstr(&b, "\\0"); break;
+        default:
+            if (c < 0x20 || c == 0x7F) {
+                snprintf(escape, sizeof escape, "\\u{%x}", c);
+                kza_buf_add_cstr(&b, escape);
+            } else {
+                kza_buf_add_bytes(&b, (const char *)&c, 1);
+            }
+        }
+    }
+    kza_buf_add_cstr(&b, "\"");
+    return kza_buf_finish(&b);
+}
+
+/* ------------------------------------------------------------------- lists */
+
+/* A list of elements of one C type, `size` bytes each. Lists are shared by reference. */
+typedef struct {
+    int64_t len, cap;
+    size_t size;
+    char *data;
+} kza_list;
+
+static kza_list *kza_list_new(size_t size, int64_t cap) {
+    kza_list *l = (kza_list *)kza_alloc(sizeof *l);
+    l->len = 0;
+    l->cap = cap > 4 ? cap : 4;
+    l->size = size;
+    l->data = (char *)kza_alloc(size * (size_t)l->cap);
+    return l;
+}
+
+static void kza_list_push(kza_list *l, const void *elem) {
+    if (l->len == l->cap) {
+        char *data = (char *)kza_alloc(l->size * (size_t)l->cap * 2);
+        memcpy(data, l->data, l->size * (size_t)l->len);
+        l->data = data;
+        l->cap *= 2;
+    }
+    memcpy(l->data + l->size * (size_t)l->len, elem, l->size);
+    l->len++;
+}
+
+/* Appends a value of C type T (the value need not be an lvalue). */
+#define KZA_PUSH(list, T, value)                                                              \
+    do {                                                                                      \
+        T kza_elem_ = (value);                                                                \
+        kza_list_push((list), &kza_elem_);                                                    \
+    } while (0)
+
+static void *kza_list_at(kza_list *l, int64_t index, int line, int col) {
+    if (index < 0 || index >= l->len) kza_index_error(index, l->len, line, col);
+    return l->data + l->size * (size_t)index;
+}
+
+/* A shallow copy: `үшін` iterates over the list as it was when the loop started. */
+static kza_list *kza_list_copy(kza_list *l) {
+    kza_list *copy = kza_list_new(l->size, l->len);
+    memcpy(copy->data, l->data, l->size * (size_t)l->len);
+    copy->len = l->len;
+    return copy;
+}
+
+static kza_list *kza_list_concat(kza_list *a, kza_list *b) {
+    kza_list *l = kza_list_new(a->size, a->len + b->len);
+    memcpy(l->data, a->data, a->size * (size_t)a->len);
+    memcpy(l->data + a->size * (size_t)a->len, b->data, b->size * (size_t)b->len);
+    l->len = a->len + b->len;
+    return l;
+}
+
+/* `a..b` used as a value: the integers from a to b - 1. */
+static kza_list *kza_range(int64_t a, int64_t b, int line, int col) {
+    kza_list *l;
+    int64_t i;
+    if (b > a && ((a < 0 && b > INT64_MAX + a) || b - a > KZA_MAX_RANGE))
+        kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_RANGE, line, col);
+    l = kza_list_new(sizeof(int64_t), b > a ? b - a : 0);
+    for (i = a; i < b; i++) kza_list_push(l, &i);
+    return l;
+}
+
+/* ------------------------------------------------------------- conversions */
+
+/* `бүтінге` of a float: truncates; NaN, infinity and huge values are a type error. */
+static int64_t kza_float_to_int(double x, int line, int col) {
+    kza_buf b;
+    if (x == x && x > -9.2e18 && x < 9.2e18) return (int64_t)x;
+    kza_buf_init(&b);
+    kza_buf_add(&b, kza_float_to_str(x));
+    kza_buf_add_cstr(&b, KZA_MSG_FLOAT_TO_INT);
+    kza_fail(KZA_TITLE_TYPE, kza_buf_finish(&b).ptr, line, col);
+}
+
+/* Unicode White_Space, as Rust's `str::trim` uses it. */
+static int kza_is_space(uint32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
+           c == 0x205F || c == 0x3000;
+}
+
+static uint32_t kza_decode(const unsigned char *p, int64_t n) {
+    if (n == 1) return p[0];
+    if (n == 2) return ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+    if (n == 3) return ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    return ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+           ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+
+static kza_str kza_str_trim(kza_str s) {
+    const unsigned char *p = (const unsigned char *)s.ptr;
+    int64_t start = 0, end = s.len;
+    while (start < end) {
+        int64_t n = kza_utf8_len(p[start]);
+        if (!kza_is_space(kza_decode(p + start, n))) break;
+        start += n;
+    }
+    while (end > start) {
+        int64_t lead = end - 1;
+        while (lead > start && (p[lead] & 0xC0) == 0x80) lead--;
+        if (!kza_is_space(kza_decode(p + lead, end - lead))) break;
+        end = lead;
+    }
+    return kza_str_lit(s.ptr + start, end - start);
+}
+
+static KZA_NORETURN void kza_parse_error(kza_str s, const char *suffix, int line, int col) {
+    kza_buf b;
+    kza_buf_init(&b);
+    kza_buf_add_cstr(&b, "\"");
+    kza_buf_add(&b, s);
+    kza_buf_add_cstr(&b, suffix);
+    kza_fail(KZA_TITLE_RUNTIME, kza_buf_finish(&b).ptr, line, col);
+}
+
+/* `бүтінге` of a string, like Rust's `s.trim().parse::<i64>()`. */
+static int64_t kza_str_to_int(kza_str s, int line, int col) {
+    kza_str t = kza_str_trim(s);
+    int64_t i = 0, value = 0;
+    int negative = 0;
+    if (t.len > 0 && (t.ptr[0] == '+' || t.ptr[0] == '-')) {
+        negative = t.ptr[0] == '-';
+        i = 1;
+    }
+    if (i == t.len) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+    for (; i < t.len; i++) {
+        int digit = t.ptr[i] - '0';
+        if (digit < 0 || digit > 9) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        /* Accumulate as a negative number so that INT64_MIN fits. */
+        if (value < (INT64_MIN + digit) / 10) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        value = value * 10 - digit;
+    }
+    if (!negative) {
+        if (value == INT64_MIN) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        value = -value;
+    }
+    return value;
+}
+
+static int kza_ieq(const char *a, int64_t n, const char *word) {
+    int64_t i;
+    if ((int64_t)strlen(word) != n) return 0;
+    for (i = 0; i < n; i++) {
+        char c = a[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != word[i]) return 0;
+    }
+    return 1;
+}
+
+/* `бөлшекке` of a string, like Rust's `s.trim().parse::<f64>()`: an optional sign, then
+ * "inf", "infinity", "nan" (any case) or digits with an optional '.' and exponent. */
+static double kza_str_to_float(kza_str s, int line, int col) {
+    kza_str t = kza_str_trim(s);
+    const char *p = t.ptr;
+    int64_t n = t.len, i = 0, digits = 0;
+    if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+    if (kza_ieq(p + i, n - i, "inf") || kza_ieq(p + i, n - i, "infinity") ||
+        kza_ieq(p + i, n - i, "nan")) {
+        double v = kza_ieq(p + i, n - i, "nan") ? NAN : INFINITY;
+        return p[0] == '-' ? -v : v;
+    }
+    while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
+    if (i < n && p[i] == '.') {
+        i++;
+        while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
+    }
+    if (digits == 0) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        int64_t exp_digits = 0;
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+        while (i < n && p[i] >= '0' && p[i] <= '9') i++, exp_digits++;
+        if (exp_digits == 0) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+    }
+    if (i != n) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+    return strtod(kza_str_c(t), NULL);
+}
+
+/* ------------------------------------------------------------------- input */
+
+/* `оқы`: one line from standard input without its line ending ("" at end of input). */
+static kza_str kza_read_line(void) {
+    kza_buf b;
+    int c;
+    fflush(stdout);
+    kza_buf_init(&b);
+    while ((c = getchar()) != EOF) {
+        char byte = (char)c;
+        kza_buf_add_bytes(&b, &byte, 1);
+        if (c == '\n') break;
+    }
+    while (b.len > 0 && (b.data[b.len - 1] == '\n' || b.data[b.len - 1] == '\r')) b.len--;
+    return kza_buf_finish(&b);
 }
 
 /* ------------------------------------------------------------------ output */
