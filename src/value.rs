@@ -100,15 +100,21 @@ impl Value {
     }
 
     /// The type a variable gets when it is declared without an annotation.
+    ///
+    /// Lists and functions get no run-time constraint: their full types (element and
+    /// parameter types) are enforced by the checker before the program runs.
     pub fn inferred_type(&self) -> Option<Type> {
         match self {
             Value::Int(_) => Some(Type::Int),
             Value::Float(_) => Some(Type::Float),
             Value::Bool(_) => Some(Type::Bool),
             Value::Str(_) => Some(Type::Str),
-            Value::List(_) => Some(Type::List),
             Value::Instance(inst) => Some(Type::Class(inst.class.decl.name.clone())),
-            Value::Null | Value::Function(_) | Value::Builtin(_) | Value::Class(_) => None,
+            Value::List(_)
+            | Value::Null
+            | Value::Function(_)
+            | Value::Builtin(_)
+            | Value::Class(_) => None,
         }
     }
 
@@ -118,10 +124,12 @@ impl Value {
             | (Type::Float, Value::Float(_))
             | (Type::Str, Value::Str(_))
             | (Type::Bool, Value::Bool(_))
-            | (Type::List, Value::List(_))
+            // Element and parameter types are enforced by the checker.
+            | (Type::List(_), Value::List(_))
+            | (Type::Function { .. }, Value::Function(_) | Value::Builtin(_))
             | (Type::Void, Value::Null)
-            // Object references may be empty.
-            | (Type::Class(_), Value::Null) => true,
+            // Object and function references may be empty.
+            | (Type::Class(_) | Type::Function { .. }, Value::Null) => true,
             (Type::Class(name), Value::Instance(inst)) => inst.class.decl.name == *name,
             _ => false,
         }
@@ -142,8 +150,8 @@ impl Value {
             Type::Float => Value::Float(0.0),
             Type::Str => Value::str(""),
             Type::Bool => Value::Bool(false),
-            Type::List => Value::list(Vec::new()),
-            Type::Void | Type::Class(_) => Value::Null,
+            Type::List(_) => Value::list(Vec::new()),
+            Type::Void | Type::Class(_) | Type::Function { .. } => Value::Null,
         }
     }
 

@@ -119,8 +119,21 @@ impl Parser {
         }
     }
 
+    /// Parses a type: `бүтін`, `Адам`, `бос`, `тізім<T>` or `функция(T1, T2): R`.
     fn parse_type(&mut self) -> Result<Type> {
         match &self.peek().kind {
+            TokenKind::Ident(name) if name == Type::LIST_NAME => {
+                let span = self.advance().span;
+                if !self.eat(&TokenKind::Lt) {
+                    return Err(KzaError::syntax(
+                        "тізім элементтерінің түрін көрсетіңіз, мысалы: тізім<бүтін>",
+                        span,
+                    ));
+                }
+                let elem = self.parse_type()?;
+                self.expect_closing_angle()?;
+                Ok(Type::List(Box::new(elem)))
+            }
             TokenKind::Ident(name) => {
                 let ty = Type::from_name(name);
                 self.advance();
@@ -130,8 +143,39 @@ impl Parser {
                 self.advance();
                 Ok(Type::Void)
             }
+            TokenKind::Fn => {
+                self.advance();
+                self.expect(&TokenKind::LParen, "'('")?;
+                let mut params = Vec::new();
+                while !self.check(&TokenKind::RParen) {
+                    params.push(self.parse_type()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "')'")?;
+                let ret = if self.eat(&TokenKind::Colon) {
+                    Some(Box::new(self.parse_type()?))
+                } else {
+                    None
+                };
+                Ok(Type::Function { params, ret })
+            }
             _ => Err(self.expected("түр атауы")),
         }
+    }
+
+    /// Consumes the `>` that closes `тізім<...>`. In `тізім<бүтін>= []` the lexer produced
+    /// `>=`; the `>` is taken and the token becomes `=`.
+    fn expect_closing_angle(&mut self) -> Result<()> {
+        if self.check(&TokenKind::GtEq) {
+            let token = &mut self.tokens[self.pos];
+            token.kind = TokenKind::Assign;
+            token.span.col += 1;
+            return Ok(());
+        }
+        self.expect(&TokenKind::Gt, "'>'")?;
+        Ok(())
     }
 
     // ------------------------------------------------------------- statements

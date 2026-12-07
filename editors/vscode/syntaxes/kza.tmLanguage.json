@@ -11,6 +11,8 @@
     { "include": "#function-declaration" },
     { "include": "#method-declaration" },
     { "include": "#new-expression" },
+    { "include": "#list-type" },
+    { "include": "#function-type" },
     { "include": "#type-annotation" },
     { "include": "#keywords" },
     { "include": "#constants" },
@@ -89,8 +91,42 @@
         "2": { "name": "entity.name.type.class.kza" }
       }
     },
+    "list-type": {
+      "comment": "тізім<T>",
+      "begin": "(?<![\\p{L}\\p{N}_])(тізім)\\s*(<)",
+      "beginCaptures": {
+        "1": { "name": "support.type.primitive.kza" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.kza" }
+      },
+      "end": "(>)|(?=[;=){]|$)",
+      "endCaptures": { "1": { "name": "punctuation.definition.typeparameters.end.kza" } },
+      "patterns": [{ "include": "#type-expression" }]
+    },
+    "function-type": {
+      "comment": "функция(T1, T2): R",
+      "begin": "(?<![\\p{L}\\p{N}_])(функция)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "storage.type.function.kza" },
+        "2": { "name": "punctuation.definition.parameters.begin.kza" }
+      },
+      "end": "(\\))",
+      "endCaptures": { "1": { "name": "punctuation.definition.parameters.end.kza" } },
+      "patterns": [{ "include": "#type-expression" }]
+    },
+    "type-expression": {
+      "patterns": [
+        { "include": "#list-type" },
+        { "include": "#function-type" },
+        { "include": "#type-annotation" },
+        { "include": "#primitive-types" },
+        { "name": "support.type.primitive.kza", "match": "(?<![\\p{L}\\p{N}_])бос(?![\\p{L}\\p{N}_])" },
+        { "name": "entity.name.type.kza", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" },
+        { "name": "punctuation.separator.comma.kza", "match": "," }
+      ]
+    },
     "type-annotation": {
-      "match": "(:)\\s*([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "comment": "`: Түр`; `тізім<...>` and `функция(...)` are handled by their own rules.",
+      "match": "(:)\\s*(?!(?:тізім|функция)(?![\\p{L}\\p{N}_]))([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "punctuation.separator.type.kza" },
         "2": {

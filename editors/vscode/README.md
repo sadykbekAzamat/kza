@@ -38,6 +38,7 @@ open-source programming language with Kazakh syntax.
 |-----------------|----------------|------------------------------|
 | `айнымалы`      | `let`          | variable                     |
 | `тұрақты`       | `const`        | constant                     |
+| `тізім`         | `list`         | typed list variable          |
 | `функция`       | `fn`           | function                     |
 | `сынып`         | `class`        | class with a constructor     |
 | `конструктор`   | `ctor`         | constructor                  |

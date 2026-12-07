@@ -9,6 +9,11 @@
     "body": ["тұрақты ${1:АТАУЫ} = ${2:мән};"],
     "description": "Тұрақты жариялау / declare a constant"
   },
+  "Тізім (typed list)": {
+    "prefix": ["тізім", "list"],
+    "body": ["айнымалы ${1:атауы}: тізім<${2:бүтін}> = [$0];"],
+    "description": "Типтелген тізім / typed list"
+  },
   "Функция (function)": {
     "prefix": ["функция", "fn"],
     "body": [

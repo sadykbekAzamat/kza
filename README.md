@@ -36,8 +36,9 @@ error messages are in Kazakh. The goal is a language that compiles to native mac
 through LLVM, and an ecosystem around it: the `kzrunb` CLI, a package manager, editor support
 and a standard library.
 
-> **Status: early development (v0.1).** The front end (lexer, parser, AST) and a reference
-> interpreter work today. The LLVM backend is the next big milestone. See the [roadmap](#roadmap).
+> **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
+> checker and a reference interpreter work today. Compiling to native executables is the
+> next big milestone. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -106,12 +107,23 @@ code --install-extension kza-language-0.1.0.vsix
     жаз(i);
 }
 
-айнымалы сандар = [3, 1, 2];
+айнымалы сандар = [3, 1, 2];        // тізім<бүтін>
 сандар.қосу(4);
 үшін сан ішінде сандар {
     егер сан == 2 { жалғастыр; }
     жаз(сан);
 }
+
+// An empty list needs its element type.
+айнымалы сөздер: тізім<мәтін> = [];
+сөздер.қосу("сәлем");
+
+// Functions are values with types.
+функция екі_есе(x: бүтін): бүтін {
+    қайтар x * 2;
+}
+айнымалы ф: функция(бүтін): бүтін = екі_есе;
+жаз(ф(21));                       // 42
 ```
 
 More programs are in [`examples/`](examples). The full reference is in [`docs/SPEC.md`](docs/SPEC.md).
@@ -140,7 +152,8 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 | `бөлшек`     | 64-bit floating point   |
 | `мәтін`      | string                  |
 | `логикалық`  | boolean                 |
-| `тізім`      | list                    |
+| `тізім<T>`   | list of `T`, e.g. `тізім<мәтін>` |
+| `функция(T): R` | function, e.g. `функция(бүтін, бүтін): бүтін` |
 | `бос`        | no value                |
 | `Адам`       | any class name          |
 
@@ -198,7 +211,8 @@ The compiler is written in Rust with no external dependencies.
 - [ ] Inheritance and polymorphism
 - [ ] Encapsulation (private members)
 - [ ] Interfaces, static methods
-- [ ] Generics (`тізім<бүтін>`)
+- [x] Typed lists (`тізім<бүтін>`) and function types (`функция(бүтін): бүтін`)
+- [ ] User-defined generic classes and functions
 
 **Phase 3 — LLVM compiler**
 - [ ] Intermediate representation

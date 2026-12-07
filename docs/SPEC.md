@@ -1,6 +1,6 @@
-# KZA Language Reference — v0.1
+# KZA Language Reference — v0.2
 
-This document describes the language as implemented by `kzrunb` 0.1. It is a working
+This document describes the language as implemented by `kzrunb` 0.2. It is a working
 reference, not yet a formal specification; parts of it will change before 1.0.
 
 ## 1. Source files
@@ -42,7 +42,7 @@ Identifiers are case-sensitive.
 | string    | `"Сәлем"`, `"жол\nжаңа жол"`      |
 | boolean   | `ақиқат`, `жалған`                |
 | null      | `бос`                             |
-| list      | `[1, 2, 3]`, `[]`                 |
+| list      | `[1, 2, 3]`, `[[1], []]`          |
 
 String escapes: `\n` `\t` `\r` `\0` `\\` `\"`.
 
@@ -54,19 +54,34 @@ String escapes: `\n` `\t` `\r` `\0` `\\` `\"`.
 | `бөлшек`     | 64-bit IEEE 754 floats         | `0.0`         |
 | `мәтін`      | immutable Unicode strings      | `""`          |
 | `логикалық`  | `ақиқат`, `жалған`             | `жалған`      |
-| `тізім`      | mutable lists of any values    | `[]`          |
+| `тізім<T>`   | mutable lists of `T` values    | `[]`          |
+| `функция(T1, T2): R` | functions with these parameter and return types, or `бос` | `бос` |
 | `бос`        | only `бос`; "no value"         | `бос`         |
 | class name   | objects of that class, or `бос`| `бос`         |
+
+Types can be nested: `тізім<тізім<мәтін>>`, `тізім<функция(бүтін): бүтін>`. A function type
+without `: R` returns nothing: `функция(мәтін)`.
 
 Rules:
 
 - An `бүтін` value is converted to `бөлшек` automatically when a `бөлшек` is expected.
   No other conversion is implicit; use `мәтінге`, `бүтінге`, `бөлшекке`.
-- Object types are nullable: a variable of type `Адам` may hold `бос`.
+  The conversion does not apply to list elements: a `тізім<бөлшек>` only accepts `бөлшек`
+  values (write `1.0`, not `1`).
+- Object and function types are nullable: a variable of type `Адам` may hold `бос`.
+- Lists are invariant: a `тізім<бүтін>` cannot be used where a `тізім<бөлшек>` is expected.
+- Function types are compared by shape: any function with the same parameter and return
+  types fits. Built-in functions (`жаз`, `ұзындық`, …) cannot be stored as function values.
 - Types are checked before the program runs. A program with a type or name error does not
   start; `kzrunb check` runs only this step.
-- List elements are not typed yet (generics are planned), so a value taken from a list has
-  an unknown type. Operations on such values are checked while the program runs.
+
+### List literals
+
+- All elements of a literal must have the same type: `[1, 2]` is a `тізім<бүтін>`, while
+  `[1, "а"]` and `[1, 2.5]` are errors. `бос` may be mixed with objects: `[бос, жаңа Адам()]`.
+- An empty list `[]` takes its type from where it is stored (a typed variable, parameter,
+  field, return value or list element). `айнымалы т = [];` is an error; write
+  `айнымалы т: тізім<бүтін> = [];`.
 
 ## 4. Declarations
 
@@ -80,7 +95,9 @@ Rules:
 ```
 
 A variable keeps its type for its whole life: assigning a value of another type is a type
-error. A variable declared without a type and initialised with `бос` may hold any value. A name may be declared only once per block; inner blocks may shadow outer names.
+error. The type cannot be inferred from `бос`: `айнымалы x = бос;` is an error, write
+`айнымалы x: Адам = бос;`. A name may be declared only once per block; inner blocks may
+shadow outer names.
 
 ### Functions
 
@@ -99,8 +116,15 @@ error. A variable declared without a type and initialised with `бос` may hold
   checked before running; an `әзірге ақиқат { ... }` loop without `тоқта` counts as never
   finishing.
 - A function without a return type must not return a value (`қайтар;` is allowed).
-- Functions are values: they can be stored in variables and lists. (Function types for
-  parameters are planned.)
+- Functions are values: they can be passed as arguments and stored in variables, fields
+  and lists. Methods can be taken as values too (`тұрақты ф = адам.сәлемБер;`); `бұл` stays
+  bound to the object.
+
+```kza
+функция қолдан(ф: функция(бүтін): бүтін, x: бүтін): бүтін {
+    қайтар ф(x);
+}
+```
 - Functions capture the variables of the scope where they are declared (closures).
 - Functions and classes declared in a block can be used anywhere in that block, even
   before the declaration.
@@ -206,7 +230,7 @@ List elements can be assigned: `тізім[0] = 5;`. Strings are immutable.
 
 | Method                 | Description                     |
 |------------------------|---------------------------------|
-| `тізім.қосу(x)`        | Appends `x` to the list         |
+| `тізім.қосу(x)`        | Appends `x` (must be of the element type) |
 | `тізім.ұзындық()`      | Number of elements              |
 | `мәтін.ұзындық()`      | Number of characters            |
 

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 pub type Program = Vec<Stmt>;
 
-/// A type annotation such as `бүтін` or `Адам`.
+/// A type annotation such as `бүтін`, `тізім<мәтін>` or `Адам`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     /// `бүтін` — 64-bit signed integer
@@ -17,8 +17,13 @@ pub enum Type {
     Str,
     /// `логикалық` — boolean
     Bool,
-    /// `тізім` — list
-    List,
+    /// `тізім<T>` — list of `T`
+    List(Box<Type>),
+    /// `функция(T1, T2): R` — a function; `ret` is `None` when it returns nothing
+    Function {
+        params: Vec<Type>,
+        ret: Option<Box<Type>>,
+    },
     /// `бос` — no value
     Void,
     /// A user-defined class
@@ -26,13 +31,16 @@ pub enum Type {
 }
 
 impl Type {
+    /// Name of the list type; it must be followed by `<element type>`.
+    pub const LIST_NAME: &'static str = "тізім";
+
+    /// Resolves a simple (non-generic) type name.
     pub fn from_name(name: &str) -> Type {
         match name {
             "бүтін" => Type::Int,
             "бөлшек" => Type::Float,
             "мәтін" => Type::Str,
             "логикалық" => Type::Bool,
-            "тізім" => Type::List,
             other => Type::Class(other.to_string()),
         }
     }
@@ -45,7 +53,21 @@ impl fmt::Display for Type {
             Type::Float => write!(f, "бөлшек"),
             Type::Str => write!(f, "мәтін"),
             Type::Bool => write!(f, "логикалық"),
-            Type::List => write!(f, "тізім"),
+            Type::List(elem) => write!(f, "тізім<{elem}>"),
+            Type::Function { params, ret } => {
+                write!(f, "функция(")?;
+                for (i, param) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{param}")?;
+                }
+                write!(f, ")")?;
+                match ret {
+                    Some(ret) => write!(f, ": {ret}"),
+                    None => Ok(()),
+                }
+            }
             Type::Void => write!(f, "бос"),
             Type::Class(name) => write!(f, "{name}"),
         }

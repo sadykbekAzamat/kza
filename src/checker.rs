@@ -1,13 +1,15 @@
 //! Static type checker: finds type and name errors before the program runs.
 //!
-//! The checker is *gradual*. Values whose type cannot be known before running — list
-//! elements (until generics arrive) and untyped variables initialised with `бос` — get the
-//! type [`Ty::Any`]. Anything is allowed on `Any`; the interpreter still checks those
-//! operations when the program runs.
+//! Every expression of a correct program gets a precise type: lists carry their element type
+//! (`тізім<бүтін>`) and functions their full signature (`функция(бүтін): бүтін`). The type
+//! [`Ty::Any`] only appears after an error, so that one mistake does not cause follow-up errors.
 //!
 //! Scoping follows the interpreter: functions and classes are hoisted within their block,
 //! and function bodies are checked at the end of the block that declares them, so they may
 //! use variables declared later in that block.
+//!
+//! The type of an empty list literal comes from its context (the declared type of the
+//! variable, parameter, field or return value it is stored into).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,7 +27,7 @@ const THIS: &str = "бұл";
 pub fn check(program: &Program) -> Result<(), Vec<KzaError>> {
     let prelude = Scope::new(None);
     for builtin in Builtin::ALL {
-        prelude.insert(builtin.name(), Binding::constant(Ty::Builtin(builtin)));
+        prelude.insert(builtin.name(), Binding::typed(Ty::Builtin(builtin), false));
     }
     let globals = Scope::new(Some(&prelude));
 
@@ -48,12 +50,12 @@ pub enum Ty {
     Float,
     Str,
     Bool,
-    List,
+    List(Box<Ty>),
     /// `бос` used as a declared type.
     Void,
     /// The type of the value `бос`.
     Null,
-    /// Not known until the program runs.
+    /// Unknown because of an earlier error; compatible with everything.
     Any,
     /// An object of a class.
     Object(Rc<ClassInfo>),
@@ -76,12 +78,26 @@ impl fmt::Display for Ty {
             Ty::Float => write!(f, "бөлшек"),
             Ty::Str => write!(f, "мәтін"),
             Ty::Bool => write!(f, "логикалық"),
-            Ty::List => write!(f, "тізім"),
+            Ty::List(elem) => write!(f, "тізім<{elem}>"),
             Ty::Void | Ty::Null => write!(f, "бос"),
-            Ty::Any => write!(f, "кез келген"),
+            Ty::Any => write!(f, "белгісіз"),
             Ty::Object(class) => write!(f, "{}", class.name),
             Ty::Class(_) => write!(f, "сынып"),
-            Ty::Function(_) | Ty::Builtin(_) => write!(f, "функция"),
+            Ty::Function(sig) => {
+                write!(f, "функция(")?;
+                for (i, (_, param)) in sig.params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{param}")?;
+                }
+                write!(f, ")")?;
+                match &sig.ret {
+                    Some(ret) => write!(f, ": {ret}"),
+                    None => Ok(()),
+                }
+            }
+            Ty::Builtin(_) => write!(f, "кірістірілген функция"),
         }
     }
 }
@@ -94,23 +110,73 @@ pub struct ClassInfo {
 }
 
 pub struct FnSig {
+    /// Empty for function types written in annotations (`функция(бүтін)`).
     pub name: String,
+    /// Parameter names are empty for function types written in annotations.
     pub params: Vec<(String, Ty)>,
     /// `None` when the function returns nothing.
     pub ret: Option<Ty>,
 }
 
-/// Can a value of type `value` be stored where `target` is expected?
-/// Mirrors the interpreter's run-time rule, including `бүтін` → `бөлшек` widening.
-fn assignable(value: &Ty, target: &Ty) -> bool {
+impl FnSig {
+    /// How the function is named in error messages.
+    fn label(&self) -> String {
+        if self.name.is_empty() {
+            "функция".to_string()
+        } else {
+            format!("'{}'", self.name)
+        }
+    }
+}
+
+/// Whether two types are the same. Lists and function types compare structurally.
+fn same(a: &Ty, b: &Ty) -> bool {
     use Ty::*;
-    match (value, target) {
+    match (a, b) {
         (Any, _) | (_, Any) => true,
-        (Int, Int | Float) | (Float, Float) | (Str, Str) | (Bool, Bool) | (List, List) => true,
-        // Object references may be empty.
-        (Null, Void | Object(_)) => true,
-        (Object(a), Object(b)) => Rc::ptr_eq(a, b),
+        (Int, Int) | (Float, Float) | (Str, Str) | (Bool, Bool) | (Void, Void) | (Null, Null) => {
+            true
+        }
+        (List(x), List(y)) => same(x, y),
+        (Object(x), Object(y)) | (Class(x), Class(y)) => Rc::ptr_eq(x, y),
+        (Function(f), Function(g)) => {
+            f.params.len() == g.params.len()
+                && f.params
+                    .iter()
+                    .zip(&g.params)
+                    .all(|((_, x), (_, y))| same(x, y))
+                && match (&f.ret, &g.ret) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => same(x, y),
+                    _ => false,
+                }
+        }
+        (Builtin(x), Builtin(y)) => x == y,
         _ => false,
+    }
+}
+
+/// Can a value of type `value` be stored where `target` is expected?
+///
+/// `widen` allows `бүтін` → `бөлшек`. It is used where the interpreter knows the target
+/// type and converts the value (variables, parameters, fields, return values), but not for
+/// list elements: a list does not know its element type at run time.
+fn assignable(value: &Ty, target: &Ty, widen: bool) -> bool {
+    match (value, target) {
+        (Ty::Int, Ty::Float) => widen,
+        // Object and function references may be empty.
+        (Ty::Null, Ty::Void | Ty::Object(_) | Ty::Function(_)) => true,
+        _ => same(value, target),
+    }
+}
+
+/// The common type of two list elements, if they have one.
+fn join(a: &Ty, b: &Ty) -> Option<Ty> {
+    match (a, b) {
+        (Ty::Null, Ty::Object(_) | Ty::Function(_)) | (Ty::Any, _) => Some(b.clone()),
+        (Ty::Object(_) | Ty::Function(_), Ty::Null) => Some(a.clone()),
+        _ if same(a, b) => Some(a.clone()),
+        _ => None,
     }
 }
 
@@ -122,6 +188,14 @@ fn value_ty(ty: &Ty) -> Ty {
     }
 }
 
+fn param_label(index: usize, name: &str) -> String {
+    if name.is_empty() {
+        format!("{}-аргумент", index + 1)
+    } else {
+        format!("'{name}' параметрі")
+    }
+}
+
 // ------------------------------------------------------------------- scopes
 
 #[derive(Clone)]
@@ -129,24 +203,16 @@ struct Binding {
     /// The type of the value when the name is read.
     ty: Ty,
     mutable: bool,
-    /// What may be assigned to the name; `None` means anything.
-    constraint: Option<Ty>,
+    /// What may be assigned to the name.
+    constraint: Ty,
 }
 
 impl Binding {
-    fn constant(ty: Ty) -> Self {
-        Binding {
-            ty,
-            mutable: false,
-            constraint: None,
-        }
-    }
-
     fn typed(ty: Ty, mutable: bool) -> Self {
         Binding {
             ty: value_ty(&ty),
             mutable,
-            constraint: Some(ty),
+            constraint: ty,
         }
     }
 }
@@ -223,14 +289,29 @@ impl Checker {
         value: &Ty,
         target: &Ty,
         span: Span,
+        widen: bool,
         what: impl FnOnce() -> String,
     ) {
-        if !assignable(value, target) {
+        if !assignable(value, target, widen) {
             self.type_error(
                 format!("{}: {target} күтілді, бірақ {value} берілді", what()),
                 span,
             );
         }
+    }
+
+    /// Checks `expr` against a known target type and reports a mismatch.
+    fn check_into(
+        &mut self,
+        expr: &Expr,
+        scope: &Scope,
+        target: &Ty,
+        widen: bool,
+        what: impl FnOnce() -> String,
+    ) -> Ty {
+        let ty = self.check_expr_with(expr, scope, Some(target));
+        self.expect_assignable(&ty, target, expr.span, widen, what);
+        ty
     }
 
     fn declare(&mut self, scope: &Scope, name: &str, binding: Binding, span: Span) {
@@ -247,12 +328,32 @@ impl Checker {
             Type::Float => Ty::Float,
             Type::Str => Ty::Str,
             Type::Bool => Ty::Bool,
-            Type::List => Ty::List,
             Type::Void => Ty::Void,
+            Type::List(elem) => Ty::List(Box::new(self.resolve_type(elem, scope, span))),
+            Type::Function { params, ret } => {
+                let params = params
+                    .iter()
+                    .map(|p| (String::new(), self.resolve_type(p, scope, span)))
+                    .collect();
+                let ret = self.resolve_return_type(ret.as_deref(), scope, span);
+                Ty::Function(Rc::new(FnSig {
+                    name: String::new(),
+                    params,
+                    ret,
+                }))
+            }
             Type::Class(name) => match scope.lookup(name).map(|b| b.ty) {
                 Some(Ty::Class(class)) => Ty::Object(class),
                 _ => self.name_error(format!("белгісіз түр '{name}'"), span),
             },
+        }
+    }
+
+    /// `None` and `бос` both mean "returns nothing".
+    fn resolve_return_type(&mut self, ret: Option<&Type>, scope: &Scope, span: Span) -> Option<Ty> {
+        match ret {
+            None | Some(Type::Void) => None,
+            Some(ty) => Some(self.resolve_type(ty, scope, span)),
         }
     }
 
@@ -262,10 +363,7 @@ impl Checker {
             .iter()
             .map(|p| (p.name.clone(), self.resolve_type(&p.ty, scope, p.span)))
             .collect();
-        let ret = match &decl.ret {
-            None | Some(Type::Void) => None,
-            Some(ty) => Some(self.resolve_type(ty, scope, decl.span)),
-        };
+        let ret = self.resolve_return_type(decl.ret.as_ref(), scope, decl.span);
         FnSig {
             name: decl.name.clone(),
             params,
@@ -286,12 +384,8 @@ impl Checker {
                     methods: RefCell::default(),
                     constructor: RefCell::default(),
                 });
-                self.declare(
-                    scope,
-                    &decl.name,
-                    Binding::constant(Ty::Class(class.clone())),
-                    decl.span,
-                );
+                let binding = Binding::typed(Ty::Class(class.clone()), false);
+                self.declare(scope, &decl.name, binding, decl.span);
                 classes.push((decl.clone(), class));
             }
         }
@@ -303,12 +397,8 @@ impl Checker {
         for stmt in stmts {
             if let StmtKind::Function(decl) = &stmt.kind {
                 let sig = Rc::new(self.signature(decl, scope));
-                self.declare(
-                    scope,
-                    &decl.name,
-                    Binding::constant(Ty::Function(sig.clone())),
-                    decl.span,
-                );
+                let binding = Binding::typed(Ty::Function(sig.clone()), false);
+                self.declare(scope, &decl.name, binding, decl.span);
                 functions.push((decl.clone(), sig));
             }
         }
@@ -342,12 +432,11 @@ impl Checker {
 
     fn check_class_bodies(&mut self, decl: &ClassDecl, class: &Rc<ClassInfo>, scope: &Scope) {
         let field_scope = scope.child();
-        field_scope.insert(THIS, Binding::constant(Ty::Object(class.clone())));
+        field_scope.insert(THIS, Binding::typed(Ty::Object(class.clone()), false));
         for field in &decl.fields {
             if let Some(expr) = &field.default {
                 let target = class.fields.borrow()[&field.name].clone();
-                let ty = self.check_expr(expr, &field_scope);
-                self.expect_assignable(&ty, &target, expr.span, || {
+                self.check_into(expr, &field_scope, &target, true, || {
                     format!("'{}' өрісі", field.name)
                 });
             }
@@ -376,7 +465,7 @@ impl Checker {
         // Parameters and the body share one scope, as in the interpreter.
         let body_scope = scope.child();
         if let Some(class) = this {
-            body_scope.insert(THIS, Binding::constant(Ty::Object(class.clone())));
+            body_scope.insert(THIS, Binding::typed(Ty::Object(class.clone()), false));
         }
         for (name, ty) in &sig.params {
             body_scope.insert(name, Binding::typed(ty.clone(), true));
@@ -413,43 +502,56 @@ impl Checker {
             } => {
                 // The initializer is checked before the name exists, as in the interpreter.
                 let declared = ty.as_ref().map(|t| self.resolve_type(t, scope, stmt.span));
-                let init = init.as_ref().map(|e| (self.check_expr(e, scope), e.span));
-                let binding = match (declared, init) {
-                    (Some(declared), Some((ty, span))) => {
-                        self.expect_assignable(&ty, &declared, span, || {
+                let ty = match (declared, init) {
+                    (Some(declared), Some(init)) => {
+                        self.check_into(init, scope, &declared, true, || {
                             format!("'{name}' айнымалысы")
                         });
-                        Binding::typed(declared, *mutable)
+                        declared
                     }
-                    (Some(declared), None) => Binding::typed(declared, *mutable),
-                    (None, Some((ty, _))) => inferred_binding(ty, *mutable),
-                    (None, None) => inferred_binding(Ty::Any, *mutable),
+                    (Some(declared), None) => declared,
+                    (None, Some(init)) => match self.check_expr(init, scope) {
+                        Ty::Null => self.type_error(
+                            format!(
+                                "'{name}' түрін көрсетіңіз: бос мәнінен түрді анықтау мүмкін емес"
+                            ),
+                            init.span,
+                        ),
+                        ty => ty,
+                    },
+                    (None, None) => Ty::Any, // the parser rejects this
                 };
-                self.declare(scope, name, binding, stmt.span);
+                self.declare(scope, name, Binding::typed(ty, *mutable), stmt.span);
             }
             StmtKind::Function(_) | StmtKind::Class(_) => {} // handled by check_block
             StmtKind::Return(value) => {
-                let ty = match value {
-                    Some(expr) => self.check_expr(expr, scope),
-                    None => Ty::Null,
-                };
                 let Some(context) = self.current_fn.clone() else {
                     return; // the parser rejects `қайтар` outside functions
                 };
-                match &context.ret {
-                    None if !matches!(ty, Ty::Null | Ty::Any) => {
-                        self.type_error(
-                            format!(
-                                "'{}' мән қайтармауы керек (қайтару түрі көрсетілмеген), бірақ {ty} қайтарылды",
-                                context.name
-                            ),
-                            stmt.span,
-                        );
+                match (&context.ret, value) {
+                    (Some(ret), Some(value)) => {
+                        self.check_into(value, scope, ret, true, || {
+                            format!("'{}' қайтаратын мән", context.name)
+                        });
                     }
-                    None => {}
-                    Some(ret) => self.expect_assignable(&ty, ret, stmt.span, || {
-                        format!("'{}' қайтаратын мән", context.name)
-                    }),
+                    (Some(ret), None) => {
+                        self.expect_assignable(&Ty::Null, ret, stmt.span, true, || {
+                            format!("'{}' қайтаратын мән", context.name)
+                        });
+                    }
+                    (None, Some(value)) => {
+                        let ty = self.check_expr(value, scope);
+                        if !matches!(ty, Ty::Null | Ty::Any) {
+                            self.type_error(
+                                format!(
+                                    "'{}' мән қайтармауы керек (қайтару түрі көрсетілмеген), бірақ {ty} қайтарылды",
+                                    context.name
+                                ),
+                                stmt.span,
+                            );
+                        }
+                    }
+                    (None, None) => {}
                 }
             }
             StmtKind::If {
@@ -478,8 +580,9 @@ impl Checker {
                         Ty::Int
                     }
                     _ => match self.check_expr(iterable, scope) {
-                        Ty::List | Ty::Any => Ty::Any,
+                        Ty::List(elem) => *elem,
                         Ty::Str => Ty::Str,
+                        Ty::Any => Ty::Any,
                         other => self.type_error(
                             format!("{other} бойынша цикл жасауға болмайды"),
                             iterable.span,
@@ -487,7 +590,7 @@ impl Checker {
                     },
                 };
                 let loop_scope = scope.child();
-                loop_scope.insert(var, Binding::constant(item));
+                loop_scope.insert(var, Binding::typed(item, false));
                 self.check_block(body, &loop_scope);
             }
             StmtKind::Break | StmtKind::Continue => {}
@@ -523,6 +626,11 @@ impl Checker {
     // ---------------------------------------------------------- expressions
 
     fn check_expr(&mut self, expr: &Expr, scope: &Scope) -> Ty {
+        self.check_expr_with(expr, scope, None)
+    }
+
+    /// `expected` is the type the context wants; it gives empty lists their type.
+    fn check_expr_with(&mut self, expr: &Expr, scope: &Scope, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
@@ -534,19 +642,16 @@ impl Checker {
                 None => self.name_error(format!("белгісіз атау '{name}'"), expr.span),
             },
             ExprKind::This => scope.lookup(THIS).map_or(Ty::Any, |b| b.ty),
-            ExprKind::List(items) => {
-                for item in items {
-                    self.check_expr(item, scope);
-                }
-                Ty::List
-            }
+            ExprKind::List(items) => self.check_list(items, scope, expected, expr.span),
             ExprKind::Unary { op, operand } => {
                 let ty = self.check_expr(operand, scope);
                 self.unary(*op, &ty, expr.span)
             }
             ExprKind::Binary { op, left, right } => {
                 let left = self.check_expr(left, scope);
-                let right = self.check_expr(right, scope);
+                // `т + []` and `т == []`: the right list gets the type of the left one.
+                let hint = matches!(left, Ty::List(_)).then(|| left.clone());
+                let right = self.check_expr_with(right, scope, hint.as_ref());
                 self.binary(*op, &left, &right, expr.span)
             }
             ExprKind::Logical { op, left, right } => {
@@ -567,7 +672,7 @@ impl Checker {
             }
             ExprKind::Range { start, end } => {
                 self.check_range_bounds(start, end, scope);
-                Ty::List
+                Ty::List(Box::new(Ty::Int))
             }
             ExprKind::Assign { target, op, value } => {
                 self.check_assign(target, *op, value, scope, expr.span)
@@ -576,12 +681,10 @@ impl Checker {
                 // `obj.method(...)` is a method call, as in the interpreter.
                 if let ExprKind::Get { object, name } = &callee.kind {
                     let object = self.check_expr(object, scope);
-                    let arg_tys = self.check_all(args, scope);
-                    return self.method_call(&object, name, &arg_tys, args, callee.span);
+                    return self.method_call(&object, name, args, scope, callee.span);
                 }
                 let callee_ty = self.check_expr(callee, scope);
-                let arg_tys = self.check_all(args, scope);
-                self.call(&callee_ty, &arg_tys, args, callee.span)
+                self.call(&callee_ty, args, scope, callee.span)
             }
             ExprKind::Get { object, name } => {
                 let object = self.check_expr(object, scope);
@@ -591,39 +694,91 @@ impl Checker {
                 let object = self.check_expr(object, scope);
                 self.check_index(index, scope);
                 match object {
-                    Ty::List | Ty::Any => Ty::Any,
+                    Ty::List(elem) => *elem,
                     Ty::Str => Ty::Str,
+                    Ty::Any => Ty::Any,
                     other => {
                         self.type_error(format!("{other} түрін индекстеуге болмайды"), expr.span)
                     }
                 }
             }
-            ExprKind::New { class, args } => {
-                let arg_tys = self.check_all(args, scope);
-                match scope.lookup(class).map(|b| b.ty) {
-                    Some(Ty::Class(info)) => {
-                        let ctor = info.constructor.borrow().clone();
-                        match ctor {
-                            Some(sig) => self.check_args(&sig, &arg_tys, args, expr.span),
-                            None if !args.is_empty() => {
-                                self.type_error(
-                                    format!(
-                                        "'{}' сыныбында конструктор жоқ, бірақ {} аргумент берілді",
-                                        info.name,
-                                        args.len()
-                                    ),
-                                    expr.span,
-                                );
-                            }
-                            None => {}
+            ExprKind::New { class, args } => match scope.lookup(class).map(|b| b.ty) {
+                Some(Ty::Class(info)) => {
+                    let ctor = info.constructor.borrow().clone();
+                    match ctor {
+                        Some(sig) => self.check_args(&sig, args, scope, expr.span),
+                        None if !args.is_empty() => {
+                            self.check_all(args, scope);
+                            self.type_error(
+                                format!(
+                                    "'{}' сыныбында конструктор жоқ, бірақ {} аргумент берілді",
+                                    info.name,
+                                    args.len()
+                                ),
+                                expr.span,
+                            );
                         }
-                        Ty::Object(info)
+                        None => {}
                     }
-                    Some(_) => self.type_error(format!("'{class}' сынып емес"), expr.span),
-                    None => self.name_error(format!("белгісіз сынып '{class}'"), expr.span),
+                    Ty::Object(info)
                 }
-            }
+                Some(_) => {
+                    self.check_all(args, scope);
+                    self.type_error(format!("'{class}' сынып емес"), expr.span)
+                }
+                None => {
+                    self.check_all(args, scope);
+                    self.name_error(format!("белгісіз сынып '{class}'"), expr.span)
+                }
+            },
         }
+    }
+
+    /// A list literal. All elements must have the same type; with an expected list type,
+    /// every element must match its element type exactly.
+    fn check_list(
+        &mut self,
+        items: &[Expr],
+        scope: &Scope,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if let Some(Ty::List(elem)) = expected {
+            for item in items {
+                self.check_into(item, scope, elem, false, || "тізім элементі".to_string());
+            }
+            return Ty::List(elem.clone());
+        }
+        if items.is_empty() {
+            return self.type_error(
+                "бос тізімнің түрін көрсетіңіз, мысалы: айнымалы т: тізім<бүтін> = [];",
+                span,
+            );
+        }
+
+        let mut elem = Ty::Any;
+        for (i, item) in items.iter().enumerate() {
+            // Later elements are checked against the type found so far, so `[[1], []]` works.
+            let hint = (i > 0).then(|| elem.clone());
+            let ty = self.check_expr_with(item, scope, hint.as_ref());
+            elem = match join(&elem, &ty) {
+                Some(joined) => joined,
+                None => {
+                    self.type_error(
+                        format!("тізім элементтерінің түрлері әртүрлі: {elem} және {ty}"),
+                        item.span,
+                    );
+                    elem
+                }
+            };
+        }
+        if matches!(elem, Ty::Null) {
+            return self.type_error(
+                "тізім элементтерінің түрін көрсетіңіз: бос мәнінен түрді анықтау мүмкін емес",
+                span,
+            );
+        }
+        Ty::List(Box::new(elem))
     }
 
     fn check_all(&mut self, exprs: &[Expr], scope: &Scope) -> Vec<Ty> {
@@ -638,6 +793,30 @@ impl Checker {
                 index.span,
             );
         }
+    }
+
+    /// Checks `target = value`, or `target op= value` when `op` (with its position) is given,
+    /// where the target has type `target_ty`.
+    fn check_store(
+        &mut self,
+        target_ty: &Ty,
+        op: Option<(BinaryOp, Span)>,
+        value: &Expr,
+        scope: &Scope,
+        widen: bool,
+        what: impl FnOnce() -> String,
+    ) -> Ty {
+        match op {
+            None => {
+                self.check_into(value, scope, target_ty, widen, what);
+            }
+            Some((op, span)) => {
+                let rhs = self.check_expr(value, scope);
+                let result = self.binary(op, &value_ty(target_ty), &rhs, span);
+                self.expect_assignable(&result, target_ty, value.span, widen, what);
+            }
+        }
+        value_ty(target_ty)
     }
 
     fn check_assign(
@@ -660,60 +839,66 @@ impl Checker {
                         target.span,
                     );
                 }
-                let mut ty = self.check_expr(value, scope);
-                if let Some(op) = op {
-                    ty = self.binary(op, &binding.ty, &ty, span);
-                }
-                match &binding.constraint {
-                    Some(constraint) => {
-                        self.expect_assignable(&ty, constraint, value.span, || {
-                            format!("'{name}' айнымалысы")
-                        });
-                        value_ty(constraint)
-                    }
-                    None => ty,
-                }
+                self.check_store(
+                    &binding.constraint,
+                    op.map(|op| (op, span)),
+                    value,
+                    scope,
+                    true,
+                    || format!("'{name}' айнымалысы"),
+                )
             }
-            ExprKind::Get { object, name } => {
-                let object = self.check_expr(object, scope);
-                let mut ty = self.check_expr(value, scope);
-                match &object {
-                    Ty::Object(class) => {
-                        let field = class.fields.borrow().get(name).cloned();
-                        let Some(field_ty) = field else {
-                            return self.type_error(
-                                format!("'{}' сыныбында '{name}' өрісі жоқ", class.name),
-                                target.span,
-                            );
-                        };
-                        if let Some(op) = op {
-                            ty = self.binary(op, &field_ty, &ty, span);
-                        }
-                        self.expect_assignable(&ty, &field_ty, value.span, || {
-                            format!("'{name}' өрісі")
-                        });
-                        value_ty(&field_ty)
-                    }
-                    Ty::Any => match op {
-                        Some(op) => self.binary(op, &Ty::Any, &ty, span),
-                        None => ty,
-                    },
-                    other => self.type_error(format!("{other} түрінің өрістері жоқ"), target.span),
+            ExprKind::Get { object, name } => match self.check_expr(object, scope) {
+                Ty::Object(class) => {
+                    let field = class.fields.borrow().get(name).cloned();
+                    let Some(field_ty) = field else {
+                        self.check_expr(value, scope);
+                        return self.type_error(
+                            format!("'{}' сыныбында '{name}' өрісі жоқ", class.name),
+                            target.span,
+                        );
+                    };
+                    self.check_store(
+                        &field_ty,
+                        op.map(|op| (op, span)),
+                        value,
+                        scope,
+                        true,
+                        || format!("'{name}' өрісі"),
+                    )
                 }
-            }
+                Ty::Any => {
+                    self.check_expr(value, scope);
+                    Ty::Any
+                }
+                other => {
+                    self.check_expr(value, scope);
+                    self.type_error(format!("{other} түрінің өрістері жоқ"), target.span)
+                }
+            },
             ExprKind::Index { object, index } => {
                 let object = self.check_expr(object, scope);
                 self.check_index(index, scope);
-                let ty = self.check_expr(value, scope);
                 match object {
-                    Ty::List | Ty::Any => match op {
-                        Some(op) => self.binary(op, &Ty::Any, &ty, span),
-                        None => ty,
-                    },
-                    other => self.type_error(
-                        format!("{other} түрінің элементтерін өзгертуге болмайды"),
-                        target.span,
+                    Ty::List(elem) => self.check_store(
+                        &elem,
+                        op.map(|op| (op, span)),
+                        value,
+                        scope,
+                        false,
+                        || "тізім элементі".to_string(),
                     ),
+                    Ty::Any => {
+                        self.check_expr(value, scope);
+                        Ty::Any
+                    }
+                    other => {
+                        self.check_expr(value, scope);
+                        self.type_error(
+                            format!("{other} түрінің элементтерін өзгертуге болмайды"),
+                            target.span,
+                        )
+                    }
                 }
             }
             _ => Ty::Any, // the parser rejects other targets
@@ -722,60 +907,64 @@ impl Checker {
 
     // ---------------------------------------------------------------- calls
 
-    fn check_args(&mut self, sig: &FnSig, arg_tys: &[Ty], args: &[Expr], span: Span) {
-        if arg_tys.len() != sig.params.len() {
+    fn check_args(&mut self, sig: &FnSig, args: &[Expr], scope: &Scope, span: Span) {
+        if args.len() != sig.params.len() {
+            self.check_all(args, scope);
             self.type_error(
                 format!(
-                    "'{}' {} аргумент күтеді, бірақ {} берілді",
-                    sig.name,
+                    "{} {} аргумент күтеді, бірақ {} берілді",
+                    sig.label(),
                     sig.params.len(),
-                    arg_tys.len()
+                    args.len()
                 ),
                 span,
             );
             return;
         }
-        for ((ty, (name, param)), arg) in arg_tys.iter().zip(&sig.params).zip(args) {
-            self.expect_assignable(ty, param, arg.span, || format!("'{name}' параметрі"));
+        for (i, (arg, (name, param))) in args.iter().zip(&sig.params).enumerate() {
+            self.check_into(arg, scope, param, true, || param_label(i, name));
         }
     }
 
-    fn expect_arg_count(
-        &mut self,
-        name: &str,
-        arg_tys: &[Ty],
-        expected: usize,
-        span: Span,
-    ) -> bool {
-        if arg_tys.len() == expected {
+    fn expect_arg_count(&mut self, name: &str, count: usize, expected: usize, span: Span) -> bool {
+        if count == expected {
             return true;
         }
         self.type_error(
-            format!(
-                "'{name}' {expected} аргумент күтеді, бірақ {} берілді",
-                arg_tys.len()
-            ),
+            format!("'{name}' {expected} аргумент күтеді, бірақ {count} берілді"),
             span,
         );
         false
     }
 
-    fn call(&mut self, callee: &Ty, arg_tys: &[Ty], args: &[Expr], span: Span) -> Ty {
+    fn call(&mut self, callee: &Ty, args: &[Expr], scope: &Scope, span: Span) -> Ty {
         match callee {
             Ty::Function(sig) => {
-                self.check_args(sig, arg_tys, args, span);
+                self.check_args(sig, args, scope, span);
                 sig.ret.clone().unwrap_or(Ty::Null)
             }
-            Ty::Builtin(builtin) => self.builtin_call(*builtin, arg_tys, args, span),
-            Ty::Any => Ty::Any,
-            Ty::Class(class) => self.type_error(
-                format!(
-                    "нысан жасау үшін 'жаңа' сөзін қолданыңыз: жаңа {}(...)",
-                    class.name
-                ),
-                span,
-            ),
-            other => self.type_error(format!("{other} түрін шақыруға болмайды"), span),
+            Ty::Builtin(builtin) => {
+                let arg_tys = self.check_all(args, scope);
+                self.builtin_call(*builtin, &arg_tys, args, span)
+            }
+            Ty::Any => {
+                self.check_all(args, scope);
+                Ty::Any
+            }
+            Ty::Class(class) => {
+                self.check_all(args, scope);
+                self.type_error(
+                    format!(
+                        "нысан жасау үшін 'жаңа' сөзін қолданыңыз: жаңа {}(...)",
+                        class.name
+                    ),
+                    span,
+                )
+            }
+            other => {
+                self.check_all(args, scope);
+                self.type_error(format!("{other} түрін шақыруға болмайды"), span)
+            }
         }
     }
 
@@ -783,46 +972,69 @@ impl Checker {
         &mut self,
         object: &Ty,
         name: &str,
-        arg_tys: &[Ty],
         args: &[Expr],
+        scope: &Scope,
         span: Span,
     ) -> Ty {
         match object {
             Ty::Object(class) => {
                 let method = class.methods.borrow().get(name).cloned();
                 if let Some(sig) = method {
-                    self.check_args(&sig, arg_tys, args, span);
+                    self.check_args(&sig, args, scope, span);
                     return sig.ret.clone().unwrap_or(Ty::Null);
                 }
+                // A field holding a function can be called like a method.
                 let field = class.fields.borrow().get(name).cloned();
                 match field {
-                    Some(ty) => self.call(&ty, arg_tys, args, span),
-                    None => self.type_error(
-                        format!("'{}' сыныбында '{name}' әдісі жоқ", class.name),
-                        span,
-                    ),
+                    Some(ty) => self.call(&value_ty(&ty), args, scope, span),
+                    None => {
+                        self.check_all(args, scope);
+                        self.type_error(
+                            format!("'{}' сыныбында '{name}' әдісі жоқ", class.name),
+                            span,
+                        )
+                    }
                 }
             }
-            Ty::List => match name {
+            Ty::List(elem) => match name {
                 "қосу" => {
-                    self.expect_arg_count(name, arg_tys, 1, span);
+                    if self.expect_arg_count(name, args.len(), 1, span) {
+                        self.check_into(&args[0], scope, elem, false, || {
+                            "тізім элементі".to_string()
+                        });
+                    } else {
+                        self.check_all(args, scope);
+                    }
                     Ty::Null
                 }
                 "ұзындық" => {
-                    self.expect_arg_count(name, arg_tys, 0, span);
+                    self.check_all(args, scope);
+                    self.expect_arg_count(name, args.len(), 0, span);
                     Ty::Int
                 }
-                _ => self.type_error(format!("тізімде '{name}' әдісі жоқ"), span),
-            },
-            Ty::Str => match name {
-                "ұзындық" => {
-                    self.expect_arg_count(name, arg_tys, 0, span);
-                    Ty::Int
+                _ => {
+                    self.check_all(args, scope);
+                    self.type_error(format!("тізімде '{name}' әдісі жоқ"), span)
                 }
-                _ => self.type_error(format!("мәтінде '{name}' әдісі жоқ"), span),
             },
-            Ty::Any => Ty::Any,
-            other => self.type_error(format!("{other} түрінде '{name}' әдісі жоқ"), span),
+            Ty::Str => {
+                self.check_all(args, scope);
+                match name {
+                    "ұзындық" => {
+                        self.expect_arg_count(name, args.len(), 0, span);
+                        Ty::Int
+                    }
+                    _ => self.type_error(format!("мәтінде '{name}' әдісі жоқ"), span),
+                }
+            }
+            Ty::Any => {
+                self.check_all(args, scope);
+                Ty::Any
+            }
+            other => {
+                self.check_all(args, scope);
+                self.type_error(format!("{other} түрінде '{name}' әдісі жоқ"), span)
+            }
         }
     }
 
@@ -849,34 +1061,32 @@ impl Checker {
 
     fn builtin_call(&mut self, builtin: Builtin, arg_tys: &[Ty], args: &[Expr], span: Span) -> Ty {
         let name = builtin.name();
+        let count = arg_tys.len();
         match builtin {
             Builtin::Print => Ty::Null,
             Builtin::Read => {
-                if arg_tys.len() > 1 {
+                if count > 1 {
                     self.type_error(
-                        format!(
-                            "'{name}' ең көбі 1 аргумент күтеді, бірақ {} берілді",
-                            arg_tys.len()
-                        ),
+                        format!("'{name}' ең көбі 1 аргумент күтеді, бірақ {count} берілді"),
                         span,
                     );
                 }
                 Ty::Str
             }
             Builtin::Len => {
-                if self.expect_arg_count(name, arg_tys, 1, span)
-                    && !matches!(arg_tys[0], Ty::Str | Ty::List | Ty::Any)
+                if self.expect_arg_count(name, count, 1, span)
+                    && !matches!(arg_tys[0], Ty::Str | Ty::List(_) | Ty::Any)
                 {
                     self.type_error(format!("{} түрінің ұзындығы жоқ", arg_tys[0]), args[0].span);
                 }
                 Ty::Int
             }
             Builtin::ToStr | Builtin::TypeOf => {
-                self.expect_arg_count(name, arg_tys, 1, span);
+                self.expect_arg_count(name, count, 1, span);
                 Ty::Str
             }
             Builtin::ToInt => {
-                if self.expect_arg_count(name, arg_tys, 1, span)
+                if self.expect_arg_count(name, count, 1, span)
                     && !matches!(
                         arg_tys[0],
                         Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Any
@@ -890,7 +1100,7 @@ impl Checker {
                 Ty::Int
             }
             Builtin::ToFloat => {
-                if self.expect_arg_count(name, arg_tys, 1, span)
+                if self.expect_arg_count(name, count, 1, span)
                     && !matches!(arg_tys[0], Ty::Int | Ty::Float | Ty::Str | Ty::Any)
                 {
                     self.type_error(
@@ -927,13 +1137,13 @@ impl Checker {
             Eq | NotEq => Some(Ty::Bool),
             Lt | LtEq | Gt | GtEq => {
                 // Numbers compare with numbers, strings with strings.
-                let class = |t: &Ty| match t {
+                let kind = |t: &Ty| match t {
                     Ty::Any => Some(0),
                     Ty::Int | Ty::Float => Some(1),
                     Ty::Str => Some(2),
                     _ => None,
                 };
-                match (class(left), class(right)) {
+                match (kind(left), kind(right)) {
                     (Some(a), Some(b)) if a == 0 || b == 0 || a == b => Some(Ty::Bool),
                     _ => None,
                 }
@@ -941,17 +1151,17 @@ impl Checker {
             Add => match (left, right) {
                 (Ty::Int, Ty::Int) => Some(Ty::Int),
                 (Ty::Str, _) | (_, Ty::Str) => Some(Ty::Str),
-                (Ty::List, Ty::List) => Some(Ty::List),
+                (Ty::List(a), Ty::List(b)) if same(a, b) => Some(left.clone()),
                 (Ty::Any, _) | (_, Ty::Any) => Some(Ty::Any),
                 (a, b) if a.is_numeric() && b.is_numeric() => Some(Ty::Float),
                 _ => None,
             },
             Sub | Mul | Div | Rem => match (left, right) {
                 (Ty::Int, Ty::Int) => Some(Ty::Int),
-                (Ty::Float, Ty::Int | Ty::Float | Ty::Any) | (Ty::Int | Ty::Any, Ty::Float) => {
-                    Some(Ty::Float)
+                (Ty::Float, Ty::Int | Ty::Float) | (Ty::Int, Ty::Float) => Some(Ty::Float),
+                (Ty::Any, Ty::Int | Ty::Float | Ty::Any) | (Ty::Int | Ty::Float, Ty::Any) => {
+                    Some(Ty::Any)
                 }
-                (Ty::Any, Ty::Int | Ty::Any) | (Ty::Int, Ty::Any) => Some(Ty::Any),
                 _ => None,
             },
         };
@@ -964,23 +1174,6 @@ impl Checker {
                 span,
             )
         })
-    }
-}
-
-/// The type a variable gets when declared without an annotation (mirrors the interpreter).
-fn inferred_binding(ty: Ty, mutable: bool) -> Binding {
-    match ty {
-        Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::List | Ty::Object(_) => {
-            Binding::typed(ty, mutable)
-        }
-        // Constants keep the exact type of a function or class, so calls through them are checked.
-        Ty::Function(_) | Ty::Builtin(_) | Ty::Class(_) if !mutable => Binding::constant(ty),
-        // Everything else may hold any value later.
-        _ => Binding {
-            ty: Ty::Any,
-            mutable,
-            constraint: None,
-        },
     }
 }
 
