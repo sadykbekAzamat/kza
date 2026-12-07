@@ -660,6 +660,7 @@ impl Checker {
             let place = Place::Field {
                 object: mk(ExprKind::Var(this), Type::Object(id), field.span),
                 field: FieldId(i),
+                span: field.span,
             };
             let assign = ExprKind::Assign {
                 place: Box::new(place),
@@ -1211,7 +1212,11 @@ impl Checker {
                         };
                         let target = Target {
                             ty: self.module.classes[class.0].fields[field.0].ty.clone(),
-                            place: Place::Field { object, field },
+                            place: Place::Field {
+                                object,
+                                field,
+                                span: target.span,
+                            },
                             widen: true,
                             what: format!("'{name}' өрісі"),
                         };

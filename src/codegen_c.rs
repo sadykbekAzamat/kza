@@ -12,8 +12,11 @@
 //! uses (`тізім<тізім<мәтін>>`, …) the generator writes a function that shows it as text and
 //! one that compares two lists.
 //!
-//! Not supported yet (reported as `ErrorKind::Unsupported`): classes, function values and
-//! closures — see `PLAN.md`.
+//! Objects are pointers to C structs of their fields (`kza_c0 *`, `NULL` for `бос`). A new
+//! object runs its field initializer function, then its constructor.
+//!
+//! Not supported yet (reported as `ErrorKind::Unsupported`): function values and closures —
+//! see `PLAN.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,8 +24,8 @@ use std::fmt::Write as _;
 use crate::error::{ErrorKind, KzaError};
 use crate::interpreter;
 use crate::ir::{
-    BinaryOp, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, Module, Place, Stmt,
-    Type, UnaryOp, VarRef, MAIN,
+    BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, Module,
+    Place, Stmt, Type, UnaryOp, VarRef, MAIN,
 };
 use crate::token::Span;
 use crate::value::MAX_DISPLAY_DEPTH;
@@ -34,11 +37,6 @@ type Result<T> = std::result::Result<T, KzaError>;
 /// Generates the C program for a checked module. `source` and `file_name` are embedded for
 /// run-time error messages.
 pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String> {
-    if let Some(class) = module.classes.first() {
-        let span = module.function(class.field_init).span;
-        return Err(unsupported("сыныптар", span));
-    }
-
     let mut gen = Gen {
         module,
         body: String::new(),
@@ -84,6 +82,30 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         }
     }
 
+    // Objects are structs of their fields; declare every struct first, since fields may refer
+    // to other classes.
+    let mut structs = String::new();
+    for (i, class) in module.classes.iter().enumerate() {
+        writeln!(
+            structs,
+            "typedef struct kza_c{i} kza_c{i}; /* {} */",
+            comment(&class.name)
+        )
+        .unwrap();
+    }
+    for (i, class) in module.classes.iter().enumerate() {
+        let span = module.function(class.field_init).span;
+        writeln!(structs, "struct kza_c{i} {{").unwrap();
+        if class.fields.is_empty() {
+            writeln!(structs, "    char unused;").unwrap();
+        }
+        for (j, field) in class.fields.iter().enumerate() {
+            let ty = c_type(&field.ty, span)?;
+            writeln!(structs, "    {ty} f{j}; /* {} */", comment(&field.name)).unwrap();
+        }
+        writeln!(structs, "}};").unwrap();
+    }
+
     let mut globals = String::new();
     for (i, global) in module.globals.iter().enumerate() {
         let ty = c_type(&global.ty, Span::new(1, 1))?;
@@ -107,6 +129,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         "\n/* ---------------------------------------------------------------- program */\n\n",
     );
     for part in [
+        &structs,
         &globals,
         &helper_prototypes,
         &prototypes,
@@ -174,18 +197,18 @@ fn fn_name(id: FnId) -> String {
 }
 
 /// The C type of a KZA type.
-fn c_type(ty: &Type, span: Span) -> Result<&'static str> {
+fn c_type(ty: &Type, span: Span) -> Result<String> {
     Ok(match ty {
-        Type::Int => "int64_t",
-        Type::Float => "double",
-        Type::Bool => "bool",
-        Type::Str => "kza_str",
-        Type::Null => "void *",
+        Type::Int => "int64_t".into(),
+        Type::Float => "double".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "kza_str".into(),
+        Type::Null => "void *".into(),
         Type::List(elem) => {
             c_type(elem, span)?;
-            "kza_list *"
+            "kza_list *".into()
         }
-        Type::Object(_) => return Err(unsupported("сыныптар", span)),
+        Type::Object(class) => format!("kza_c{} *", class.0),
         Type::Function(_) | Type::Builtin(_) | Type::Class(_) => {
             return Err(unsupported("функция мәндері", span))
         }
@@ -202,6 +225,7 @@ fn mangle(ty: &Type) -> String {
         Type::Str => "s".into(),
         Type::Null => "n".into(),
         Type::List(elem) => format!("l{}", mangle(elem)),
+        Type::Object(class) => format!("o{}", class.0),
         _ => unreachable!("c_type rejects the other types"),
     }
 }
@@ -256,6 +280,13 @@ fn float_literal(value: f64) -> String {
     }
 }
 
+fn object_class(object: &Type) -> ClassId {
+    match object {
+        Type::Object(class) => *class,
+        _ => unreachable!("the checker gives objects an object type"),
+    }
+}
+
 fn element_type(list: &Type) -> &Type {
     match list {
         Type::List(elem) => elem,
@@ -290,7 +321,8 @@ impl Gen<'_> {
     }
 
     /// Stores `value` in a new temporary and returns its name.
-    fn temp(&mut self, ty: &str, value: String) -> String {
+    fn temp(&mut self, ty: impl AsRef<str>, value: String) -> String {
+        let ty = ty.as_ref();
         let name = self.fresh("t");
         self.line(format!("{ty} {name} = {value};"));
         name
@@ -316,7 +348,7 @@ impl Gen<'_> {
 
         let ret = match &func.ret {
             Some(ty) => c_type(ty, func.span)?,
-            None => "void",
+            None => "void".to_string(),
         };
         let mut params = Vec::new();
         for local in &func.params {
@@ -349,6 +381,7 @@ impl Gen<'_> {
                     format!("kza_eq_{inner}(x, y)"),
                 )
             }
+            Type::Object(class) => (self.object_text("x", *class), "x == y".into()),
             _ => unreachable!("c_type rejects the other types"),
         };
         let prototypes = format!(
@@ -592,7 +625,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 match &object.ty {
                     Type::List(elem) => {
                         let ty = c_type(elem, span)?;
-                        self.temp(ty, format!("*({ty} *)kza_list_at({o}, {i}, {il}, {ic})"))
+                        self.temp(&ty, format!("*({ty} *)kza_list_at({o}, {i}, {il}, {ic})"))
                     }
                     _ => self.temp("kza_str", format!("kza_str_char_at({o}, {i}, {il}, {ic})")),
                 }
@@ -619,6 +652,17 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 }
                 self.temp("kza_str", "kza_read_line()".to_string())
             }
+            ExprKind::TypeName(arg) if matches!(arg.ty, Type::Object(_)) => {
+                let Type::Object(class) = arg.ty else {
+                    unreachable!()
+                };
+                let object = self.expr(arg)?;
+                let name = str_literal(&self.module.class(class).name);
+                self.temp(
+                    "kza_str",
+                    format!("({object} == NULL ? {} : {name})", str_literal("бос")),
+                )
+            }
             ExprKind::TypeName(arg) => {
                 let name = match &arg.ty {
                     Type::Int => "бүтін",
@@ -644,11 +688,33 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             | ExprKind::Builtin(_)
             | ExprKind::Class(_)
             | ExprKind::CallValue { .. } => return Err(unsupported("функция мәндері", span)),
-            ExprKind::New { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::Method { .. }
-            | ExprKind::CallMethod { .. }
-            | ExprKind::CallField { .. } => return Err(unsupported("сыныптар", span)),
+            ExprKind::New { class, args } => self.new_object(*class, args, span)?,
+            ExprKind::Field { object, field } => {
+                let module = self.module;
+                let info = &module.class(object_class(&object.ty)).fields[field.0];
+                let o = self.expr(object)?;
+                self.null_check(&o, &format!("бос түрінде '{}' мүшесі жоқ", info.name), span);
+                let ty = c_type(&info.ty, span)?;
+                self.temp(&ty, format!("{o}->f{}", field.0))
+            }
+            ExprKind::CallMethod {
+                object,
+                method,
+                args,
+            } => {
+                let o = self.expr(object)?;
+                let mut values = vec![o.clone()];
+                for arg in args {
+                    values.push(self.expr(arg)?);
+                }
+                // As in the interpreter: the object and the arguments first, then the check.
+                let name = &self.module.function(*method).name;
+                self.null_check(&o, &format!("бос түрінде '{name}' әдісі жоқ"), span);
+                self.emit_call(*method, values, span)?
+            }
+            ExprKind::Method { .. } | ExprKind::CallField { .. } => {
+                return Err(unsupported("функция мәндері", span))
+            }
         })
     }
 
@@ -800,11 +866,52 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 let name = self.list_name(elem);
                 format!("kza_show_{name}({value}, 0)")
             }
+            Type::Object(class) => self.object_text(value, *class),
             other => {
                 c_type(other, span)?;
                 unreachable!("c_type rejects the other types")
             }
         })
+    }
+
+    /// An object as text: `<Адам нысаны>`, or `бос`.
+    fn object_text(&self, value: &str, class: ClassId) -> String {
+        let text = format!("<{} нысаны>", self.module.class(class).name);
+        format!(
+            "({value} == NULL ? kza_null_to_str() : {})",
+            str_literal(&text)
+        )
+    }
+
+    /// Fails with a type error, as the interpreter does, when an object is `бос`.
+    fn null_check(&mut self, object: &str, message: &str, span: Span) {
+        self.line(format!(
+            "if ({object} == NULL) kza_fail(KZA_TITLE_TYPE, {}, {}, {});",
+            c_string(message),
+            span.line,
+            span.col
+        ));
+    }
+
+    /// `жаңа Сынып(args)`: the arguments, a new object, its field initializers (not counted
+    /// in the call depth), then the constructor.
+    fn new_object(&mut self, class: ClassId, args: &[Expr], span: Span) -> Result<String> {
+        let module = self.module;
+        let info = module.class(class);
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.expr(arg)?);
+        }
+        let object = self.temp(
+            format!("kza_c{} *", class.0),
+            format!("(kza_c{0} *)kza_new_object(sizeof(kza_c{0}))", class.0),
+        );
+        self.line(format!("{}({object});", fn_name(info.field_init)));
+        if let Some(constructor) = info.constructor {
+            values.insert(0, object.clone());
+            self.emit_call(constructor, values, span)?;
+        }
+        Ok(object)
     }
 
     fn assign(
@@ -816,7 +923,11 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     ) -> Result<String> {
         let (var, target_span) = match place {
             Place::Var { var, span } => (*var, *span),
-            Place::Field { .. } => return Err(unsupported("сыныптар", expr.span)),
+            Place::Field {
+                object,
+                field,
+                span,
+            } => return self.assign_field(object, field.0, *span, op, value, expr),
             Place::Index { list, index } => {
                 return self.assign_element(list, index, op, value, expr)
             }
@@ -854,6 +965,32 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         };
         let result = self.temp(ty, new_value);
         self.line(format!("{name} = {result};"));
+        Ok(result)
+    }
+
+    /// `object.field = value` (or `op=`): the object and its check, then the value.
+    fn assign_field(
+        &mut self,
+        object: &Expr,
+        field: usize,
+        target: Span,
+        op: Option<BinaryOp>,
+        value: &Expr,
+        expr: &Expr,
+    ) -> Result<String> {
+        let module = self.module;
+        let field_ty = &module.class(object_class(&object.ty)).fields[field].ty;
+        let ty = c_type(field_ty, expr.span)?;
+        let o = self.expr(object)?;
+        self.null_check(&o, "бос түрінің өрістері жоқ", target);
+        let v = self.expr(value)?;
+        let slot = format!("{o}->f{field}");
+        let new_value = match op {
+            None => v,
+            Some(op) => self.operation(op, &slot, &v, field_ty, expr.span)?.1,
+        };
+        let result = self.temp(&ty, new_value);
+        self.line(format!("{slot} = {result};"));
         Ok(result)
     }
 
@@ -897,12 +1034,21 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         for arg in args {
             values.push(self.expr(arg)?);
         }
+        self.emit_call(func, values, span)
+    }
+
+    /// Calls `func` with already computed arguments, counting the call depth.
+    fn emit_call(&mut self, func: FnId, values: Vec<String>, span: Span) -> Result<String> {
+        let callee = self.module.function(func);
+        if !callee.captures.is_empty() {
+            return Err(unsupported(CLOSURES, span));
+        }
         let call = format!("{}({})", fn_name(func), values.join(", "));
         self.line(format!("kza_enter({}, {});", span.line, span.col));
         let result = match &callee.ret {
             Some(ty) => {
                 let ty = c_type(ty, span)?;
-                self.temp(ty, call)
+                self.temp(&ty, call)
             }
             None => {
                 self.line(format!("{call};"));

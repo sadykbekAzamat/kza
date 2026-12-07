@@ -296,6 +296,15 @@ static int64_t kza_neg_int(int64_t a, int line, int col) {
     return -a;
 }
 
+/* ----------------------------------------------------------------- objects */
+
+/* A new object: a struct of its fields, zeroed until the field initializers run. */
+static void *kza_new_object(size_t size) {
+    void *p = calloc(1, size ? size : 1);
+    if (!p) kza_alloc((size_t)-1); /* reports "out of memory" */
+    return p;
+}
+
 /* ------------------------------------------------------------ text buffer */
 
 typedef struct {
