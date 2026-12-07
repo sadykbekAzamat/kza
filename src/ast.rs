@@ -1,0 +1,235 @@
+//! Abstract syntax tree.
+
+use crate::token::Span;
+use std::fmt;
+use std::rc::Rc;
+
+pub type Program = Vec<Stmt>;
+
+/// A type annotation such as `бүтін` or `Адам`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    /// `бүтін` — 64-bit signed integer
+    Int,
+    /// `бөлшек` — 64-bit float
+    Float,
+    /// `мәтін` — string
+    Str,
+    /// `логикалық` — boolean
+    Bool,
+    /// `тізім` — list
+    List,
+    /// `бос` — no value
+    Void,
+    /// A user-defined class
+    Class(String),
+}
+
+impl Type {
+    pub fn from_name(name: &str) -> Type {
+        match name {
+            "бүтін" => Type::Int,
+            "бөлшек" => Type::Float,
+            "мәтін" => Type::Str,
+            "логикалық" => Type::Bool,
+            "тізім" => Type::List,
+            other => Type::Class(other.to_string()),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Int => write!(f, "бүтін"),
+            Type::Float => write!(f, "бөлшек"),
+            Type::Str => write!(f, "мәтін"),
+            Type::Bool => write!(f, "логикалық"),
+            Type::List => write!(f, "тізім"),
+            Type::Void => write!(f, "бос"),
+            Type::Class(name) => write!(f, "{name}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
+    /// `айнымалы x: бүтін = 1;` (mutable) or `тұрақты x = 1;` (immutable)
+    Var {
+        name: String,
+        ty: Option<Type>,
+        init: Option<Expr>,
+        mutable: bool,
+    },
+    Function(Rc<FnDecl>),
+    Class(Rc<ClassDecl>),
+    Return(Option<Expr>),
+    If {
+        cond: Expr,
+        then_branch: Vec<Stmt>,
+        else_branch: Option<Vec<Stmt>>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    /// `үшін x ішінде <iterable> { ... }`
+    For {
+        var: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    Block(Vec<Stmt>),
+    Expr(Expr),
+}
+
+#[derive(Debug)]
+pub struct FnDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    /// `None` means the function returns nothing (`бос`).
+    pub ret: Option<Type>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct ClassDecl {
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub constructor: Option<Rc<FnDecl>>,
+    pub methods: Vec<Rc<FnDecl>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Null,
+    Ident(String),
+    /// `бұл`
+    This,
+    List(Vec<Expr>),
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// `және` / `немесе` — short-circuiting
+    Logical {
+        op: LogicalOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// `start..end` (end is exclusive)
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    /// `target = value`, or `target += value` when `op` is set
+    Assign {
+        target: Box<Expr>,
+        op: Option<BinaryOp>,
+        value: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    /// `object.name`
+    Get {
+        object: Box<Expr>,
+        name: String,
+    },
+    /// `object[index]`
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `жаңа Сынып(args)`
+    New {
+        class: String,
+        args: Vec<Expr>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+}
+
+impl BinaryOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+            BinaryOp::Rem => "%",
+            BinaryOp::Eq => "==",
+            BinaryOp::NotEq => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::LtEq => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::GtEq => ">=",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalOp {
+    And,
+    Or,
+}

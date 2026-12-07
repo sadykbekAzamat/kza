@@ -1,0 +1,26 @@
+[package]
+name = "kza"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "KZA — an open-source programming language with Kazakh syntax"
+license = "MIT"
+repository = "https://github.com/sadykbekAzamat/kza"
+readme = "README.md"
+authors = ["KZ Beta"]
+keywords = ["programming-language", "compiler", "interpreter", "kazakh"]
+categories = ["compilers", "command-line-utilities"]
+
+[lib]
+name = "kza"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kzrunb"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1

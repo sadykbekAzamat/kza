@@ -1,0 +1,216 @@
+<div align="center">
+
+# KZA Language
+
+**An open-source programming language with Kazakh syntax.**
+
+*Code beyond language barriers.*
+
+[![CI](https://github.com/sadykbekAzamat/kza/actions/workflows/ci.yml/badge.svg)](https://github.com/sadykbekAzamat/kza/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+</div>
+
+```kza
+сынып Адам {
+    атау: мәтін;
+    жас: бүтін;
+
+    конструктор(атау: мәтін, жас: бүтін) {
+        бұл.атау = атау;
+        бұл.жас = жас;
+    }
+
+    сәлемБер() {
+        жаз("Сәлем, " + бұл.атау);
+    }
+}
+
+тұрақты адам = жаңа Адам("Қазақстан", 18);
+
+адам.сәлемБер();   // Сәлем, Қазақстан
+```
+
+KZA is a statically typed, object-oriented language whose keywords, built-in functions and
+error messages are in Kazakh. The goal is a language that compiles to native machine code
+through LLVM, and an ecosystem around it: the `kzrunb` CLI, a package manager, editor support
+and a standard library.
+
+> **Status: early development (v0.1).** The front end (lexer, parser, AST) and a reference
+> interpreter work today. The LLVM backend is the next big milestone. See the [roadmap](#roadmap).
+
+## Quick start
+
+You need [Rust](https://rustup.rs) 1.74 or newer.
+
+```bash
+git clone https://github.com/sadykbekAzamat/kza.git
+cd kza
+cargo install --path .
+
+kzrunb run examples/adam.kza
+```
+
+Create a project:
+
+```bash
+kzrunb new my-project
+cd my-project
+kzrunb run
+```
+
+## The `kzrunb` CLI
+
+| Command                  | What it does                                          |
+|--------------------------|-------------------------------------------------------|
+| `kzrunb run [file.kza]`  | Run a program (`main.kza` by default)                 |
+| `kzrunb check file.kza`  | Check for syntax errors without running               |
+| `kzrunb new <name>`      | Create a new project                                  |
+| `kzrunb build file.kza`  | Compile to a native executable — *not available yet* |
+| `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
+| `kzrunb --version`       | Show the version                                      |
+
+## A tour of the language
+
+```kza
+// Variables are typed. The type can be written or inferred.
+айнымалы жас: бүтін = 18;
+айнымалы есім = "Айгүл";          // inferred as мәтін
+тұрақты ПИ = 3.14159;             // constants cannot be reassigned
+
+// Functions declare parameter and return types.
+функция аудан(r: бөлшек): бөлшек {
+    қайтар ПИ * r * r;
+}
+
+// Conditions
+егер жас >= 18 {
+    жаз(есім, "кәмелетке толған");
+} әйтпесе {
+    жаз(есім, "әлі жас");
+}
+
+// Loops
+үшін i ішінде 0..5 {
+    жаз(i);
+}
+
+айнымалы сандар = [3, 1, 2];
+сандар.қосу(4);
+үшін сан ішінде сандар {
+    егер сан == 2 { жалғастыр; }
+    жаз(сан);
+}
+```
+
+More programs are in [`examples/`](examples). The full reference is in [`docs/SPEC.md`](docs/SPEC.md).
+
+### Keywords
+
+| KZA           | English     | KZA          | English     |
+|---------------|-------------|--------------|-------------|
+| `айнымалы`    | let / var   | `сынып`      | class       |
+| `тұрақты`     | const       | `конструктор`| constructor |
+| `функция`     | function    | `бұл`        | this        |
+| `қайтар`      | return      | `жаңа`       | new         |
+| `егер`        | if          | `ақиқат`     | true        |
+| `әйтпесе`     | else        | `жалған`     | false       |
+| `әзірге`      | while       | `бос`        | null / void |
+| `үшін`        | for         | `және`       | and         |
+| `ішінде`      | in          | `немесе`     | or          |
+| `тоқта`       | break       | `емес`       | not         |
+| `жалғастыр`   | continue    |              |             |
+
+### Types
+
+| KZA          | Meaning                 |
+|--------------|-------------------------|
+| `бүтін`      | 64-bit integer          |
+| `бөлшек`     | 64-bit floating point   |
+| `мәтін`      | string                  |
+| `логикалық`  | boolean                 |
+| `тізім`      | list                    |
+| `бос`        | no value                |
+| `Адам`       | any class name          |
+
+### Built-in functions
+
+`жаз` (print) · `оқы` (read a line) · `ұзындық` (length) · `мәтінге` (to string) ·
+`бүтінге` (to integer) · `бөлшекке` (to float) · `түрі` (type of a value)
+
+### Errors in Kazakh
+
+```text
+Түр қатесі: 'жас' айнымалысы: бүтін күтілді, бірақ мәтін берілді
+ --> main.kza:1:23
+  |
+1 | айнымалы жас: бүтін = "он сегіз";
+  |                       ^
+```
+
+## How it works
+
+```text
+source.kza → Lexer → Parser → AST → Interpreter            (today)
+                                  └→ Type checker → LLVM IR → native binary   (planned)
+```
+
+| Path                                       | Contents                                   |
+|--------------------------------------------|--------------------------------------------|
+| [`src/lexer.rs`](src/lexer.rs)             | Source text → tokens (Unicode identifiers) |
+| [`src/parser.rs`](src/parser.rs)           | Tokens → AST (recursive descent)           |
+| [`src/ast.rs`](src/ast.rs)                 | Syntax tree types                          |
+| [`src/interpreter.rs`](src/interpreter.rs) | Reference interpreter                      |
+| [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
+| [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
+| [`tests/`](tests)                          | End-to-end tests                           |
+
+The compiler is written in Rust with no external dependencies.
+
+## Roadmap
+
+**Phase 1 — Foundation**
+- [x] Lexer, parser, AST
+- [x] Variables, constants, functions, recursion, closures
+- [x] Conditions and loops (`егер`, `әзірге`, `үшін`)
+- [x] Lists and strings
+- [x] Type annotations checked at run time
+- [x] Error messages in Kazakh with source locations
+- [ ] Static type checker (errors before the program runs)
+- [ ] Formal language specification
+
+**Phase 2 — Object-oriented programming**
+- [x] Classes, fields, methods, constructors
+- [ ] Inheritance and polymorphism
+- [ ] Encapsulation (private members)
+- [ ] Interfaces, static methods
+- [ ] Generics (`тізім<бүтін>`)
+
+**Phase 3 — LLVM compiler**
+- [ ] Intermediate representation
+- [ ] LLVM code generation and `kzrunb build`
+- [ ] Memory management and runtime
+- [ ] Exceptions
+
+**Phase 4 — Developer experience**
+- [x] `kzrunb` CLI: `run`, `check`, `new`
+- [ ] VS Code extension: syntax highlighting
+- [ ] Language server (LSP)
+- [ ] Debugger support
+
+**Phase 5 — Ecosystem**
+- [ ] Standard library (files, math, time, networking, async)
+- [ ] Package manager and registry
+- [ ] Documentation website
+- [ ] Installers: Homebrew, winget, `.deb`, `.rpm`
+
+The long-term vision (in Russian) is in [`start.md`](start.md).
+
+## Contributing
+
+Contributions are welcome: bug reports, ideas about syntax and keywords, documentation,
+examples and code. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE) © KZ Beta
