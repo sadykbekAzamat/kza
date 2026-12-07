@@ -15,20 +15,27 @@
 //! Objects are pointers to C structs of their fields (`kza_c0 *`, `NULL` for `бос`). A new
 //! object runs its field initializer function, then its constructor.
 //!
-//! Not supported yet (reported as `ErrorKind::Unsupported`): function values and closures —
-//! see `PLAN.md`.
+//! Closures: a variable used by a nested function (`captured` in KIR) lives in a *frame*, a
+//! heap struct created each time the block that declares it is entered — so every loop
+//! iteration gets its own variable, as in the interpreter. A frame points to the frame of the
+//! enclosing block. A function declared where frames exist takes that frame as its first
+//! parameter, `env`, and reaches outer variables by following parent pointers; how many
+//! steps is known at compile time.
+//!
+//! Function values are `kza_fn *`: a "trampoline" with one calling convention for every
+//! function of a type, the environment, and the object of a method taken as a value.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::error::{ErrorKind, KzaError};
 use crate::interpreter;
 use crate::ir::{
-    BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, Module,
-    Place, Stmt, Type, UnaryOp, VarRef, MAIN,
+    BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, FnType,
+    LocalId, Module, Place, Stmt, Type, UnaryOp, VarRef, MAIN,
 };
 use crate::token::Span;
-use crate::value::MAX_DISPLAY_DEPTH;
+use crate::value::{Builtin, MAX_DISPLAY_DEPTH};
 
 const RUNTIME: &str = include_str!("../runtime/kza_runtime.c");
 
@@ -44,7 +51,16 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         temps: 0,
         func: MAIN,
         lists: BTreeMap::new(),
+        frame_parents: Vec::new(),
+        frame_structs: String::new(),
+        frame_of_local: HashMap::new(),
+        home: HashMap::new(),
+        frames: Vec::new(),
+        values: BTreeSet::new(),
+        bound: BTreeSet::new(),
     };
+    // Functions in order: a function's enclosing function comes first, and records where the
+    // functions it declares live (their `env`).
     let mut functions = String::new();
     let mut prototypes = String::new();
     for i in 0..module.functions.len() {
@@ -59,6 +75,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         )
         .unwrap();
     }
+    let trampolines = gen.trampolines(&mut prototypes)?;
 
     // List helpers; writing one may ask for the helpers of its element type.
     let mut helper_prototypes = String::new();
@@ -94,13 +111,12 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         .unwrap();
     }
     for (i, class) in module.classes.iter().enumerate() {
-        let span = module.function(class.field_init).span;
         writeln!(structs, "struct kza_c{i} {{").unwrap();
         if class.fields.is_empty() {
             writeln!(structs, "    char unused;").unwrap();
         }
         for (j, field) in class.fields.iter().enumerate() {
-            let ty = c_type(&field.ty, span)?;
+            let ty = c_type(&field.ty);
             writeln!(structs, "    {ty} f{j}; /* {} */", comment(&field.name)).unwrap();
         }
         writeln!(structs, "}};").unwrap();
@@ -108,7 +124,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
 
     let mut globals = String::new();
     for (i, global) in module.globals.iter().enumerate() {
-        let ty = c_type(&global.ty, Span::new(1, 1))?;
+        let ty = c_type(&global.ty);
         writeln!(globals, "static {ty} g{i}; /* {} */", comment(&global.name)).unwrap();
         writeln!(globals, "static bool g{i}_set;").unwrap();
     }
@@ -130,11 +146,13 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
     );
     for part in [
         &structs,
+        &gen.frame_structs,
         &globals,
         &helper_prototypes,
         &prototypes,
         &helpers,
         &functions,
+        &trampolines,
     ] {
         c.push_str(part);
         c.push('\n');
@@ -180,43 +198,28 @@ fn constants(source: &str, file_name: &str) -> String {
     c
 }
 
-fn unsupported(feature: &str, span: Span) -> KzaError {
-    KzaError::new(
-        ErrorKind::Unsupported,
-        format!(
-            "{feature} нативті компиляцияда әлі жоқ; бағдарламаны 'kzrunb run' арқылы іске қосыңыз"
-        ),
-        span,
-    )
-}
-
-const CLOSURES: &str = "сыртқы айнымалыларды қолданатын ішкі функциялар";
-
 fn fn_name(id: FnId) -> String {
     format!("f{}", id.0)
 }
 
 /// The C type of a KZA type.
-fn c_type(ty: &Type, span: Span) -> Result<String> {
-    Ok(match ty {
+fn c_type(ty: &Type) -> String {
+    match ty {
         Type::Int => "int64_t".into(),
         Type::Float => "double".into(),
         Type::Bool => "bool".into(),
         Type::Str => "kza_str".into(),
         Type::Null => "void *".into(),
-        Type::List(elem) => {
-            c_type(elem, span)?;
-            "kza_list *".into()
-        }
+        Type::List(_) => "kza_list *".into(),
         Type::Object(class) => format!("kza_c{} *", class.0),
-        Type::Function(_) | Type::Builtin(_) | Type::Class(_) => {
-            return Err(unsupported("функция мәндері", span))
-        }
+        Type::Function(_) => "kza_fn *".into(),
+        // A built-in function or a class as a value carries no data: its type says it all.
+        Type::Builtin(_) | Type::Class(_) => "char".into(),
         Type::Error => unreachable!("checked modules have no error types"),
-    })
+    }
 }
 
-/// A short name for a supported type, used in the names of list helpers.
+/// A short name for a type, used in the names of list helpers.
 fn mangle(ty: &Type) -> String {
     match ty {
         Type::Int => "i".into(),
@@ -226,8 +229,16 @@ fn mangle(ty: &Type) -> String {
         Type::Null => "n".into(),
         Type::List(elem) => format!("l{}", mangle(elem)),
         Type::Object(class) => format!("o{}", class.0),
-        _ => unreachable!("c_type rejects the other types"),
+        // Function values show and compare the same way whatever their signature.
+        Type::Function(_) => "F".into(),
+        Type::Builtin(builtin) => format!("x{}", builtin_index(*builtin)),
+        Type::Class(class) => format!("k{}", class.0),
+        Type::Error => unreachable!("checked modules have no error types"),
     }
+}
+
+fn builtin_index(builtin: Builtin) -> usize {
+    Builtin::ALL.iter().position(|b| *b == builtin).unwrap()
 }
 
 /// A C string literal holding the UTF-8 bytes of `text`. Non-ASCII bytes are written as
@@ -294,6 +305,11 @@ fn element_type(list: &Type) -> &Type {
     }
 }
 
+/// `a, b, c` with a leading `, ` when not empty.
+fn more_args(args: &[String]) -> String {
+    args.iter().map(|a| format!(", {a}")).collect()
+}
+
 struct Gen<'a> {
     module: &'a Module,
     /// The body of the function being generated.
@@ -303,6 +319,18 @@ struct Gen<'a> {
     func: FnId,
     /// List types that need helpers: mangled list type → element type.
     lists: BTreeMap<String, Type>,
+    /// The parent of every frame (indexed by frame number).
+    frame_parents: Vec<Option<usize>>,
+    frame_structs: String,
+    /// The frame of every captured local.
+    frame_of_local: HashMap<(FnId, LocalId), usize>,
+    /// The frame a function is declared in; such a function takes it as `env`.
+    home: HashMap<FnId, usize>,
+    /// The frames of the current function, innermost last: (number, C variable).
+    frames: Vec<(usize, String)>,
+    /// Functions used as values, and methods taken as values (they need trampolines).
+    values: BTreeSet<FnId>,
+    bound: BTreeSet<FnId>,
 }
 
 impl Gen<'_> {
@@ -335,24 +363,30 @@ impl Gen<'_> {
         name
     }
 
+    fn has_env(&self, func: FnId) -> bool {
+        self.home.contains_key(&func)
+    }
+
     /// Returns the C signature and body of a function.
     fn function(&mut self, id: FnId) -> Result<(String, String)> {
-        let func = self.module.function(id);
-        if !func.captures.is_empty() {
-            return Err(unsupported(CLOSURES, func.span));
-        }
+        let module = self.module;
+        let func = module.function(id);
         self.func = id;
         self.body.clear();
         self.indent = 1;
         self.temps = 0;
+        self.frames.clear();
 
         let ret = match &func.ret {
-            Some(ty) => c_type(ty, func.span)?,
+            Some(ty) => c_type(ty),
             None => "void".to_string(),
         };
         let mut params = Vec::new();
+        if self.has_env(id) {
+            params.push("void *env".to_string());
+        }
         for local in &func.params {
-            let ty = c_type(&func.locals[local.0].ty, func.span)?;
+            let ty = c_type(&func.locals[local.0].ty);
             params.push(format!("{ty} l{}", local.0));
         }
         let params = if params.is_empty() {
@@ -360,14 +394,83 @@ impl Gen<'_> {
         } else {
             params.join(", ")
         };
-        self.stmts(&func.body)?;
+        // Parameters and the body share one scope, as in the interpreter.
+        let preset: Vec<(LocalId, String)> = func
+            .params
+            .iter()
+            .map(|local| (*local, format!("l{}", local.0)))
+            .collect();
+        self.scope(&func.body, &preset, false)?;
         let signature = format!("static {ret} {}({params})", fn_name(id));
         Ok((signature, std::mem::take(&mut self.body)))
     }
 
+    /// The C type of a function pointer that calls values of type `ty`.
+    fn pointer_type(ty: &FnType) -> String {
+        let ret = match &ty.ret {
+            Some(ret) => c_type(ret),
+            None => "void".to_string(),
+        };
+        let mut params = vec!["kza_fn *".to_string()];
+        for param in &ty.params {
+            params.push(c_type(param));
+        }
+        format!("{ret} (*)({})", params.join(", "))
+    }
+
+    /// Trampolines: one calling convention for function values. Adds their prototypes.
+    fn trampolines(&mut self, prototypes: &mut String) -> Result<String> {
+        let module = self.module;
+        let mut code = String::new();
+        let wanted: Vec<(FnId, bool)> = self
+            .values
+            .iter()
+            .map(|f| (*f, false))
+            .chain(self.bound.iter().map(|f| (*f, true)))
+            .collect();
+        for (id, bound) in wanted {
+            let func = module.function(id);
+            let ret = match &func.ret {
+                Some(ty) => c_type(ty),
+                None => "void".to_string(),
+            };
+            // A bound method gets its object from the value instead of a parameter.
+            let params = if bound {
+                &func.params[1..]
+            } else {
+                &func.params[..]
+            };
+            let mut declared = vec!["kza_fn *fn".to_string()];
+            let mut passed = Vec::new();
+            if self.has_env(id) {
+                passed.push("fn->env".to_string());
+            }
+            if bound {
+                let this = &func.locals[func.params[0].0].ty;
+                passed.push(format!("({})fn->self", c_type(this)));
+            }
+            for (i, local) in params.iter().enumerate() {
+                let ty = c_type(&func.locals[local.0].ty);
+                declared.push(format!("{ty} a{i}"));
+                passed.push(format!("a{i}"));
+            }
+            let name = format!("{}_{}", fn_name(id), if bound { "bound" } else { "value" });
+            let signature = format!("static {ret} {name}({})", declared.join(", "));
+            let call = format!("{}({})", fn_name(id), passed.join(", "));
+            let body = if func.ret.is_some() {
+                format!("return {call};")
+            } else {
+                format!("{call};")
+            };
+            writeln!(prototypes, "{signature};").unwrap();
+            writeln!(code, "{signature} {{\n    {body}\n}}\n").unwrap();
+        }
+        Ok(code)
+    }
+
     /// The text and equality helpers of `тізім<elem>`, named after `name`.
     fn list_helpers(&mut self, name: &str, elem: &Type) -> Result<(String, String)> {
-        let ty = c_type(elem, Span::new(1, 1))?;
+        let ty = c_type(elem);
         let (show, equal) = match elem {
             Type::Int => ("kza_int_to_str(x)".to_string(), "x == y".to_string()),
             Type::Float => ("kza_float_to_str(x)".into(), "x == y".into()),
@@ -382,7 +485,9 @@ impl Gen<'_> {
                 )
             }
             Type::Object(class) => (self.object_text("x", *class), "x == y".into()),
-            _ => unreachable!("c_type rejects the other types"),
+            Type::Function(_) => ("kza_fn_to_str(x)".into(), "kza_fn_eq(x, y)".into()),
+            Type::Builtin(_) | Type::Class(_) => (self.unit_text(elem), "true".into()),
+            Type::Error => unreachable!("checked modules have no error types"),
         };
         let prototypes = format!(
             "static kza_str kza_show_{name}(kza_list *l, int depth);\n\
@@ -397,6 +502,7 @@ impl Gen<'_> {
     kza_buf_add_cstr(&b, \"[\");
     for (i = 0; i < l->len; i++) {{
         {ty} x = (({ty} *)l->data)[i];
+        (void)x;
         if (i > 0) kza_buf_add_cstr(&b, \", \");
         kza_buf_add(&b, {show});
     }}
@@ -411,6 +517,8 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     for (i = 0; i < a->len; i++) {{
         {ty} x = (({ty} *)a->data)[i];
         {ty} y = (({ty} *)b->data)[i];
+        (void)x;
+        (void)y;
         if (!({equal})) return false;
     }}
     return true;
@@ -421,6 +529,135 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         Ok((prototypes, code))
     }
 
+    // ---------------------------------------------------------------- frames
+
+    /// The innermost frame visible here: a frame of this function, or the one it is
+    /// declared in.
+    fn innermost_frame(&self) -> Option<usize> {
+        self.frames
+            .last()
+            .map(|(id, _)| *id)
+            .or_else(|| self.home.get(&self.func).copied())
+    }
+
+    /// A C expression for frame `target`, which must be visible here.
+    fn frame_expr(&self, target: usize) -> String {
+        if let Some((_, name)) = self.frames.iter().rev().find(|(id, _)| *id == target) {
+            return name.clone();
+        }
+        let mut hops = 0;
+        let mut current = self.home.get(&self.func).copied();
+        while let Some(frame) = current {
+            if frame == target {
+                return if hops == 0 {
+                    "env".to_string()
+                } else {
+                    format!("kza_up(env, {hops})")
+                };
+            }
+            hops += 1;
+            current = self.frame_parents[frame];
+        }
+        unreachable!("a variable's frame is on the chain of every function that uses it")
+    }
+
+    /// Generates a block whose scope also holds `preset` locals (parameters or a loop
+    /// variable, with their values). Captured locals of the block live in a new frame;
+    /// with `declare`, the other preset locals become C variables.
+    fn scope(&mut self, stmts: &[Stmt], preset: &[(LocalId, String)], declare: bool) -> Result<()> {
+        let module = self.module;
+        let func = self.func;
+        let span = module.function(func).span;
+        let locals = &module.function(func).locals;
+        let mut captured: Vec<LocalId> = preset
+            .iter()
+            .map(|(local, _)| *local)
+            .filter(|local| locals[local.0].captured)
+            .collect();
+        for stmt in stmts {
+            if let Stmt::Let {
+                var: VarRef::Local(owner, local),
+                ..
+            } = stmt
+            {
+                if *owner == func && locals[local.0].captured {
+                    captured.push(*local);
+                }
+            }
+        }
+
+        let has_frame = !captured.is_empty();
+        if has_frame {
+            let id = self.frame_parents.len();
+            let parent = self.innermost_frame();
+            self.frame_parents.push(parent);
+            let mut def = format!("typedef struct kza_frame{id} {{\n    void *parent;\n");
+            for local in &captured {
+                let ty = c_type(&locals[local.0].ty);
+                writeln!(def, "    {ty} l{0};\n    bool l{0}_set;", local.0).unwrap();
+            }
+            writeln!(def, "}} kza_frame{id};").unwrap();
+            self.frame_structs.push_str(&def);
+
+            let name = format!("fr{id}");
+            self.line(format!(
+                "kza_frame{id} *{name} = (kza_frame{id} *)kza_new_object(sizeof(kza_frame{id}));"
+            ));
+            if let Some(parent) = parent {
+                let parent = self.frame_expr(parent);
+                self.line(format!("{name}->parent = {parent};"));
+            }
+            for local in &captured {
+                self.frame_of_local.insert((func, *local), id);
+            }
+            self.frames.push((id, name));
+        }
+        for (local, value) in preset {
+            if locals[local.0].captured {
+                let slot = self.local_slot(func, *local, None, span);
+                self.line(format!("{slot} = {value};"));
+                self.line(format!("{slot}_set = true;"));
+            } else if declare {
+                let ty = c_type(&locals[local.0].ty);
+                self.line(format!("{ty} l{} = {value};", local.0));
+            }
+        }
+        let result = self.stmts(stmts);
+        if has_frame {
+            self.frames.pop();
+        }
+        result
+    }
+
+    /// The C lvalue of a local. For a local of an enclosing function, `missing` is the
+    /// error to report when the function runs before the variable is declared.
+    fn local_slot(
+        &mut self,
+        owner: FnId,
+        local: LocalId,
+        missing: Option<&str>,
+        span: Span,
+    ) -> String {
+        let info = &self.module.function(owner).locals[local.0];
+        if !info.captured {
+            return format!("l{}", local.0);
+        }
+        let frame = self.frame_of_local[&(owner, local)];
+        let slot = format!(
+            "((kza_frame{frame} *){})->l{}",
+            self.frame_expr(frame),
+            local.0
+        );
+        if let (true, Some(message)) = (owner != self.func, missing) {
+            let message = c_string(&format!("{message} '{}'", info.name));
+            self.line(format!(
+                "if (!{slot}_set) kza_fail(KZA_TITLE_RUNTIME, {message}, {}, {});",
+                span.line, span.col
+            ));
+        }
+        slot
+    }
+
     // ------------------------------------------------------------ statements
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<()> {
@@ -429,20 +666,27 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
 
     fn nested(&mut self, stmts: &[Stmt]) -> Result<()> {
         self.indent += 1;
-        let result = self.stmts(stmts);
+        let result = self.scope(stmts, &[], false);
         self.indent -= 1;
         result
     }
 
-    fn local_name(var: VarRef) -> String {
+    fn loop_local(var: VarRef) -> LocalId {
         match var {
-            VarRef::Local(_, local) => format!("l{}", local.0),
+            VarRef::Local(_, local) => local,
             VarRef::Global(_) => unreachable!("loop variables are locals"),
         }
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<()> {
         match stmt {
+            Stmt::Declare(functions) => {
+                if let Some(frame) = self.innermost_frame() {
+                    for func in functions {
+                        self.home.insert(*func, frame);
+                    }
+                }
+            }
             Stmt::Let { var, init } => {
                 let value = self.expr(init)?;
                 match *var {
@@ -451,12 +695,15 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                         self.line(format!("g{}_set = true;", g.0));
                     }
                     VarRef::Local(func, local) => {
-                        let local_info = &self.module.function(func).locals[local.0];
-                        if local_info.captured {
-                            return Err(unsupported(CLOSURES, init.span));
+                        let info = &self.module.function(func).locals[local.0];
+                        if info.captured {
+                            let slot = self.local_slot(func, local, None, init.span);
+                            self.line(format!("{slot} = {value};"));
+                            self.line(format!("{slot}_set = true;"));
+                        } else {
+                            let ty = c_type(&info.ty);
+                            self.line(format!("{ty} l{} = {value};", local.0));
                         }
-                        let ty = c_type(&local_info.ty, init.span)?;
-                        self.line(format!("{ty} l{} = {value};", local.0));
                     }
                 }
             }
@@ -483,7 +730,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 self.indent += 1;
                 let cond = self.expr(cond)?;
                 self.line(format!("if (!{cond}) break;"));
-                self.stmts(body)?;
+                self.scope(body, &[], false)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -500,13 +747,12 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     "for (int64_t {counter} = {start}; {counter} < {end}; {counter}++) {{"
                 ));
                 self.indent += 1;
-                self.line(format!("int64_t {} = {counter};", Self::local_name(*var)));
-                self.stmts(body)?;
+                self.scope(body, &[(Self::loop_local(*var), counter)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
             Stmt::ForList { var, list, body } => {
-                let ty = c_type(element_type(&list.ty), list.span)?;
+                let ty = c_type(element_type(&list.ty));
                 let value = self.expr(list)?;
                 // Iterate over the list as it was when the loop started.
                 let copy = self.temp("kza_list *", format!("kza_list_copy({value})"));
@@ -515,11 +761,8 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     "for (int64_t {counter} = 0; {counter} < {copy}->len; {counter}++) {{"
                 ));
                 self.indent += 1;
-                self.line(format!(
-                    "{ty} {} = (({ty} *){copy}->data)[{counter}];",
-                    Self::local_name(*var)
-                ));
-                self.stmts(body)?;
+                let item = format!("(({ty} *){copy}->data)[{counter}]");
+                self.scope(body, &[(Self::loop_local(*var), item)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -527,15 +770,16 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 let value = self.expr(string)?;
                 let text = self.temp("kza_str", value);
                 let pos = self.fresh("i");
-                let name = Self::local_name(*var);
                 self.line(format!("for (int64_t {pos} = 0; {pos} < {text}.len;) {{"));
                 self.indent += 1;
-                self.line(format!(
-                    "kza_str {name} = kza_str_lit({text}.ptr + {pos}, \
-                     kza_utf8_len((unsigned char){text}.ptr[{pos}]));"
-                ));
-                self.line(format!("{pos} += {name}.len;"));
-                self.stmts(body)?;
+                let char = self.temp(
+                    "kza_str",
+                    format!(
+                        "kza_str_lit({text}.ptr + {pos}, kza_utf8_len((unsigned char){text}.ptr[{pos}]))"
+                    ),
+                );
+                self.line(format!("{pos} += {char}.len;"));
+                self.scope(body, &[(Self::loop_local(*var), char)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -571,11 +815,11 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::Float(v) => float_literal(*v),
             ExprKind::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
             ExprKind::Str(s) => str_literal(s),
-            ExprKind::Null => {
-                c_type(&expr.ty, span)?;
-                "NULL".to_string()
-            }
+            ExprKind::Null => "NULL".to_string(),
             ExprKind::Var(var) => self.read_var(*var, span)?,
+            ExprKind::Function(func) => self.function_value(*func, None)?,
+            // Values of these types carry no data.
+            ExprKind::Builtin(_) | ExprKind::Class(_) => "0".to_string(),
             ExprKind::Unary(op, operand) => {
                 let a = self.expr(operand)?;
                 match op {
@@ -596,14 +840,21 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::Or(left, right) => self.logical(false, left, right)?,
             ExprKind::Convert(conversion, operand) => self.convert(*conversion, operand, expr)?,
             ExprKind::Assign { place, op, value } => self.assign(place, *op, value, expr)?,
-            ExprKind::Call { func, args } => self.call(*func, args, span)?,
+            ExprKind::Call { func, args } => {
+                let values = self.exprs(args)?;
+                self.emit_call(*func, values, span)?
+            }
+            ExprKind::CallValue { callee, args } => {
+                let function = self.expr(callee)?;
+                let values = self.exprs(args)?;
+                // As in the interpreter: the callee and the arguments first, then the check.
+                self.null_check(&function, "бос түрін шақыруға болмайды", span);
+                self.call_value(&function, &callee.ty, values, span)?
+            }
             ExprKind::Print(args) => self.print(args)?,
             ExprKind::List(items) => {
-                let ty = c_type(element_type(&expr.ty), span)?;
-                let mut values = Vec::new();
-                for item in items {
-                    values.push(self.expr(item)?);
-                }
+                let ty = c_type(element_type(&expr.ty));
+                let values = self.exprs(items)?;
                 let list = self.temp(
                     "kza_list *",
                     format!("kza_list_new(sizeof({ty}), {})", values.len()),
@@ -624,7 +875,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 let (il, ic) = (index.span.line, index.span.col);
                 match &object.ty {
                     Type::List(elem) => {
-                        let ty = c_type(elem, span)?;
+                        let ty = c_type(elem);
                         self.temp(&ty, format!("*({ty} *)kza_list_at({o}, {i}, {il}, {ic})"))
                     }
                     _ => self.temp("kza_str", format!("kza_str_char_at({o}, {i}, {il}, {ic})")),
@@ -638,7 +889,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 }
             }
             ExprKind::Push { list, value } => {
-                let ty = c_type(element_type(&list.ty), span)?;
+                let ty = c_type(element_type(&list.ty));
                 let l = self.expr(list)?;
                 let v = self.expr(value)?;
                 self.line(format!("KZA_PUSH({l}, {ty}, {v});"));
@@ -647,55 +898,26 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::Read(prompt) => {
                 if let Some(prompt) = prompt {
                     let value = self.expr(prompt)?;
-                    let text = self.text_of(&value, &prompt.ty, prompt.span)?;
+                    let text = self.text_of(&value, &prompt.ty);
                     self.line(format!("kza_out({text});"));
                 }
                 self.temp("kza_str", "kza_read_line()".to_string())
             }
-            ExprKind::TypeName(arg) if matches!(arg.ty, Type::Object(_)) => {
-                let Type::Object(class) = arg.ty else {
-                    unreachable!()
-                };
-                let object = self.expr(arg)?;
-                let name = str_literal(&self.module.class(class).name);
-                self.temp(
-                    "kza_str",
-                    format!("({object} == NULL ? {} : {name})", str_literal("бос")),
-                )
-            }
-            ExprKind::TypeName(arg) => {
-                let name = match &arg.ty {
-                    Type::Int => "бүтін",
-                    Type::Float => "бөлшек",
-                    Type::Str => "мәтін",
-                    Type::Bool => "логикалық",
-                    Type::Null => "бос",
-                    Type::List(_) => "тізім",
-                    Type::Builtin(_) => "функция",
-                    Type::Class(_) => "сынып",
-                    other => {
-                        c_type(other, arg.span)?;
-                        unreachable!("c_type rejects the other types")
-                    }
-                };
-                // Built-in functions and classes have no run-time value to compute.
-                if !matches!(arg.ty, Type::Builtin(_) | Type::Class(_)) {
-                    self.expr(arg)?;
-                }
-                str_literal(name)
-            }
-            ExprKind::Function(_)
-            | ExprKind::Builtin(_)
-            | ExprKind::Class(_)
-            | ExprKind::CallValue { .. } => return Err(unsupported("функция мәндері", span)),
+            ExprKind::TypeName(arg) => self.type_name(arg)?,
             ExprKind::New { class, args } => self.new_object(*class, args, span)?,
             ExprKind::Field { object, field } => {
                 let module = self.module;
                 let info = &module.class(object_class(&object.ty)).fields[field.0];
                 let o = self.expr(object)?;
                 self.null_check(&o, &format!("бос түрінде '{}' мүшесі жоқ", info.name), span);
-                let ty = c_type(&info.ty, span)?;
+                let ty = c_type(&info.ty);
                 self.temp(&ty, format!("{o}->f{}", field.0))
+            }
+            ExprKind::Method { object, method } => {
+                let o = self.expr(object)?;
+                let name = &self.module.function(*method).name;
+                self.null_check(&o, &format!("бос түрінде '{name}' мүшесі жоқ"), span);
+                self.function_value(*method, Some(o))?
             }
             ExprKind::CallMethod {
                 object,
@@ -704,18 +926,31 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             } => {
                 let o = self.expr(object)?;
                 let mut values = vec![o.clone()];
-                for arg in args {
-                    values.push(self.expr(arg)?);
-                }
+                values.extend(self.exprs(args)?);
                 // As in the interpreter: the object and the arguments first, then the check.
                 let name = &self.module.function(*method).name;
                 self.null_check(&o, &format!("бос түрінде '{name}' әдісі жоқ"), span);
                 self.emit_call(*method, values, span)?
             }
-            ExprKind::Method { .. } | ExprKind::CallField { .. } => {
-                return Err(unsupported("функция мәндері", span))
+            ExprKind::CallField {
+                object,
+                field,
+                args,
+            } => {
+                let module = self.module;
+                let info = &module.class(object_class(&object.ty)).fields[field.0];
+                let o = self.expr(object)?;
+                let values = self.exprs(args)?;
+                self.null_check(&o, &format!("бос түрінде '{}' әдісі жоқ", info.name), span);
+                let function = self.temp("kza_fn *", format!("{o}->f{}", field.0));
+                self.null_check(&function, "бос түрін шақыруға болмайды", span);
+                self.call_value(&function, &info.ty, values, span)?
             }
         })
+    }
+
+    fn exprs(&mut self, exprs: &[Expr]) -> Result<Vec<String>> {
+        exprs.iter().map(|e| self.expr(e)).collect()
     }
 
     fn read_var(&mut self, var: VarRef, span: Span) -> Result<String> {
@@ -731,17 +966,105 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                         g.0, span.line, span.col
                     ));
                 }
-                let ty = c_type(&global.ty, span)?;
+                let ty = c_type(&global.ty);
                 Ok(self.temp(ty, format!("g{}", g.0)))
             }
-            VarRef::Local(func, local) => {
-                if func != self.func {
-                    return Err(unsupported(CLOSURES, span));
-                }
-                let ty = c_type(&self.module.function(func).locals[local.0].ty, span)?;
-                Ok(self.temp(ty, format!("l{}", local.0)))
+            VarRef::Local(owner, local) => {
+                let ty = c_type(&self.module.function(owner).locals[local.0].ty);
+                let slot = self.local_slot(owner, local, Some("белгісіз атау"), span);
+                Ok(self.temp(ty, slot))
             }
         }
+    }
+
+    /// A value of a declared function, or of a method bound to `object`.
+    fn function_value(&mut self, func: FnId, object: Option<String>) -> Result<String> {
+        let env = match self.home.get(&func) {
+            Some(frame) => self.frame_expr(*frame),
+            None => "NULL".to_string(),
+        };
+        let (trampoline, object) = match object {
+            Some(object) => {
+                self.bound.insert(func);
+                (format!("{}_bound", fn_name(func)), object)
+            }
+            None => {
+                self.values.insert(func);
+                (format!("{}_value", fn_name(func)), "NULL".to_string())
+            }
+        };
+        let text = format!("<функция {}>", self.module.function(func).name);
+        Ok(self.temp(
+            "kza_fn *",
+            format!(
+                "kza_fn_new((void (*)(void)){trampoline}, {env}, {object}, {}, {})",
+                c_string(&text),
+                func.0
+            ),
+        ))
+    }
+
+    /// Calls the function value `function` (not `NULL`) of type `ty`.
+    fn call_value(
+        &mut self,
+        function: &str,
+        ty: &Type,
+        args: Vec<String>,
+        span: Span,
+    ) -> Result<String> {
+        let Type::Function(ft) = ty else {
+            unreachable!("the checker gives function values a function type")
+        };
+        let pointer = Self::pointer_type(ft);
+        let call = format!(
+            "(({pointer}){function}->code)({function}{})",
+            more_args(&args)
+        );
+        self.line(format!("kza_enter({}, {});", span.line, span.col));
+        let result = match &ft.ret {
+            Some(ret) => {
+                let ret = c_type(ret);
+                self.temp(&ret, call)
+            }
+            None => {
+                self.line(format!("{call};"));
+                "NULL".to_string()
+            }
+        };
+        self.line("kza_leave();");
+        Ok(result)
+    }
+
+    fn type_name(&mut self, arg: &Expr) -> Result<String> {
+        let name = match &arg.ty {
+            Type::Int => "бүтін",
+            Type::Float => "бөлшек",
+            Type::Str => "мәтін",
+            Type::Bool => "логикалық",
+            Type::Null => "бос",
+            Type::List(_) => "тізім",
+            Type::Builtin(_) => "функция",
+            Type::Class(_) => "сынып",
+            // References may be empty: decided when the program runs.
+            Type::Object(_) | Type::Function(_) => {
+                let name = match &arg.ty {
+                    Type::Object(class) => self.module.class(*class).name.clone(),
+                    _ => "функция".to_string(),
+                };
+                let value = self.expr(arg)?;
+                return Ok(self.temp(
+                    "kza_str",
+                    format!(
+                        "({value} == NULL ? {} : {})",
+                        str_literal("бос"),
+                        str_literal(&name)
+                    ),
+                ));
+            }
+            Type::Error => unreachable!("checked modules have no error types"),
+        };
+        self.expr(arg)?;
+        Ok(str_literal(name))
     }
 
     /// The C type and expression of `a op b`; `left` is the type of `a`.
@@ -787,6 +1110,11 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             }
             BinaryOp::Eq(kind) | BinaryOp::NotEq(kind) => {
                 let equal = match kind {
+                    // Function values are equal when they are the same function of the same
+                    // closure and object; other references when they are the same object.
+                    EqKind::Ref if matches!(left, Type::Function(_)) => {
+                        format!("kza_fn_eq({a}, {b})")
+                    }
                     EqKind::Int | EqKind::Float | EqKind::Bool | EqKind::Ref => {
                         format!("{a} == {b}")
                     }
@@ -828,7 +1156,6 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     fn convert(&mut self, conversion: Conversion, operand: &Expr, expr: &Expr) -> Result<String> {
         let (line, col) = (expr.span.line, expr.span.col);
         if conversion == Conversion::Null {
-            c_type(&expr.ty, expr.span)?;
             self.expr(operand)?;
             return Ok("NULL".to_string());
         }
@@ -836,7 +1163,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         Ok(match conversion {
             Conversion::IntToFloat => self.temp("double", format!("(double){a}")),
             Conversion::ToStr => {
-                let text = self.text_of(&a, &operand.ty, operand.span)?;
+                let text = self.text_of(&a, &operand.ty);
                 self.temp("kza_str", text)
             }
             Conversion::FloatToInt => {
@@ -854,24 +1181,22 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     }
 
     /// A C expression for the text of a value, as `жаз` prints it.
-    fn text_of(&mut self, value: &str, ty: &Type, span: Span) -> Result<String> {
-        Ok(match ty {
+    fn text_of(&mut self, value: &str, ty: &Type) -> String {
+        match ty {
             Type::Int => format!("kza_int_to_str({value})"),
             Type::Float => format!("kza_float_to_str({value})"),
             Type::Bool => format!("kza_bool_to_str({value})"),
             Type::Null => "kza_null_to_str()".to_string(),
             Type::Str => value.to_string(),
             Type::List(elem) => {
-                c_type(ty, span)?;
                 let name = self.list_name(elem);
                 format!("kza_show_{name}({value}, 0)")
             }
             Type::Object(class) => self.object_text(value, *class),
-            other => {
-                c_type(other, span)?;
-                unreachable!("c_type rejects the other types")
-            }
-        })
+            Type::Function(_) => format!("kza_fn_to_str({value})"),
+            Type::Builtin(_) | Type::Class(_) => self.unit_text(ty),
+            Type::Error => unreachable!("checked modules have no error types"),
+        }
     }
 
     /// An object as text: `<Адам нысаны>`, or `бос`.
@@ -883,10 +1208,23 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         )
     }
 
-    /// Fails with a type error, as the interpreter does, when an object is `бос`.
-    fn null_check(&mut self, object: &str, message: &str, span: Span) {
+    /// A built-in function or a class as text.
+    fn unit_text(&self, ty: &Type) -> String {
+        match ty {
+            Type::Builtin(builtin) => {
+                str_literal(&format!("<кірістірілген функция {}>", builtin.name()))
+            }
+            Type::Class(class) => {
+                str_literal(&format!("<сынып {}>", self.module.class(*class).name))
+            }
+            _ => unreachable!("only built-in functions and classes"),
+        }
+    }
+
+    /// Fails with a type error, as the interpreter does, when a reference is `бос`.
+    fn null_check(&mut self, value: &str, message: &str, span: Span) {
         self.line(format!(
-            "if ({object} == NULL) kza_fail(KZA_TITLE_TYPE, {}, {}, {});",
+            "if ({value} == NULL) kza_fail(KZA_TITLE_TYPE, {}, {}, {});",
             c_string(message),
             span.line,
             span.col
@@ -898,15 +1236,20 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     fn new_object(&mut self, class: ClassId, args: &[Expr], span: Span) -> Result<String> {
         let module = self.module;
         let info = module.class(class);
-        let mut values = Vec::new();
-        for arg in args {
-            values.push(self.expr(arg)?);
-        }
+        let mut values = self.exprs(args)?;
         let object = self.temp(
             format!("kza_c{} *", class.0),
             format!("(kza_c{0} *)kza_new_object(sizeof(kza_c{0}))", class.0),
         );
-        self.line(format!("{}({object});", fn_name(info.field_init)));
+        let mut init_args = vec![object.clone()];
+        if let Some(frame) = self.home.get(&info.field_init) {
+            init_args.insert(0, self.frame_expr(*frame));
+        }
+        self.line(format!(
+            "{}({});",
+            fn_name(info.field_init),
+            init_args.join(", ")
+        ));
         if let Some(constructor) = info.constructor {
             values.insert(0, object.clone());
             self.emit_call(constructor, values, span)?;
@@ -932,9 +1275,10 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 return self.assign_element(list, index, op, value, expr)
             }
         };
-        let (name, ty, var_ty) = match var {
+        let module = self.module;
+        let (name, var_ty) = match var {
             VarRef::Global(g) => {
-                let global = &self.module.globals[g.0];
+                let global = &module.globals[g.0];
                 if self.func != MAIN {
                     let message = c_string(&format!("белгісіз айнымалы '{}'", global.name));
                     self.line(format!(
@@ -942,21 +1286,14 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                         g.0, target_span.line, target_span.col
                     ));
                 }
-                let ty = c_type(&global.ty, target_span)?;
-                (format!("g{}", g.0), ty, &global.ty)
+                (format!("g{}", g.0), &global.ty)
             }
-            VarRef::Local(func, local) => {
-                if func != self.func {
-                    return Err(unsupported(CLOSURES, target_span));
-                }
-                let local_ty = &self.module.function(func).locals[local.0].ty;
-                (
-                    format!("l{}", local.0),
-                    c_type(local_ty, target_span)?,
-                    local_ty,
-                )
-            }
+            VarRef::Local(owner, local) => (
+                self.local_slot(owner, local, Some("белгісіз айнымалы"), target_span),
+                &module.function(owner).locals[local.0].ty,
+            ),
         };
+        let ty = c_type(var_ty);
         // As in the interpreter: the value first, then the current value of the variable.
         let value = self.expr(value)?;
         let new_value = match op {
@@ -980,7 +1317,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     ) -> Result<String> {
         let module = self.module;
         let field_ty = &module.class(object_class(&object.ty)).fields[field].ty;
-        let ty = c_type(field_ty, expr.span)?;
+        let ty = c_type(field_ty);
         let o = self.expr(object)?;
         self.null_check(&o, "бос түрінің өрістері жоқ", target);
         let v = self.expr(value)?;
@@ -1004,7 +1341,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         expr: &Expr,
     ) -> Result<String> {
         let elem = element_type(&list.ty);
-        let ty = c_type(elem, expr.span)?;
+        let ty = c_type(elem);
         let l = self.expr(list)?;
         let i = self.expr(index)?;
         let v = self.expr(value)?;
@@ -1020,34 +1357,23 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     .1
             }
         };
-        let result = self.temp(ty, new_value);
+        let result = self.temp(&ty, new_value);
         self.line(format!("*{slot} = {result};"));
         Ok(result)
     }
 
-    fn call(&mut self, func: FnId, args: &[Expr], span: Span) -> Result<String> {
+    /// Calls a declared function with already computed arguments, counting the call depth.
+    /// A function declared where frames exist also gets its environment.
+    fn emit_call(&mut self, func: FnId, mut values: Vec<String>, span: Span) -> Result<String> {
+        if let Some(frame) = self.home.get(&func) {
+            values.insert(0, self.frame_expr(*frame));
+        }
         let callee = self.module.function(func);
-        if !callee.captures.is_empty() {
-            return Err(unsupported(CLOSURES, span));
-        }
-        let mut values = Vec::new();
-        for arg in args {
-            values.push(self.expr(arg)?);
-        }
-        self.emit_call(func, values, span)
-    }
-
-    /// Calls `func` with already computed arguments, counting the call depth.
-    fn emit_call(&mut self, func: FnId, values: Vec<String>, span: Span) -> Result<String> {
-        let callee = self.module.function(func);
-        if !callee.captures.is_empty() {
-            return Err(unsupported(CLOSURES, span));
-        }
         let call = format!("{}({})", fn_name(func), values.join(", "));
         self.line(format!("kza_enter({}, {});", span.line, span.col));
         let result = match &callee.ret {
             Some(ty) => {
-                let ty = c_type(ty, span)?;
+                let ty = c_type(ty);
                 self.temp(&ty, call)
             }
             None => {
@@ -1060,15 +1386,12 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     }
 
     fn print(&mut self, args: &[Expr]) -> Result<String> {
-        let mut values = Vec::new();
-        for arg in args {
-            values.push(self.expr(arg)?);
-        }
+        let values = self.exprs(args)?;
         for (i, (value, arg)) in values.iter().zip(args).enumerate() {
             if i > 0 {
                 self.line("kza_out_cstr(\" \");");
             }
-            let text = self.text_of(value, &arg.ty, arg.span)?;
+            let text = self.text_of(value, &arg.ty);
             self.line(format!("kza_out({text});"));
         }
         self.line("kza_out_end();");

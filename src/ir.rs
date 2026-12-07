@@ -164,6 +164,10 @@ pub struct FnType {
 
 #[derive(Debug)]
 pub enum Stmt {
+    /// The functions declared in this block (hoisted, so it comes first), including the
+    /// field initializers, constructors and methods of classes declared here. A closure's
+    /// environment is the block it is declared in.
+    Declare(Vec<FnId>),
     /// Declares a variable and gives it its first value.
     Let {
         var: VarRef,
@@ -599,6 +603,10 @@ impl Printer<'_> {
             Stmt::ForStr { var, string, body } => {
                 let head = format!("for {} in chars {}", self.var(*var), self.expr(string));
                 self.block(&head, body);
+            }
+            Stmt::Declare(functions) => {
+                let names: Vec<String> = functions.iter().map(|f| f.to_string()).collect();
+                self.line(&format!("declare {}", names.join(", ")));
             }
             Stmt::Break => self.line("break"),
             Stmt::Continue => self.line("continue"),

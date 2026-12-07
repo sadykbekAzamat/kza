@@ -48,6 +48,7 @@ class c0 Нүкте {
 }
 
 main f0 main() {
+  declare f1, f2
   let н#g0: Нүкте = new Нүкте()
   н#g0.f2:жылжыт(2)
   print(н#g0.x)
@@ -84,7 +85,9 @@ fn captured_variables() {
     let expected = r#"
 main f0 main() {
   captured y#l0
+  declare f1
   {
+    declare f2
     let y#l0: бүтін = 2
     print(add.int(call f1:сыртқы(), call f2:f()))
   }
@@ -92,6 +95,7 @@ main f0 main() {
 
 fn f1 сыртқы(): бүтін {
   captured x#l0
+  declare f3
   let x#l0: бүтін = 1
   return call f3:орта()
 }
@@ -103,6 +107,7 @@ fn f2 f(): бүтін {
 
 fn f3 орта(): бүтін {
   captures x#f1.l0
+  declare f4
   return call f4:ішкі()
 }
 

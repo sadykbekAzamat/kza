@@ -305,6 +305,48 @@ static void *kza_new_object(size_t size) {
     return p;
 }
 
+/* ------------------------------------------------------- frames, closures */
+
+/* Every frame of captured variables starts with a pointer to its enclosing frame. */
+typedef struct {
+    void *parent;
+} kza_frame;
+
+static void *kza_up(void *frame, int hops) {
+    while (hops-- > 0) frame = ((kza_frame *)frame)->parent;
+    return frame;
+}
+
+/* A function value. `code` is a trampoline taking the value itself as its first argument. */
+typedef struct {
+    void (*code)(void);
+    void *env;        /* the frame the function was declared in, or NULL */
+    void *self;       /* the object of a method taken as a value, or NULL */
+    const char *text; /* how it prints: <функция атауы> */
+    int64_t id;       /* which function */
+} kza_fn;
+
+static kza_fn *kza_fn_new(void (*code)(void), void *env, void *self, const char *text, int64_t id) {
+    kza_fn *f = (kza_fn *)kza_alloc(sizeof *f);
+    f->code = code;
+    f->env = env;
+    f->self = self;
+    f->text = text;
+    f->id = id;
+    return f;
+}
+
+/* The same function, of the same closure and object (like the interpreter's `==`). */
+static bool kza_fn_eq(kza_fn *a, kza_fn *b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    return a->id == b->id && a->env == b->env && a->self == b->self;
+}
+
+static kza_str kza_fn_to_str(kza_fn *f) {
+    return f ? kza_cstr(f->text) : kza_null_to_str();
+}
+
 /* ------------------------------------------------------------ text buffer */
 
 typedef struct {

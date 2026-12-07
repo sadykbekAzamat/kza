@@ -588,11 +588,24 @@ impl Checker {
                 functions.push((decl.clone(), id));
             }
         }
-        // 3. Statements in order.
-        let body = stmts
-            .iter()
-            .filter_map(|stmt| self.check_stmt(stmt, scope, top_level))
-            .collect();
+        // 3. Statements in order, after a list of the functions declared here.
+        let mut declared = Vec::new();
+        for (_, id) in &classes {
+            let class = &self.module.classes[id.0];
+            declared.push(class.field_init);
+            declared.extend(class.constructor);
+            declared.extend(class.methods.iter().copied());
+        }
+        declared.extend(functions.iter().map(|(_, id)| *id));
+        let mut body = Vec::new();
+        if !declared.is_empty() {
+            body.push(Stmt::Declare(declared));
+        }
+        body.extend(
+            stmts
+                .iter()
+                .filter_map(|stmt| self.check_stmt(stmt, scope, top_level)),
+        );
         // 4. Bodies, now that every name of the block is known.
         for (decl, id) in &classes {
             self.check_class_bodies(decl, *id, scope);

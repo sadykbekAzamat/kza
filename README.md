@@ -37,9 +37,8 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 package manager, editor support and a standard library.
 
 > **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
-> checker and a reference interpreter work today. `kzrunb build` already compiles programs
-> that use numbers, text, lists, classes, functions and loops into native executables;
-> function values and closures are next. See the [roadmap](#roadmap).
+> checker and a reference interpreter work today, and `kzrunb build` compiles every program
+> the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -76,10 +75,10 @@ Clang, GCC or MSVC (`cl`). Set `KZA_CC` to choose one. `kzrunb build file.kza --
 writes the C code without compiling it.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
-runs about 100 times faster. For now it may use numbers, text, `логикалық`, lists, classes,
-variables, functions (also recursive), conditions, loops and every built-in function. Programs
-with function values or closures are reported as not supported yet; run them with
-`kzrunb run`.
+runs about 100 times faster. Every language feature is supported: lists, classes, function
+values and closures included. One limit for now: compiled programs do not free memory yet
+(garbage collection is on the roadmap), so a long-running program that creates many strings,
+lists or objects keeps growing.
 
 ## Editor support
 
@@ -242,8 +241,7 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 3 — Native compiler (KZA → C → native executable)**
 - [x] Typed intermediate representation (KIR)
-- [x] C code generation and `kzrunb build`: numbers, text, lists, classes, functions, loops
-- [ ] Function values and closures in native code
+- [x] C code generation and `kzrunb build`: the whole language, closures included
 - [ ] Memory management (garbage collection)
 - [ ] Building for another OS (`--target windows`) without installing a C compiler
 - [ ] Exceptions
