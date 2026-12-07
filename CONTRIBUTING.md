@@ -56,18 +56,27 @@ the idea before writing code. Describe:
 | `src/ast.rs`           | Syntax tree types                         |
 | `src/checker.rs`       | Static type checker; builds KIR           |
 | `src/ir.rs`            | Typed intermediate representation (KIR)   |
+| `src/codegen_c.rs`     | KIR → C code generator (`kzrunb build`)   |
+| `src/native.rs`        | Finds and runs the C compiler             |
+| `runtime/kza_runtime.c`| Runtime built into every native program   |
 | `src/interpreter.rs`   | Reference interpreter                     |
 | `src/value.rs`         | Runtime values and scopes                 |
 | `src/error.rs`         | Diagnostics                               |
 | `src/main.rs`          | The `kzrunb` CLI                          |
 | `tests/language.rs`    | End-to-end tests                          |
 | `tests/ir.rs`          | KIR snapshots (`kzrunb ir file.kza` prints KIR) |
+| `tests/native.rs`      | Native programs must behave exactly like the interpreter |
 | `examples/`            | Example programs (all are run by CI)      |
 | `docs/SPEC.md`         | Language reference                        |
 | `editors/vscode/`      | VS Code extension (TextMate grammar, snippets) |
 
 A language feature needs both `src/checker.rs` (rules checked before running) and
-`src/interpreter.rs` (behaviour while running); their rules must agree.
+`src/interpreter.rs` (behaviour while running); their rules must agree. The C code generator
+must either support it — with a case in `tests/native.rs` — or report it as not supported
+yet (`Компиляция шектеуі`).
+
+`tests/native.rs` needs a C compiler (Clang, GCC or MSVC). Without one its tests are skipped
+locally; CI sets `KZA_REQUIRE_CC=1` so they always run there.
 
 If you add a keyword or a built-in function, also add it to
 `editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.

@@ -252,4 +252,7 @@ reported together, and the program does not start.
 | `Түр қатесі`        | Before running: a value has the wrong type. For values taken from lists, while running |
 | `Орындау қатесі`    | While running: division by zero, index out of range, integer overflow, failed conversion, … |
 
+`kzrunb build` may also report `Компиляция шектеуі` (compilation limit): the program is
+correct, but the native compiler does not support one of its features yet.
+
 Calls nested deeper than 3000 levels stop with an error instead of crashing.

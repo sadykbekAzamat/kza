@@ -37,8 +37,9 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 package manager, editor support and a standard library.
 
 > **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
-> checker and a reference interpreter work today. Compiling to native executables is the
-> next big milestone. See the [roadmap](#roadmap).
+> checker and a reference interpreter work today. `kzrunb build` already compiles programs
+> that use numbers, text, functions and loops into native executables; lists, classes and
+> closures are next. See the [roadmap](#roadmap).
 
 ## Quick start
 
@@ -60,6 +61,25 @@ cd my-project
 kzrunb run
 ```
 
+## Native executables
+
+`kzrunb build` compiles a program into an executable that runs without KZA installed:
+`hello.exe` on Windows, `hello` on macOS and Linux.
+
+```bash
+kzrunb build examples/fibonacci.kza        # creates ./fibonacci (fibonacci.exe on Windows)
+./fibonacci
+```
+
+It translates the program to C and builds it with a C compiler, so one must be installed:
+Clang, GCC or MSVC (`cl`). Set `KZA_CC` to choose one. `kzrunb build file.kza --emit c`
+writes the C code without compiling it.
+
+A compiled program prints exactly what `kzrunb run` prints, including error messages, and
+runs about 100 times faster. For now it may use numbers, text, `логикалық`, variables,
+functions (also recursive), conditions and loops. Programs with lists, classes, function
+values or closures are reported as not supported yet; run them with `kzrunb run`.
+
 ## Editor support
 
 **VS Code:** syntax highlighting, snippets and a file icon for `.kza` files are in
@@ -78,7 +98,7 @@ code --install-extension kza-language-0.1.0.vsix
 | `kzrunb run [file.kza]`  | Run a program (`main.kza` by default)                 |
 | `kzrunb check file.kza`  | Check for errors without running                      |
 | `kzrunb new <name>`      | Create a new project                                  |
-| `kzrunb build file.kza`  | Compile to a native executable — *not available yet* |
+| `kzrunb build file.kza`  | Compile to a native executable (`-o`, `--emit c`)    |
 | `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
 | `kzrunb ir file.kza`     | Print the typed intermediate representation (KIR)     |
 | `kzrunb --version`       | Show the version                                      |
@@ -189,6 +209,9 @@ source.kza → Lexer → Parser → AST → Type checker ─→ Interpreter     
 | [`src/ast.rs`](src/ast.rs)                 | Syntax tree types                          |
 | [`src/checker.rs`](src/checker.rs)         | Static type checker; builds KIR            |
 | [`src/ir.rs`](src/ir.rs)                   | Typed intermediate representation (KIR)    |
+| [`src/codegen_c.rs`](src/codegen_c.rs)     | KIR → C code generator                     |
+| [`src/native.rs`](src/native.rs)           | Finds and runs the C compiler              |
+| [`runtime/kza_runtime.c`](runtime/kza_runtime.c) | Runtime built into native programs   |
 | [`src/interpreter.rs`](src/interpreter.rs) | Reference interpreter                      |
 | [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
 | [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
@@ -218,8 +241,10 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 3 — Native compiler (KZA → C → native executable)**
 - [x] Typed intermediate representation (KIR)
-- [ ] C code generation and `kzrunb build`
-- [ ] Memory management and runtime
+- [x] C code generation and `kzrunb build`: numbers, text, functions, loops
+- [ ] Lists, classes, function values and closures in native code
+- [ ] Memory management (garbage collection)
+- [ ] Building for another OS (`--target windows`) without installing a C compiler
 - [ ] Exceptions
 
 **Phase 4 — Developer experience**

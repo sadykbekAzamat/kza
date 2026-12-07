@@ -305,17 +305,12 @@ pub enum ExprKind {
 
 #[derive(Debug)]
 pub enum Place {
-    Var(VarRef),
+    /// `span` is where the variable is named (for "unknown variable" errors).
+    Var { var: VarRef, span: Span },
     /// An error if `object` is `бос`.
-    Field {
-        object: Expr,
-        field: FieldId,
-    },
+    Field { object: Expr, field: FieldId },
     /// An error if the index is out of range.
-    Index {
-        list: Expr,
-        index: Expr,
-    },
+    Index { list: Expr, index: Expr },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,7 +724,7 @@ impl Printer<'_> {
 
     fn place(&self, place: &Place) -> String {
         match place {
-            Place::Var(var) => self.var(*var),
+            Place::Var { var, .. } => self.var(*var),
             Place::Field { object, field } => {
                 format!("{}.{}", self.expr(object), self.field(&object.ty, *field))
             }

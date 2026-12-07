@@ -20,6 +20,15 @@ type Result<T> = std::result::Result<T, KzaError>;
 /// Deeper call chains are reported as an error instead of overflowing the native stack.
 pub const MAX_CALL_DEPTH: usize = 3_000;
 
+/// Run-time error messages shared with the native code generator, which must print the
+/// same text.
+pub const DIVISION_BY_ZERO: &str = "нөлге бөлуге болмайды";
+pub const INTEGER_OVERFLOW: &str = "бүтін сан толып кетті";
+
+pub fn call_depth_message() -> String {
+    format!("шақырулар тым терең ({MAX_CALL_DEPTH}-нан асты): шексіз рекурсия болуы мүмкін")
+}
+
 /// Largest list a range expression (`0..n`) may produce outside of a `үшін` loop.
 const MAX_RANGE_LIST: i64 = 10_000_000;
 
@@ -521,12 +530,7 @@ impl<'a> Interpreter<'a> {
             ));
         }
         if self.depth >= MAX_CALL_DEPTH {
-            return Err(KzaError::runtime(
-                format!(
-                    "шақырулар тым терең ({MAX_CALL_DEPTH}-нан асты): шексіз рекурсия болуы мүмкін"
-                ),
-                span,
-            ));
+            return Err(KzaError::runtime(call_depth_message(), span));
         }
 
         let env = new_env(Some(&func.closure));
@@ -907,7 +911,7 @@ fn unary(op: UnaryOp, value: Value, span: Span) -> Result<Value> {
         (UnaryOp::Neg, Value::Int(i)) => i
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| KzaError::runtime("бүтін сан толып кетті", span)),
+            .ok_or_else(|| KzaError::runtime(INTEGER_OVERFLOW, span)),
         (UnaryOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
         (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnaryOp::Neg, other) => Err(KzaError::type_error(
@@ -937,7 +941,7 @@ fn binary(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<Value> 
             span,
         )
     };
-    let overflow = || KzaError::runtime("бүтін сан толып кетті", span);
+    let overflow = || KzaError::runtime(INTEGER_OVERFLOW, span);
 
     match op {
         Eq => Ok(Value::Bool(left == right)),
@@ -980,7 +984,7 @@ fn binary(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<Value> 
         Sub | Mul | Div | Rem => match (&left, &right) {
             (Value::Int(a), Value::Int(b)) => {
                 if matches!(op, Div | Rem) && *b == 0 {
-                    return Err(KzaError::runtime("нөлге бөлуге болмайды", span));
+                    return Err(KzaError::runtime(DIVISION_BY_ZERO, span));
                 }
                 let result = match op {
                     Sub => a.checked_sub(*b),

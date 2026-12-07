@@ -13,6 +13,8 @@ pub enum ErrorKind {
     Type,
     /// Any other error raised while the program runs.
     Runtime,
+    /// The program is correct, but `kzrunb build` cannot compile one of its features yet.
+    Unsupported,
 }
 
 impl ErrorKind {
@@ -22,6 +24,7 @@ impl ErrorKind {
             ErrorKind::Name => "Атау қатесі",
             ErrorKind::Type => "Түр қатесі",
             ErrorKind::Runtime => "Орындау қатесі",
+            ErrorKind::Unsupported => "Компиляция шектеуі",
         }
     }
 }

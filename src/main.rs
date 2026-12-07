@@ -1,9 +1,9 @@
 //! `kzrunb` — the KZA command-line tool.
 
 use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::{env, fs, thread};
+use std::{env, fs, process, thread};
 
 /// The interpreter recurses on the native stack, so programs run on a thread with a large one.
 const STACK_SIZE: usize = 512 * 1024 * 1024;
@@ -18,7 +18,8 @@ COMMANDS:
     run [file.kza]     Run a program (default: main.kza)
     check <file.kza>   Check a program for errors without running it
     new <name>         Create a new project
-    build <file.kza>   Compile to a native executable (not available yet)
+    build <file.kza>   Compile to a native executable (needs a C compiler)
+                       options: -o <output>, --emit c (write the C code only)
     ast <file.kza>     Print the syntax tree (for compiler development)
     ir <file.kza>      Print the typed intermediate representation (for compiler development)
     help               Show this message
@@ -43,7 +44,7 @@ fn main() -> ExitCode {
         Some("check") => with_file(arg(1), "check", cmd_check),
         Some("ast") => with_file(arg(1), "ast", cmd_ast),
         Some("ir") => with_file(arg(1), "ir", cmd_ir),
-        Some("build") => with_file(arg(1), "build", cmd_build),
+        Some("build") => cmd_build(&args[1..]),
         Some("new") => match arg(1) {
             Some(name) => cmd_new(name),
             None => usage("new <name>"),
@@ -179,10 +180,97 @@ fn cmd_ir(path: &str) -> u8 {
     }
 }
 
-fn cmd_build(path: &str) -> u8 {
-    eprintln!("kzrunb build: the native LLVM backend is not implemented yet (roadmap phase 3).");
-    eprintln!("For now, run the program with: kzrunb run {path}");
-    1
+/// Exit code when no C compiler is installed (the native tests skip on it).
+const NO_C_COMPILER: u8 = 3;
+
+fn cmd_build(args: &[String]) -> u8 {
+    const USAGE: &str = "build <file.kza> [-o <output>] [--emit c]";
+    let mut input = None;
+    let mut output = None;
+    let mut emit_c = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-o" => match rest.next() {
+                Some(value) => output = Some(value.clone()),
+                None => return usage(USAGE),
+            },
+            "--emit" => match rest.next().map(String::as_str) {
+                Some("c") => emit_c = true,
+                _ => return usage(USAGE),
+            },
+            _ if input.is_none() => input = Some(arg.clone()),
+            _ => return usage(USAGE),
+        }
+    }
+    let Some(path) = input else {
+        return usage(USAGE);
+    };
+    let Some(source) = read_source(&path) else {
+        return 1;
+    };
+    let compiled = match kza::compile(&source) {
+        Ok(compiled) => compiled,
+        Err(errors) => {
+            report_all(&errors, &source, &path);
+            return 1;
+        }
+    };
+    let c_code = match kza::codegen_c::generate(&compiled.module, &source, &path) {
+        Ok(code) => code,
+        Err(error) => {
+            report(&error, &source, &path);
+            return 1;
+        }
+    };
+    let stem = Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".to_string());
+
+    if emit_c {
+        let out = output.unwrap_or_else(|| format!("{stem}.c"));
+        if let Err(e) = fs::write(&out, c_code) {
+            eprintln!("қате: '{out}' файлын жазу мүмкін болмады: {e}");
+            return 1;
+        }
+        println!("✓ {out} жасалды");
+        return 0;
+    }
+
+    let mut out = PathBuf::from(output.unwrap_or(stem));
+    if cfg!(windows) && out.extension().is_none() {
+        out.set_extension("exe");
+    }
+    let Some(compiler) = kza::native::find_c_compiler() else {
+        eprintln!(
+            "қате: C компиляторы табылмады. clang немесе gcc орнатыңыз, \
+             не KZA_CC айнымалысында компилятордың жолын көрсетіңіз."
+        );
+        return NO_C_COMPILER;
+    };
+    let dir = env::temp_dir().join(format!("kza-build-{}", process::id()));
+    let c_file = dir.join("main.c");
+    if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::write(&c_file, c_code)) {
+        eprintln!("қате: уақытша C файлын жазу мүмкін болмады: {e}");
+        return 1;
+    }
+    let result = kza::native::compile_c(&compiler, &c_file, &out);
+    let _ = fs::remove_dir_all(&dir);
+    match result {
+        Ok(()) => {
+            println!("✓ {} құрастырылды", out.display());
+            0
+        }
+        Err(details) => {
+            eprintln!(
+                "қате: C компиляторы ({}) қатемен аяқталды. Бұл kzrunb-ның қатесі, \
+                 хабарлаңыз: https://github.com/sadykbekAzamat/kza/issues\n{details}",
+                compiler.path.display()
+            );
+            4
+        }
+    }
 }
 
 fn cmd_new(name: &str) -> u8 {

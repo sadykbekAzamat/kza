@@ -8,10 +8,12 @@
 
 pub mod ast;
 pub mod checker;
+pub mod codegen_c;
 pub mod error;
 pub mod interpreter;
 pub mod ir;
 pub mod lexer;
+pub mod native;
 pub mod parser;
 pub mod token;
 pub mod value;

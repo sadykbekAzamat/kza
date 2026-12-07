@@ -1187,7 +1187,10 @@ impl Checker {
                 }
                 self.note_use(var);
                 let target = Target {
-                    place: Place::Var(var),
+                    place: Place::Var {
+                        var,
+                        span: target.span,
+                    },
                     ty: binding.ty,
                     widen: true,
                     what: format!("'{name}' айнымалысы"),
