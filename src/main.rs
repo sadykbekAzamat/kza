@@ -20,6 +20,7 @@ COMMANDS:
     new <name>         Create a new project
     build <file.kza>   Compile to a native executable (not available yet)
     ast <file.kza>     Print the syntax tree (for compiler development)
+    ir <file.kza>      Print the typed intermediate representation (for compiler development)
     help               Show this message
     --version, -V      Show the version
 
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(arg(1).unwrap_or("main.kza")),
         Some("check") => with_file(arg(1), "check", cmd_check),
         Some("ast") => with_file(arg(1), "ast", cmd_ast),
+        Some("ir") => with_file(arg(1), "ir", cmd_ir),
         Some("build") => with_file(arg(1), "build", cmd_build),
         Some("new") => match arg(1) {
             Some(name) => cmd_new(name),
@@ -104,11 +106,11 @@ fn cmd_run(path: &str) -> u8 {
         .name("kza-main".into())
         .stack_size(STACK_SIZE)
         .spawn(move || {
-            let program = kza::compile(&thread_source)?;
+            let compiled = kza::compile(&thread_source)?;
             let stdout = io::stdout();
             let mut out = stdout.lock();
             kza::interpreter::Interpreter::new(&mut out)
-                .run(&program)
+                .run(&compiled.program)
                 .map_err(|e| vec![e])
         });
     let result = match handle {
@@ -156,6 +158,22 @@ fn cmd_ast(path: &str) -> u8 {
         }
         Err(error) => {
             report(&error, &source, path);
+            1
+        }
+    }
+}
+
+fn cmd_ir(path: &str) -> u8 {
+    let Some(source) = read_source(path) else {
+        return 1;
+    };
+    match kza::compile(&source) {
+        Ok(compiled) => {
+            print!("{}", compiled.module);
+            0
+        }
+        Err(errors) => {
+            report_all(&errors, &source, path);
             1
         }
     }

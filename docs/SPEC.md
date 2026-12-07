@@ -208,8 +208,12 @@ shadow outer names.
 ### Comparison
 
 - Numbers compare by value (`1 == 1.0`), strings compare alphabetically by code point.
+- `==` and `!=` only compare values of compatible types: numbers with numbers, strings with
+  strings, lists of the same type, objects of the same class, functions of the same type, and
+  an object or function with `бос`. Anything else (`1 == "а"`) is a type error.
 - Lists are equal when their elements are equal; objects only when they are the same object.
-- Apart from `бүтін`/`бөлшек`, values of different types are never equal.
+- Two function values are equal when they are the same function; for methods taken as values,
+  also of the same object (`а.ф == а.ф`, but not `а.ф == б.ф`).
 
 ### Indexing
 

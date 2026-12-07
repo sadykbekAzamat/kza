@@ -178,7 +178,16 @@ impl PartialEq for Value {
             (Value::Null, Value::Null) => true,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
-            (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
+            // The same function of the same object (for methods) or closure.
+            (Value::Function(a), Value::Function(b)) => {
+                Rc::ptr_eq(&a.decl, &b.decl)
+                    && Rc::ptr_eq(&a.closure, &b.closure)
+                    && match (&a.this, &b.this) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        _ => false,
+                    }
+            }
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             (Value::Class(a), Value::Class(b)) => Rc::ptr_eq(a, b),
             (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),

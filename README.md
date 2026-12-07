@@ -32,9 +32,9 @@
 ```
 
 KZA is a statically typed, object-oriented language whose keywords, built-in functions and
-error messages are in Kazakh. The goal is a language that compiles to native machine code
-through LLVM, and an ecosystem around it: the `kzrunb` CLI, a package manager, editor support
-and a standard library.
+error messages are in Kazakh. The goal is a language that compiles to native executables
+(through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
+package manager, editor support and a standard library.
 
 > **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today. Compiling to native executables is the
@@ -80,6 +80,7 @@ code --install-extension kza-language-0.1.0.vsix
 | `kzrunb new <name>`      | Create a new project                                  |
 | `kzrunb build file.kza`  | Compile to a native executable — *not available yet* |
 | `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
+| `kzrunb ir file.kza`     | Print the typed intermediate representation (KIR)     |
 | `kzrunb --version`       | Show the version                                      |
 
 ## A tour of the language
@@ -177,8 +178,8 @@ Name and type errors are found before the program runs, all at once:
 ## How it works
 
 ```text
-source.kza → Lexer → Parser → AST → Type checker → Interpreter          (today)
-                                                 └→ LLVM IR → native binary   (planned)
+source.kza → Lexer → Parser → AST → Type checker ─→ Interpreter                 (today)
+                                                 └→ KIR → C → native binary  (in progress)
 ```
 
 | Path                                       | Contents                                   |
@@ -186,7 +187,8 @@ source.kza → Lexer → Parser → AST → Type checker → Interpreter        
 | [`src/lexer.rs`](src/lexer.rs)             | Source text → tokens (Unicode identifiers) |
 | [`src/parser.rs`](src/parser.rs)           | Tokens → AST (recursive descent)           |
 | [`src/ast.rs`](src/ast.rs)                 | Syntax tree types                          |
-| [`src/checker.rs`](src/checker.rs)         | Static type checker                        |
+| [`src/checker.rs`](src/checker.rs)         | Static type checker; builds KIR            |
+| [`src/ir.rs`](src/ir.rs)                   | Typed intermediate representation (KIR)    |
 | [`src/interpreter.rs`](src/interpreter.rs) | Reference interpreter                      |
 | [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
 | [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
@@ -214,9 +216,9 @@ The compiler is written in Rust with no external dependencies.
 - [x] Typed lists (`тізім<бүтін>`) and function types (`функция(бүтін): бүтін`)
 - [ ] User-defined generic classes and functions
 
-**Phase 3 — LLVM compiler**
-- [ ] Intermediate representation
-- [ ] LLVM code generation and `kzrunb build`
+**Phase 3 — Native compiler (KZA → C → native executable)**
+- [x] Typed intermediate representation (KIR)
+- [ ] C code generation and `kzrunb build`
 - [ ] Memory management and runtime
 - [ ] Exceptions
 

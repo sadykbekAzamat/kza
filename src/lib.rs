@@ -2,13 +2,15 @@
 //!
 //! An open-source programming language with Kazakh syntax.
 //!
-//! Pipeline: source → [`lexer`] → tokens → [`parser`] → [`ast`] → [`checker`] → [`interpreter`].
+//! Pipeline: source → [`lexer`] → tokens → [`parser`] → [`ast`] → [`checker`] → [`ir`].
+//! The [`interpreter`] runs the AST of a checked program; native backends work from [`ir`].
 //! A native backend through LLVM is planned (see the roadmap in `README.md`).
 
 pub mod ast;
 pub mod checker;
 pub mod error;
 pub mod interpreter;
+pub mod ir;
 pub mod lexer;
 pub mod parser;
 pub mod token;
@@ -26,11 +28,19 @@ pub fn parse(source: &str) -> Result<ast::Program, KzaError> {
     parser::Parser::new(tokens).parse_program()
 }
 
+/// A program that passed every check done before running.
+pub struct Compiled {
+    /// The syntax tree, run by the interpreter.
+    pub program: ast::Program,
+    /// The typed intermediate representation, used by native backends.
+    pub module: ir::Module,
+}
+
 /// Parses and type-checks source text. Returns every error found before the program runs.
-pub fn compile(source: &str) -> Result<ast::Program, Vec<KzaError>> {
+pub fn compile(source: &str) -> Result<Compiled, Vec<KzaError>> {
     let program = parse(source).map_err(|e| vec![e])?;
-    checker::check(&program)?;
-    Ok(program)
+    let module = checker::check(&program)?;
+    Ok(Compiled { program, module })
 }
 
 /// Compiles and runs a program, writing everything it prints to `out`.
@@ -39,7 +49,7 @@ pub fn compile(source: &str) -> Result<ast::Program, Vec<KzaError>> {
 /// Deeply recursive programs need a large native stack; the `kzrunb` binary runs this on a
 /// thread with a big stack, and embedders should do the same.
 pub fn run_source(source: &str, out: &mut dyn Write) -> Result<(), KzaError> {
-    let program =
+    let compiled =
         compile(source).map_err(|errors| errors.into_iter().next().expect("not empty"))?;
-    interpreter::Interpreter::new(out).run(&program)
+    interpreter::Interpreter::new(out).run(&compiled.program)
 }

@@ -54,12 +54,14 @@ the idea before writing code. Describe:
 | `src/lexer.rs`         | Source text → tokens                      |
 | `src/parser.rs`        | Tokens → syntax tree                      |
 | `src/ast.rs`           | Syntax tree types                         |
-| `src/checker.rs`       | Static type checker                       |
+| `src/checker.rs`       | Static type checker; builds KIR           |
+| `src/ir.rs`            | Typed intermediate representation (KIR)   |
 | `src/interpreter.rs`   | Reference interpreter                     |
 | `src/value.rs`         | Runtime values and scopes                 |
 | `src/error.rs`         | Diagnostics                               |
 | `src/main.rs`          | The `kzrunb` CLI                          |
 | `tests/language.rs`    | End-to-end tests                          |
+| `tests/ir.rs`          | KIR snapshots (`kzrunb ir file.kza` prints KIR) |
 | `examples/`            | Example programs (all are run by CI)      |
 | `docs/SPEC.md`         | Language reference                        |
 | `editors/vscode/`      | VS Code extension (TextMate grammar, snippets) |
