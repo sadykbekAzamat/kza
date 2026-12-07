@@ -59,6 +59,17 @@ cd my-project
 kzrunb run
 ```
 
+## Editor support
+
+**VS Code:** syntax highlighting, snippets and a file icon for `.kza` files are in
+[`editors/vscode`](editors/vscode). To install from source:
+
+```bash
+cd editors/vscode
+npx @vscode/vsce package
+code --install-extension kza-language-0.1.0.vsix
+```
+
 ## The `kzrunb` CLI
 
 | Command                  | What it does                                          |
@@ -164,6 +175,7 @@ source.kza → Lexer → Parser → AST → Interpreter            (today)
 | [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
 | [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
 | [`tests/`](tests)                          | End-to-end tests                           |
+| [`editors/vscode/`](editors/vscode)        | VS Code extension                          |
 
 The compiler is written in Rust with no external dependencies.
 
@@ -194,7 +206,8 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 4 — Developer experience**
 - [x] `kzrunb` CLI: `run`, `check`, `new`
-- [ ] VS Code extension: syntax highlighting
+- [x] VS Code extension: syntax highlighting and snippets
+- [ ] VS Code extension on the Marketplace and Open VSX
 - [ ] Language server (LSP)
 - [ ] Debugger support
 

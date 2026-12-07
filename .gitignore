@@ -2,3 +2,7 @@
 .DS_Store
 *.swp
 .idea/
+
+# VS Code extension packages
+*.vsix
+node_modules/

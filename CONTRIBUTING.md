@@ -61,6 +61,10 @@ the idea before writing code. Describe:
 | `tests/language.rs`    | End-to-end tests                          |
 | `examples/`            | Example programs (all are run by CI)      |
 | `docs/SPEC.md`         | Language reference                        |
+| `editors/vscode/`      | VS Code extension (TextMate grammar, snippets) |
+
+If you add a keyword or a built-in function, also add it to
+`editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.
 
 ## License
 
