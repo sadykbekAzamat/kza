@@ -69,6 +69,15 @@ The scripts download `kzrunb` for your system from the latest
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
+**Homebrew** (macOS and Linux):
+
+```bash
+brew install sadykbekAzamat/kza/kza
+```
+
+Homebrew builds `kzrunb` from source and fetches Rust for the build by itself, so the first
+install takes a minute or two ([tap](https://github.com/sadykbekAzamat/homebrew-kza)).
+
 **From source**, with [Rust](https://rustup.rs) 1.74 or newer:
 
 ```bash
@@ -355,7 +364,8 @@ The compiler is written in Rust with no external dependencies.
 - [x] Tutorial in Kazakh and an online playground (WebAssembly)
 - [ ] Documentation website
 - [x] Prebuilt `kzrunb` for Windows, Linux and macOS; one-line install scripts
-- [ ] Installers: Homebrew, winget, `.deb`, `.rpm`
+- [x] Homebrew tap: `brew install sadykbekAzamat/kza/kza`
+- [ ] Installers: `brew install kza` (official Homebrew), winget, `.deb`, `.rpm`
 
 The long-term vision (in Russian) is in [`start.md`](start.md).
 
