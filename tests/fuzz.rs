@@ -484,3 +484,174 @@ fn random_programs_behave_the_same_compiled() {
     }
     eprintln!("random programs: {errors} stopped with a run-time error, the same both ways");
 }
+
+// ------------------------------------------------------------------ random drawings
+
+/// A random program that draws: shapes and text with odd numbers (negative, huge, tiny,
+/// `NaN`, infinite), odd sizes and colours, at the mouse too. Four frames without a window.
+fn drawing(seed: u64) -> String {
+    let mut rng = Rng(seed);
+    let number = |rng: &mut Rng| -> String {
+        rng.pick(&[
+            "0",
+            "1",
+            "-3",
+            "7",
+            "12.5",
+            "40",
+            "99.75",
+            "150",
+            "-40.25",
+            "0.001",
+            "-0.5",
+            "300",
+            "100000",
+            "-100000",
+            "1000000000.0",
+            "(0.0 / 0)",
+            "(1.0 / 0)",
+            "(-1.0 / 0)",
+            "тінтуір_х()",
+            "тінтуір_у()",
+            "(к * 13.5)",
+            "терезе_ені() / 2",
+        ])
+        .to_string()
+    };
+    let colour = |rng: &mut Rng| -> String {
+        match rng.below(4) {
+            0 => format!(
+                "\"{}\"",
+                rng.pick(&["қара", "ақ", "қызыл", "көк", "мөлдір", "қызғылт сары"])
+            ),
+            1 => format!("\"#{:06x}\"", rng.next() & 0xff_ffff),
+            2 => format!("\"#{:08x}\"", rng.next() & 0xffff_ffff),
+            _ => format!(
+                "түс({}, {}, {}, {})",
+                rng.int() % 300,
+                rng.below(256),
+                rng.below(256),
+                rng.below(300)
+            ),
+        }
+    };
+    let text = |rng: &mut Rng| -> String {
+        rng.pick(&[
+            "\"\"",
+            "\"Сәлем, әлем!\"",
+            "\"ӘҒҚҢӨҰҮҺІ әғқңөұүһі\"",
+            "\"a\\nb\\n\\nc\"",
+            "\"\\tтаб\"",
+            "\"🙂 ☃ 中\"",
+            "\"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW\"",
+            "мәтінге(к)",
+        ])
+        .to_string()
+    };
+    let bold = |rng: &mut Rng| {
+        if rng.chance(50) {
+            "ақиқат"
+        } else {
+            "жалған"
+        }
+    };
+    let (w, h) = (1 + rng.below(300), 1 + rng.below(200));
+    let mut p =
+        format!("терезе({w}, {h}, \"фузз\");\nайнымалы к = 0;\nәзірге терезе_ашық_па() {{\n");
+    p += &format!("    фон({});\n", colour(&mut rng));
+    for _ in 0..3 + rng.below(10) {
+        let (a, b, c, d) = (
+            number(&mut rng),
+            number(&mut rng),
+            number(&mut rng),
+            number(&mut rng),
+        );
+        let line = match rng.below(6) {
+            0 => format!(
+                "тіктөртбұрыш({a}, {b}, {c}, {d}, {}, {})",
+                colour(&mut rng),
+                number(&mut rng)
+            ),
+            1 => format!(
+                "жиек({a}, {b}, {c}, {d}, {}, {}, {})",
+                number(&mut rng),
+                colour(&mut rng),
+                number(&mut rng)
+            ),
+            2 => format!("шеңбер({a}, {b}, {c}, {})", colour(&mut rng)),
+            3 => format!(
+                "сызық({a}, {b}, {c}, {d}, {}, {})",
+                number(&mut rng),
+                colour(&mut rng)
+            ),
+            4 => format!(
+                "мәтін_сал({}, {a}, {b}, {c}, {}, {})",
+                text(&mut rng),
+                colour(&mut rng),
+                bold(&mut rng)
+            ),
+            _ => format!(
+                "жаз(мәтін_ені({}, {a}, {}))",
+                text(&mut rng),
+                bold(&mut rng)
+            ),
+        };
+        p += &format!("    {line};\n");
+    }
+    p += "    к = к + 1;\n    жаз(к, терезе_ені(), терезе_биіктігі());\n    кадр();\n}\n";
+    p
+}
+
+#[test]
+fn random_drawings_look_the_same_compiled() {
+    let kzrunb = env!("CARGO_BIN_EXE_kzrunb");
+    let dir = work_dir();
+    let script = dir.join("drawing-script.txt");
+    fs::write(
+        &script,
+        "1 тінтуір 12.5 7\n2 тінтуір -30 400\n3 тінтуір 99 99\n",
+    )
+    .unwrap();
+    let mut rng = Rng(seed() ^ 0xD8A3);
+    let mut failed = 0;
+    for case in 0..cases(6) {
+        let program = drawing(rng.next());
+        let path = dir.join(format!("drawing{case}.kza"));
+        fs::write(&path, &program).unwrap();
+        let scale = ["1", "1.5", "2"][case % 3];
+        let window = |command: &mut Command| {
+            command
+                .env("KZA_UI_HEADLESS", &script)
+                .env("KZA_UI_TRACE", "1")
+                .env("KZA_UI_SCALE", scale);
+        };
+        let mut interpreter = Command::new(kzrunb);
+        window(interpreter.arg("run").arg(&path));
+        let interpreted = run(&mut interpreter);
+        let exe = dir.join(if cfg!(windows) {
+            "drawing.exe"
+        } else {
+            "drawing"
+        });
+        let built = run(Command::new(kzrunb)
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe));
+        if built.2 == Some(3) {
+            assert!(env::var_os("KZA_REQUIRE_CC").is_none(), "no C compiler");
+            eprintln!("skipped: no C compiler");
+            return;
+        }
+        assert_eq!(built.2, Some(0), "case {case}: build failed:\n{}", built.1);
+        let mut native = Command::new(&exe);
+        window(&mut native);
+        let native = run(&mut native);
+        failed += usize::from(interpreted.2 != Some(0));
+        assert_eq!(
+            native, interpreted,
+            "case {case} (scale {scale}): native and interpreted drawings differ:\n{program}"
+        );
+    }
+    eprintln!("random drawings: {failed} stopped with a run-time error, the same both ways");
+}

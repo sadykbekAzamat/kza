@@ -32,7 +32,8 @@ open-source programming language with Kazakh syntax.
   - hover: what a keyword means, a function's parameters;
   - formatting (Shift+Alt+F): indentation and spaces, as `kzrunb fmt`.
 - Syntax highlighting for `.kza` files: keywords, types, classes, functions, methods,
-  strings, numbers, comments and operators
+  anonymous functions, built-in functions (drawing and windows too), strings, numbers,
+  comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
 - Snippets in Kazakh and English (type `сынып` or `class`, `функция` or `fn`, …)
 - Comment toggling (`Cmd+/` / `Ctrl+/`), bracket matching, auto-closing quotes and brackets,
@@ -55,7 +56,15 @@ open-source programming language with Kazakh syntax.
 | `әзірге`        | `while`        | `әзірге` loop                |
 | `үшін`          | `for`          | loop over a range            |
 | `үшінәрбір`     | `foreach`      | loop over a list             |
+| `байқа`         | `try`          | `байқа … ұста` block         |
+| `сөздік`        | `dict`         | dictionary variable          |
+| `мұрагер`       | `extends`      | class with a parent class    |
+| `интерфейс`     | `interface`    | interface                    |
 | `жаз`           | `print`        | `жаз(...)`                   |
+| `анонимді`      | `lambda`       | `функция(...) { }` as a value |
+| `терезе`        | `window`       | a window and its frame loop  |
+| `қосымша`       | `app`          | an app with widgets (`@терезе`) |
+| `батырма`       | `button`       | a button (`@терезе`)         |
 
 ## Running KZA programs
 

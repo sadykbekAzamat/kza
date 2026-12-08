@@ -13,6 +13,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,8 @@ enum Input {
     Resize(u16, u16),
     Expose,
     Close,
+    /// The server waits this many milliseconds before it sends what follows.
+    Wait(u64),
 }
 
 /// What to send after each frame (by its number).
@@ -152,6 +155,8 @@ struct Server {
     picture: Vec<u32>,
     expecting_repaint: bool,
     dpi: u32,
+    /// Events to send at a time to come (after `Input::Wait`).
+    later: Option<(Instant, Vec<u8>)>,
     report: Report,
 }
 
@@ -258,25 +263,56 @@ fn serve(listener: UnixListener, dpi: u32, plan: Plan) -> Report {
         expecting_repaint: false,
         report: Report::default(),
         dpi,
+        later: None,
     };
     if server.setup().is_none() {
         server.report.problems.push("setup failed".into());
         return server.report;
     }
-    while let Some(head) = server.read(4) {
-        let len = u16_at(&head, 2) as usize * 4;
-        if !(4..=MAX_REQUEST * 4).contains(&len) {
-            server
-                .report
-                .problems
-                .push(format!("request {}: length {len}", head[0]));
+    // Requests are read on a thread of their own, so that the program is never kept from
+    // sending while the server waits to send something (`Input::Wait`).
+    let mut reader = server.stream.try_clone().unwrap();
+    let (requests, incoming) = mpsc::channel();
+    thread::spawn(move || loop {
+        let mut head = [0u8; 4];
+        if reader.read_exact(&mut head).is_err() {
             break;
         }
-        let Some(body) = server.read(len - 4) else {
+        let len = u16_at(&head, 2) as usize * 4;
+        let mut body = vec![0u8; len.saturating_sub(4)];
+        if !(4..=MAX_REQUEST * 4).contains(&len)
+            || reader.read_exact(&mut body).is_err()
+            || requests.send(Ok((head, body))).is_err()
+        {
+            let _ = requests.send(Err(format!("request {}: length {len}", head[0])));
             break;
+        }
+    });
+    loop {
+        let timeout = match &server.later {
+            Some((when, _)) => when.saturating_duration_since(Instant::now()),
+            None => Duration::from_secs(30),
         };
-        server.seq = server.seq.wrapping_add(1);
-        server.request(head[0], head[1], &body, &plan);
+        match incoming.recv_timeout(timeout) {
+            Ok(Ok((head, body))) => {
+                server.seq = server.seq.wrapping_add(1);
+                server.request(head[0], head[1], &body, &plan);
+            }
+            Ok(Err(problem)) => {
+                server.report.problems.push(problem);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if server.later.is_some() => {}
+            Err(_) => break,
+        }
+        if server
+            .later
+            .as_ref()
+            .is_some_and(|(when, _)| *when <= Instant::now())
+        {
+            let (_, bytes) = server.later.take().unwrap();
+            server.stream.write_all(&bytes).unwrap();
+        }
     }
     server.report
 }
@@ -378,15 +414,26 @@ impl Server {
         self.report.frames.push(hash);
         let n = self.report.frames.len();
         let mut out = Vec::new();
+        let mut wait = None;
         for (_, inputs) in plan.iter().filter(|(f, _)| *f == n) {
             for &input in inputs {
+                if let Input::Wait(ms) = input {
+                    // What comes after goes later; meanwhile the program's requests are read.
+                    self.stream.write_all(&out).unwrap();
+                    out.clear();
+                    wait = Some(Instant::now() + Duration::from_millis(ms));
+                    continue;
+                }
                 let mut e = self.event_for(input);
                 e[2..4].copy_from_slice(&self.seq.to_le_bytes());
                 out.extend(e);
             }
         }
-        // One write: the program reads a frame's events together.
-        self.stream.write_all(&out).unwrap();
+        match wait {
+            Some(when) => self.later = Some((when, out)),
+            // One write: the program reads a frame's events together.
+            None => self.stream.write_all(&out).unwrap(),
+        }
     }
 }
 
@@ -421,6 +468,7 @@ impl Server {
                     &[(4, window, 4), (8, protocols, 4), (12, delete, 4)],
                 )
             }
+            Input::Wait(_) => unreachable!(),
         }
     }
 }
@@ -662,4 +710,66 @@ fn x11_test_windows_and_no_server() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The processor time (user + system, seconds) `command` takes, through bash's `time`.
+fn processor_time(name: &str, command: &[&std::ffi::OsStr], wait: u64) -> f64 {
+    let mut timed = Command::new("bash");
+    timed
+        .arg("-c")
+        .arg("TIMEFORMAT='cpu %U %S'; time \"$@\"")
+        .arg("bash")
+        .args(command)
+        .env("LC_ALL", "C");
+    let plan = vec![(1, vec![Input::Wait(wait), Input::Close])];
+    let (output, report) = against_server(name, timed, 96, None, plan);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{name}: {stderr}");
+    assert!(report.problems.is_empty(), "{name}: {:?}", report.problems);
+    // Waiting, it drew nothing new.
+    assert_eq!(report.frames.len(), 1, "{name}");
+    let line = stderr
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("cpu "))
+        .unwrap();
+    line.split(' ')
+        .skip(1)
+        .map(|n| n.parse::<f64>().unwrap())
+        .sum()
+}
+
+/// A program waiting in `оқиға_күт()` sleeps: 1.5 seconds without input cost (almost) no
+/// processor time, interpreted and compiled.
+#[test]
+fn idle_windows_use_no_processor() {
+    if Command::new("bash").arg("-c").arg("true").status().is_err() {
+        eprintln!("skipped: no bash");
+        return;
+    }
+    let source = work_dir().join("x11-idle.kza");
+    std::fs::write(
+        &source,
+        "терезе(320, 240, \"Күту\");\nәзірге терезе_ашық_па() {\n    фон(\"ақ\");\n    шеңбер(тінтуір_х(), тінтуір_у(), 20, \"көк\");\n    оқиға_күт();\n}\n",
+    )
+    .unwrap();
+    let kzrunb = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_kzrunb"));
+    let mut programs: Vec<(String, Vec<&std::ffi::OsStr>)> = vec![(
+        "idle-run".into(),
+        vec![kzrunb, "run".as_ref(), source.as_os_str()],
+    )];
+    let exe = build(&source, "x11-idle");
+    if let Some(exe) = &exe {
+        programs.push(("idle-exe".into(), vec![exe.as_os_str()]));
+    }
+    for (name, command) in programs {
+        let busy = processor_time(&format!("{name}-0"), &command, 0);
+        let idle = processor_time(&format!("{name}-1500"), &command, 1500);
+        eprintln!("{name}: {busy:.3} s without waiting, {idle:.3} s with 1.5 s of waiting");
+        assert!(
+            idle - busy < 0.15,
+            "{name}: waiting for input took {:.3} s of processor time",
+            idle - busy
+        );
+    }
 }

@@ -1,7 +1,7 @@
-# KZA Language Reference — v0.6
+# KZA Language Reference — v0.7
 
-This document describes the language as implemented by `kzrunb` 0.6 (the language is the
-same as in 0.5; 0.6 adds tools). It is a working
+This document describes the language as implemented by `kzrunb` 0.7 (0.7 adds drawing and
+windows, anonymous functions and built-in libraries such as `@терезе`). It is a working
 reference, not yet a formal specification; parts of it will change before 1.0.
 
 ## 1. Source files
@@ -415,7 +415,7 @@ as values: `тұрақты ф = түбір;`.
 `KZA_SEED=<number>` (an environment variable) makes `кездейсоқ` give the same numbers on
 every run, in `kzrunb run` and in compiled programs alike.
 
-### Drawing and windows (0.7, in progress)
+### Drawing and windows (0.7)
 
 A program opens one window, draws into it and shows each frame; see `docs/UI.md`. Sizes and
 coordinates are numbers in points (integers are widened), (0, 0) is the top left; colours are

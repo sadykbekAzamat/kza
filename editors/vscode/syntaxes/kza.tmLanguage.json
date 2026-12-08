@@ -12,6 +12,7 @@
     { "include": "#method-declaration" },
     { "include": "#new-expression" },
     { "include": "#list-type" },
+    { "include": "#anonymous-function" },
     { "include": "#function-type" },
     { "include": "#type-annotation" },
     { "include": "#keywords" },
@@ -105,6 +106,22 @@
       "endCaptures": { "1": { "name": "punctuation.definition.typeparameters.end.kza" } },
       "patterns": [{ "include": "#type-expression" }]
     },
+    "anonymous-function": {
+      "comment": "функция(х: бүтін): бүтін { ... } — a function without a name, given as a value (KZA 0.7)",
+      "begin": "(?<![\\p{L}\\p{N}_])(функция)\\s*(\\()(?=[^()]*\\)\\s*(?::\\s*[^{};()]*)?\\{)",
+      "beginCaptures": {
+        "1": { "name": "storage.type.function.kza" },
+        "2": { "name": "punctuation.definition.parameters.begin.kza" }
+      },
+      "end": "(\\))",
+      "endCaptures": { "1": { "name": "punctuation.definition.parameters.end.kza" } },
+      "patterns": [
+        { "include": "#list-type" },
+        { "include": "#function-type" },
+        { "include": "#type-annotation" },
+        { "include": "#punctuation" }
+      ]
+    },
     "function-type": {
       "comment": "функция(T1, T2): R",
       "begin": "(?<![\\p{L}\\p{N}_])(функция)\\s*(\\()",
@@ -196,7 +213,7 @@
     },
     "builtin-functions": {
       "name": "support.function.builtin.kza",
-      "match": "(?<![\\p{L}\\p{N}_.])(?:жаз|оқы|ұзындық|мәтінге|бүтінге|бөлшекке|түрі|бүтін_бе|бөлшек_пе|кездейсоқ|уақыт|күт|түбір|дәреже|модуль|ең_кіші|ең_үлкен|дөңгелекте|файл_оқы|файл_жаз|файл_қос|файл_бар_ма)(?=\\s*\\()"
+      "match": "(?<![\\p{L}\\p{N}_.])(?:жаз|оқы|ұзындық|мәтінге|бүтінге|бөлшекке|түрі|бүтін_бе|бөлшек_пе|кездейсоқ|уақыт|күт|түбір|дәреже|модуль|ең_кіші|ең_үлкен|дөңгелекте|файл_оқы|файл_жаз|файл_қос|файл_бар_ма|терезе|терезе_ашық_па|кадр|оқиға_күт|терезе_жап|терезе_ені|терезе_биіктігі|фон|тіктөртбұрыш|жиек|шеңбер|сызық|мәтін_сал|мәтін_ені|түс|тінтуір_х|тінтуір_у|тінтуір_басулы|тінтуір_басылды|тінтуір_жіберілді|айналдыру|перне_басулы|перне_басылды|енгізілген_мәтін)(?=\\s*\\()"
     },
     "member-access": {
       "patterns": [

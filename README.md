@@ -36,7 +36,7 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 (through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
 package manager, editor support and a standard library.
 
-> **Status: early development (v0.6).** The front end (lexer, parser, AST), a static type
+> **Status: early development (v0.7).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today, and `kzrunb build` compiles every program
 > the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
@@ -66,7 +66,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.6.1` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.7.0` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
@@ -151,6 +151,62 @@ keeps using the same small amount of memory.
   gets this SmartScreen warning: click *More info → Run anyway*. Code signing removes it, but
   needs a paid certificate.
 
+## Windows and graphics
+
+Since 0.7 a program can open a window, draw, and read the mouse and the keyboard — the same in
+`kzrunb run`, in an executable for Windows, macOS or Linux, and in the playground. KZA draws
+everything itself (shapes, and text in Noto Sans with every Kazakh letter), so a picture is
+the same pixel for pixel everywhere, and executables need no libraries.
+
+<p align="center">
+  <img src="docs/images/kalkulyator.png" alt="A calculator with buttons, written in KZA" height="240">
+  <img src="docs/images/suret.png" alt="A drawing program written in KZA" height="240">
+  <img src="docs/images/zhylan.png" alt="The snake game «Жылан» written in KZA" height="240">
+</p>
+
+```kza
+терезе(400, 300, "Сәлем, терезе!");
+айнымалы х = 0.0;
+әзірге терезе_ашық_па() {
+    фон("ақ");
+    шеңбер(х, 150, 30, "қызыл");
+    мәтін_сал("Сәлем!", 20, 20, 24, "қара", ақиқат);
+    х = х + 3;
+    егер х > 430 {
+        х = -30;
+    }
+    кадр();
+}
+```
+
+Buttons, text fields, check boxes, sliders and lists come from the built-in library
+`@терезе` (written in KZA itself); an anonymous function says what a click does:
+
+```kza
+жүкте "@терезе";
+
+айнымалы саны = 0;
+тұрақты жазу = жаңа Жазу("Басылды: 0");
+тұрақты батырма = жаңа Батырма("Бас!", функция() {
+    саны += 1;
+    жазу.мәтіні = "Басылды: " + мәтінге(саны);
+});
+тұрақты қосымша = жаңа Қосымша("Санауыш", 300, 160);
+қосымша.қос(жазу);
+қосымша.қос(батырма);
+қосымша.іске_қос();
+жаз(жазу.мәтіні);
+```
+
+- Programs: [`kalkulyator.kza`](examples/kalkulyator.kza) (the calculator above),
+  [`suret.kza`](examples/suret.kza) (drawing with the mouse), [`zhylan.kza`](examples/zhylan.kza)
+  (the snake game); lessons 15–17 of the [tutorial](docs/oqulyq/README.md).
+- Windows on macOS (Cocoa), Windows (Win32; a program that draws has no console window) and
+  Linux (X11, also through XWayland). `KZA_UI_HEADLESS=<script>` runs a program with an
+  invisible window and scripted input, for tests.
+- Reference: [drawing and windows](docs/SPEC.md#drawing-and-windows-07); how it works:
+  [`docs/UI.md`](docs/UI.md).
+
 ## Editor support
 
 **VS Code:** the [KZA Language](https://marketplace.visualstudio.com/items?itemName=kz-beta.kza-language)
@@ -162,7 +218,7 @@ file. To install from source:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.6.0.vsix
+code --install-extension kza-language-0.7.0.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
@@ -237,7 +293,7 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 |---------------|-------------|--------------|-------------|
 | `айнымалы`    | let / var   | `сынып`      | class       |
 | `тұрақты`     | const       | `конструктор`| constructor |
-| `функция`     | function    | `бұл`        | this        |
+| `функция`     | function (also as a value: `функция(х: бүтін) { … }`) | `бұл` | this |
 | `қайтар`      | return      | `жаңа`       | new         |
 | `егер`        | if          | `ақиқат`     | true        |
 | `әйтпесе`     | else        | `жалған`     | false       |
@@ -274,6 +330,10 @@ Numbers: `түбір` (square root) · `дәреже` (power) · `модуль` 
 `ең_үлкен` (min / max) · `дөңгелекте` (round) · `кездейсоқ(а, б)` (random integer).
 Time and files: `уақыт` · `күт` (sleep) · `файл_оқы` · `файл_жаз` · `файл_қос` (append) ·
 `файл_бар_ма` (exists).
+Drawing and windows: `терезе` (open a window) · `кадр` / `оқиға_күт` (show a frame, read the
+input) · `фон` · `тіктөртбұрыш` · `жиек` · `шеңбер` · `сызық` · `мәтін_сал` · `түс` ·
+`тінтуір_х` / `тінтуір_у` · `тінтуір_басылды` · `перне_басылды` · `енгізілген_мәтін` · … —
+and the widget library `жүкте "@терезе";`.
 
 String methods: `бөл` (split) · `ауыстыр` (replace) · `бар_ма` (contains) · `басталады` /
 `аяқталады` (starts / ends with) · `орны` (index of) · `кесінді` (substring) · `тазала`
@@ -316,6 +376,8 @@ source.kza → Lexer → Parser → AST → Type checker ─→ Interpreter     
 | [`src/codegen_c.rs`](src/codegen_c.rs)     | KIR → C code generator                     |
 | [`src/native.rs`](src/native.rs)           | Finds and runs the C compiler              |
 | [`runtime/kza_runtime.c`](runtime/kza_runtime.c) | Runtime built into native programs   |
+| [`src/ui/`](src/ui), [`runtime/kza_ui.c`](runtime/kza_ui.c) | Drawing, the font and windows (interpreter, executables) |
+| [`lib/tereze.kza`](lib/tereze.kza)         | The widget library `@терезе`, in KZA       |
 | [`src/interpreter.rs`](src/interpreter.rs) | Reference interpreter                      |
 | [`src/value.rs`](src/value.rs)             | Runtime values and scopes                  |
 | [`src/main.rs`](src/main.rs)               | The `kzrunb` CLI                           |
@@ -368,6 +430,13 @@ The compiler is written in Rust with no external dependencies.
 - [x] Prebuilt `kzrunb` for Windows, Linux and macOS; one-line install scripts
 - [x] Homebrew tap: `brew install sadykbekAzamat/kza/kza`
 - [ ] Installers: `brew install kza` (official Homebrew), winget, `.deb`, `.rpm`
+
+**Phase 6 — Graphics and applications**
+- [x] Windows, drawing, the mouse and the keyboard on macOS, Windows, Linux and in the playground (0.7)
+- [x] Text in Kazakh with a built-in font; the same picture interpreted and compiled
+- [x] Widget library `@терезе`: buttons, text fields, check boxes, sliders, lists, layout
+- [x] Anonymous functions `функция(...) { ... }`
+- [ ] Images, more widgets, several windows; a full desktop application in KZA
 
 The long-term vision (in Russian) is in [`start.md`](start.md).
 

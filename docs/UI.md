@@ -1,6 +1,7 @@
 # KZA graphics and UI — design (KZA 0.7)
 
-Status: design, December 2026. Names in Kazakh are preliminary until 0.7.0 is released.
+Status: implemented in 0.7.0 (December 2026); this document describes how. The Kazakh names
+may still change before 1.0.
 
 KZA programs today write text to a console. 0.7 lets them open a window, draw, read the mouse
 and the keyboard, and build real applications from buttons, labels and text fields: a
@@ -238,8 +239,14 @@ events into the same events. The REPL and other users of the library get no wind
   compares the output, the frame hashes and the exit code, as for console programs.
 - **Real windows:** `KZA_UI_FRAMES=<n>` closes the window after `n` frames; checks with real
   windows on a developer's Mac or in CI use it, and test windows do not take the focus.
-- **Speed:** an idle application (`оқиға_күт()`) must use no CPU; a 60-frame animation of a
-  640×480 window must keep up on CI machines.
+- **Idle:** a program waiting in `оқиға_күт()` sleeps — `tests/x11.rs` keeps one waiting
+  1.5 s and checks it drew nothing and used (almost) no processor time, interpreted and
+  compiled (measured: under 10 ms).
+- **Fuzzing:** `tests/fuzz.rs` draws random shapes and text with odd numbers (negative, huge,
+  `NaN`, infinite), sizes and colours at scales 1, 1.5 and 2: interpreter and executable
+  give the same pixels.
+- **Sanitizers:** `KZA_CFLAGS="-fsanitize=address,undefined …"` builds every test program
+  with them (CI does on Linux): the renderer, the font, the headless and X11 windows.
 
 ## Subtasks
 

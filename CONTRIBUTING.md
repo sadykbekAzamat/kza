@@ -105,22 +105,36 @@ If you add a keyword or a built-in function, also add it to
 ## Fuzzing and benchmarks
 
 `cargo test` also runs `tests/fuzz.rs` with a fixed seed: damaged examples must get errors,
-never a panic, and random well-typed programs must behave the same interpreted and
-compiled. For a longer run: `KZA_FUZZ=300 cargo test --release --test fuzz` (and
-`KZA_FUZZ_SEED=<n>` for other programs). `bench/run.sh [kzrunb]` times the programs in
-`bench/` both ways.
+never a panic, and random well-typed programs — and random drawings with odd numbers, sizes
+and colours — must behave the same interpreted and compiled (drawings pixel for pixel). For
+a longer run: `KZA_FUZZ=300 cargo test --release --test fuzz` (and `KZA_FUZZ_SEED=<n>` for
+other programs). `bench/run.sh [kzrunb]` times the programs in `bench/` both ways.
+
+`KZA_CFLAGS` adds flags to the C compiler for programs built for this system, so every test
+that builds programs can run under AddressSanitizer and UndefinedBehaviorSanitizer (the
+collector's stack scan is already excluded from them):
+
+```bash
+KZA_CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
+ASAN_OPTIONS=detect_leaks=0 cargo test --test native --test x11 --test fuzz -- --skip cross
+```
+
+Programs that draw are tested without a window (`KZA_UI_HEADLESS`, see `docs/UI.md`);
+`tests/x11.rs` drives the X11 window against a stand-in X server, on macOS too;
+`KZA_UI_REAL=1 cargo test --test native real_windows` opens real windows for a moment (CI
+does it on Linux under Xvfb).
 
 ## Releases
 
 1. Set the new `version` in `Cargo.toml` and `playground/Cargo.toml` (run `cargo build` in
    both to update the `Cargo.lock` files), and add the changes to `CHANGELOG.md`.
 2. Commit, wait for CI to pass, then tag the commit with the same version and push the tag:
-   `git tag v0.6.1 && git push origin v0.6.1`.
+   `git tag v0.7.0 && git push origin v0.7.0`.
 3. `.github/workflows/release.yml` builds `kzrunb` for Windows, Linux and macOS (x64 and
    ARM64), checks that the tag matches `Cargo.toml`, and publishes a release with the
    archives and `SHA256SUMS`. `install.sh` and `install.ps1` install from the latest release.
 4. Homebrew: in the [tap](https://github.com/sadykbekAzamat/homebrew-kza), run
-   `./update.sh 0.6.1`, then commit and push the formula.
+   `./update.sh 0.7.0`, then commit and push the formula.
 
 Running the workflow by hand (Actions → Release → Run workflow) builds the archives without
 publishing anything. The `install` job of CI tests both install scripts on every push.

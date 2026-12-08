@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+- KZA 0.7: highlighting for the drawing and window built-ins (`терезе`, `кадр`, `оқиға_күт`,
+  `фон`, `тіктөртбұрыш`, `шеңбер`, `сызық`, `мәтін_сал`, `тінтуір_х`, `перне_басылды`, …)
+  and for anonymous functions `функция(х: бүтін) { … }` (their parameters are no longer
+  coloured as types)
+- New snippets: `терезе` / `window` (a window and its frame loop), `қосымша` / `app` (an app
+  with the `@терезе` widgets), `батырма` / `button`, `анонимді` / `lambda`
+- The snippet table in this README lists every snippet
+
 ## 0.6.0
 
 - Language features through the KZA language server (`kzrunb lsp`, KZA 0.6): errors while

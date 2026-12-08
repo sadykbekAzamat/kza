@@ -218,6 +218,14 @@ fn find_in_path(name: &OsStr) -> Option<PathBuf> {
     })
 }
 
+/// `KZA_CFLAGS`: more flags for the C compiler, for programs built for this system — for
+/// example `-fsanitize=address,undefined -g` to look for memory errors in the runtime.
+fn extra_flags() -> Vec<String> {
+    std::env::var("KZA_CFLAGS")
+        .map(|f| f.split_whitespace().map(String::from).collect())
+        .unwrap_or_default()
+}
+
 /// Compiles `c_file` into the executable `output`. On failure, returns the compiler's output.
 /// `resources` is a Windows resource script (icon, version information) to build in; only Zig
 /// can, other compilers ignore it. `window`: the program opens a window, so on Windows it is
@@ -246,10 +254,9 @@ pub fn compile_c(
         Compiler::C { msvc: false, .. } => {
             // -ffp-contract=off: no fused multiply-add, so that floating-point results are the
             // interpreter's (the renderer depends on it, docs/UI.md).
-            command
-                .args(["-O2", "-w", "-ffp-contract=off", "-o"])
-                .arg(output)
-                .arg(c_file);
+            command.args(["-O2", "-w", "-ffp-contract=off"]);
+            command.args(extra_flags());
+            command.arg("-o").arg(output).arg(c_file);
             if !cfg!(windows) {
                 command.arg("-lm");
             }
@@ -260,10 +267,11 @@ pub fn compile_c(
                 command.args(["-target", target.zig_triple]);
             }
             // -s: no debug symbols (a Linux program shrinks from 1.4 MB to 30 KB).
-            command
-                .args(["-O2", "-w", "-s", "-ffp-contract=off", "-o"])
-                .arg(output)
-                .arg(c_file);
+            command.args(["-O2", "-w", "-s", "-ffp-contract=off"]);
+            if target.is_none() {
+                command.args(extra_flags());
+            }
+            command.arg("-o").arg(output).arg(c_file);
             if let Some(resources) = resources {
                 command.arg(resources);
             }

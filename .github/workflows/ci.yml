@@ -40,6 +40,14 @@ jobs:
         run: |
           cargo run --quiet -- build examples/hello.kza -o hello
           ./hello
+      # The runtime (kza_runtime.c, the renderer, windows) under the sanitizers: every
+      # program the tests build, the drawing fuzzer and the X11 window.
+      - name: Native tests under AddressSanitizer and UndefinedBehaviorSanitizer
+        if: runner.os == 'Linux'
+        env:
+          KZA_CFLAGS: -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
+          ASAN_OPTIONS: detect_leaks=0
+        run: cargo test --locked --test native --test x11 --test fuzz -- --skip cross
       # A real X11 window (src/ui/x11.rs, the X11 part of kza_ui.c) on a virtual screen.
       - name: Real windows under Xvfb
         if: runner.os == 'Linux'
