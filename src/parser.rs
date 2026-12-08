@@ -201,7 +201,13 @@ impl Parser {
         let kind = match self.peek().kind {
             T::Let => return self.var_decl(true),
             T::Const => return self.var_decl(false),
-            T::Fn => {
+            // `функция(...) { ... }` with no name is an expression (an anonymous function).
+            T::Fn
+                if !matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(T::LParen)
+                ) =>
+            {
                 self.advance();
                 let (name, name_span) = self.identifier("функция атауы")?;
                 StmtKind::Function(Rc::new(self.function_rest(name, name_span)?))
@@ -835,6 +841,15 @@ impl Parser {
                 let expr = self.expression()?;
                 self.expect(&T::RParen, "')'")?;
                 return Ok(expr);
+            }
+            T::Fn => {
+                // An anonymous function: `функция(параметрлер): түр { ... }`.
+                self.advance();
+                let decl = self.function_rest(ANONYMOUS.to_string(), token.span)?;
+                return Ok(Expr {
+                    kind: ExprKind::Lambda(Rc::new(decl)),
+                    span: token.span,
+                });
             }
             T::LBracket => {
                 self.advance();

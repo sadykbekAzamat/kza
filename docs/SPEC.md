@@ -143,6 +143,14 @@ shadow outer names.
 }
 ```
 - Functions capture the variables of the scope where they are declared (closures).
+- **Anonymous functions** are expressions: `функция(параметрлер): R { ... }` (without `: R`
+  they return nothing). They are closures like nested named functions, see the variables
+  declared before them, and are values of a function type:
+
+  ```kza
+  тұрақты екі_есе = функция(х: бүтін): бүтін { қайтар х * 2; };
+  батырмалар.қосу(функция() { жаз("басылды"); });
+  ```
 - Functions and classes declared in a block can be used anywhere in that block, even
   before the declaration.
 - A function body may use variables declared later in the same block. Calling the function
@@ -274,6 +282,11 @@ and constants become part of the program. The file is found next to the file tha
 loads itself, directly or through others, is an error. `жүкте` is written at the top level
 of a file only, and works when the program is run from a file (`kzrunb run`, `check`,
 `build`); errors are shown in the file they are in.
+
+A name that starts with `@` is a **library built into `kzrunb`** (and the playground): no file
+is read. `жүкте "@терезе";` gives the widgets of `docs/UI.md` — `Қосымша`, `Жазу`,
+`Батырма`, `Өріс`, `Құсбелгі`, `Жүгірткі`, `ТаңдауТізімі`, `Баған`, `Қатар`, `Тор` —
+written in KZA (`lib/tereze.kza`). An unknown `@` name is an error that lists the libraries.
 
 ## 6. Expressions
 

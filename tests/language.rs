@@ -870,7 +870,7 @@ fn fields_have_default_values_until_set() {
 fn formatting_restores_the_layout_of_every_example() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut count = 0;
-    for dir in ["examples", "docs/oqulyq/examples"] {
+    for dir in ["examples", "docs/oqulyq/examples", "lib"] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if !path.extension().is_some_and(|e| e == "kza") {
@@ -1195,4 +1195,113 @@ fn drawing_built_ins() {
             errors.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
     }
+}
+
+/// Anonymous functions: values, arguments, closures over a loop variable and over `бұл`,
+/// fields of objects, functions that return functions.
+#[test]
+fn anonymous_functions() {
+    let out = run(r##"// Анонимді функциялар
+тұрақты екі_есе = функция(х: бүтін): бүтін { қайтар х * 2; };
+жаз(екі_есе(21));
+
+функция қолдан(ф: функция(бүтін): бүтін, х: бүтін): бүтін { қайтар ф(х); }
+жаз(қолдан(функция(х: бүтін): бүтін { қайтар х + 1; }, 41));
+
+айнымалы батырмалар: тізім<функция()> = [];
+үшін белгі ішінде ["7", "8", "+"] {
+    батырмалар.қосу(функция() { жаз("басылды:", белгі); });
+}
+үшін б ішінде батырмалар { б(); }
+
+айнымалы санауыш = 0;
+тұрақты қос = функция() { санауыш = санауыш + 1; };
+қос(); қос(); қос();
+жаз(санауыш);
+
+сынып Батырма {
+    жазу: мәтін;
+    басқанда: функция();
+    конструктор(жазу: мәтін, басқанда: функция()) { бұл.жазу = жазу; бұл.басқанда = басқанда; }
+    бас() { бұл.басқанда(); }
+}
+сынып Терезе {
+    атау: мәтін = "Негізгі";
+    батырма(): Батырма {
+        қайтар жаңа Батырма("OK", функция() { жаз("терезе:", бұл.атау); });
+    }
+}
+жаңа Терезе().батырма().бас();
+тұрақты іште = функция(): функция(): мәтін { қайтар функция(): мәтін { қайтар "ішкі"; }; };
+жаз(іште()());
+"##);
+    assert_eq!(
+        out,
+        "42\n42\nбасылды: 7\nбасылды: 8\nбасылды: +\n3\nтерезе: Негізгі\nішкі\n"
+    );
+    // Written as a statement and called at once.
+    assert_eq!(run("функция() { жаз(\"бірден\"); }();"), "бірден\n");
+    for (source, words) in [
+        (
+            "тұрақты ф = функция(х: бүтін): бүтін { қайтар \"а\"; };",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "тұрақты ф = функция(х: бүтін): бүтін { };",
+            "мән қайтаруы керек",
+        ),
+        (
+            "тұрақты ф = функция(х: бүтін) { }; ф(\"а\");",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "айнымалы ф: функция(): мәтін = функция(): бүтін { қайтар 1; };",
+            "күтілді",
+        ),
+        (
+            "үшін і ішінде 0..3 { тұрақты ф = функция() { тоқта; }; }",
+            "тоқта",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// `жүкте "@терезе";`: the widget library built into kzrunb, used without a window.
+#[test]
+fn the_widget_library() {
+    let run_program = |source: &str| -> (String, Result<(), KzaError>) {
+        let (_, compiled) = kza::compile_program("main.kza", source);
+        let compiled = match compiled {
+            Ok(compiled) => compiled,
+            Err(errors) => return (String::new(), Err(errors.into_iter().next().unwrap())),
+        };
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"";
+        let result =
+            kza::interpreter::Interpreter::with_input(&mut out, &mut input).run(&compiled.program);
+        (String::from_utf8(out).unwrap(), result)
+    };
+    let (out, result) = run_program(
+        "жүкте \"@терезе\";\n         айнымалы басылды = 0;\n         тұрақты б = жаңа Батырма(\"OK\", функция() { басылды = басылды + 1; });\n         тұрақты баған = жаңа Баған().қос(жаңа Жазу(\"Тақырып\")).қос(б);\n         баған.аралық = 10;\n         б.созылу = 1;\n         баған.орналастыр(0, 0, 300, 200);\n         б.бас();\n         б.қосулы = жалған;\n         б.бас();\n         жаз(басылды, б.у > 20.0, б.у + б.биіктігі == 200.0, б.ені == 300.0);\n         жаз(баған.тап(150, 190) == бос);\n         б.қосулы = ақиқат;\n         жаз(баған.тап(150, 190) == б, баған.тап(150, 5) == бос);\n         тұрақты тор = жаңа Тор(3);\n         үшін і ішінде 0..5 { тор.қос(жаңа Жазу(мәтінге(і))); }\n         тор.орналастыр(0, 0, 320, 100);\n         жаз(тор.жолдар(), тор.балалар[4].х > 100.0, тор.балалар[4].у > 40.0);\n         жаз(ақшыл_тақырып().фон, қараңғы_тақырып().фон);",
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        out,
+        "1 ақиқат ақиқат ақиқат\nақиқат\nақиқат ақиқат\n2 ақиқат ақиқат\n#f5f6f8 #0d1117\n"
+    );
+    let (_, result) = run_program("жүкте \"@жоқ\";");
+    let error = result.unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("'@жоқ' кітапханасы жоқ; бары: @терезе"),
+        "{}",
+        error.message
+    );
 }

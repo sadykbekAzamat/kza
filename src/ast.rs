@@ -130,6 +130,9 @@ pub enum StmtKind {
     Use(String),
 }
 
+/// The name an anonymous function goes by in messages.
+pub const ANONYMOUS: &str = "анонимді функция";
+
 #[derive(Debug)]
 pub struct FnDecl {
     pub name: String,
@@ -180,6 +183,9 @@ pub struct Expr {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
+    /// `функция(х: бүтін): бүтін { ... }`: an anonymous function, a closure like a nested
+    /// named one (its name is [`ANONYMOUS`]).
+    Lambda(Rc<FnDecl>),
     Int(i64),
     Float(f64),
     Str(String),

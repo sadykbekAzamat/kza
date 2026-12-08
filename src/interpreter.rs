@@ -409,6 +409,13 @@ impl<'a> Interpreter<'a> {
     #[inline(never)]
     fn eval_rare(&mut self, expr: &Expr, env: &Env) -> Result<Value> {
         match &expr.kind {
+            // A closure over the scope where it is written, like a nested named function.
+            ExprKind::Lambda(decl) => Ok(Value::Function(Rc::new(Function {
+                decl: decl.clone(),
+                closure: env.clone(),
+                this: None,
+                class: None,
+            }))),
             ExprKind::This => lookup(env, THIS)
                 .ok_or_else(|| KzaError::runtime("'бұл' тек әдіс ішінде қолданылады", expr.span)),
             ExprKind::Super => Err(KzaError::type_error(

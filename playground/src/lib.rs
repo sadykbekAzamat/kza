@@ -137,14 +137,15 @@ fn setup() {
     });
 }
 
-/// Reports errors as `kzrunb run` prints them, without colours.
-fn report(errors: &[KzaError], source: &str) {
+/// Reports errors as `kzrunb run` prints them, without colours (an error in a library such
+/// as `@терезе` shows that library's line).
+fn report(errors: &[KzaError], sources: &kza::Sources) {
     let mut text = String::new();
     for (i, error) in errors.iter().enumerate() {
         if i > 0 {
             text.push('\n');
         }
-        text.push_str(&error.render(source, "main.kza", false));
+        text.push_str(&sources.render(error, false));
     }
     if errors.len() > 1 {
         text.push_str(&format!("\n{} қате табылды\n", errors.len()));
@@ -154,10 +155,12 @@ fn report(errors: &[KzaError], source: &str) {
 
 /// Runs a program: 0 when it ran to the end, 1 after an error.
 fn run(source: &str, mut input: &[u8]) -> u32 {
-    let compiled = match kza::compile(source) {
+    // `жүкте "@терезе";` works here too: the libraries are built in, no files are read.
+    let (sources, compiled) = kza::compile_program("main.kza", source);
+    let compiled = match compiled {
         Ok(compiled) => compiled,
         Err(errors) => {
-            report(&errors, source);
+            report(&errors, &sources);
             return 1;
         }
     };
@@ -170,7 +173,7 @@ fn run(source: &str, mut input: &[u8]) -> u32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            report(&[error], source);
+            report(&[error], &sources);
             1
         }
     }

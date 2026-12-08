@@ -142,6 +142,17 @@ pub fn load(path: &str, text: &str) -> (Sources, Result<ast::Program, Vec<KzaErr
     (loader.sources, result)
 }
 
+/// Libraries built into `kzrunb`, by the name `жүкте` gives them: `жүкте "@терезе";`.
+pub const LIBRARIES: [(&str, &str); 1] = [("@терезе", include_str!("../lib/tereze.kza"))];
+
+/// A built-in library's source.
+pub fn library(name: &str) -> Option<&'static str> {
+    LIBRARIES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| *text)
+}
+
 /// [`load`], then the checks: what running or building a program file needs.
 pub fn compile_program(path: &str, text: &str) -> (Sources, Result<Compiled, Vec<KzaError>>) {
     let (sources, program) = load(path, text);
@@ -182,8 +193,42 @@ impl Loader {
                 statements.push(stmt);
                 continue;
             };
-            let path = dir.join(name);
             let fail = |message: String| KzaError::new(ErrorKind::Name, message, stmt.span);
+            // A library built into kzrunb: no file to read.
+            if name.starts_with('@') {
+                let Some(text) = library(name) else {
+                    let known: Vec<&str> = LIBRARIES.iter().map(|(n, _)| *n).collect();
+                    let message = format!("'{name}' кітапханасы жоқ; бары: {}", known.join(", "));
+                    self.errors.push(fail(message));
+                    continue;
+                };
+                let key = PathBuf::from(name);
+                if self.loading.contains(&key) {
+                    let message = format!("'{name}' өзін-өзі қолданады (тұйық қолдану)");
+                    self.errors.push(fail(message));
+                    continue;
+                }
+                if self.loaded.contains(&key) {
+                    continue;
+                }
+                self.loaded.push(key.clone());
+                let file = self.sources.files.len();
+                self.sources.files.push(SourceFile {
+                    path: name.clone(),
+                    text: text.to_string(),
+                });
+                match parse_file(text, file) {
+                    Ok(program) => {
+                        self.loading.push(key);
+                        let expanded = self.expand(program, dir);
+                        self.loading.pop();
+                        statements.extend(expanded);
+                    }
+                    Err(error) => self.errors.push(error),
+                }
+                continue;
+            }
+            let path = dir.join(name);
             let Ok(canonical) = fs::canonicalize(&path) else {
                 self.errors.push(fail(format!("'{name}' файлы табылмады")));
                 continue;

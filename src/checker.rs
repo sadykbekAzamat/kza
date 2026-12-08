@@ -418,6 +418,9 @@ struct Checker {
     fn_stack: Vec<FnId>,
     /// The class of each `ортақ` method (others know theirs from their kind).
     static_class: HashMap<FnId, ClassId>,
+    /// The anonymous functions of each block being checked, innermost last: they are
+    /// declared in that block, like its named functions.
+    lambda_homes: Vec<Vec<FnId>>,
 }
 
 impl Checker {
@@ -736,15 +739,17 @@ impl Checker {
             declared.extend(class.statics.iter().copied());
         }
         declared.extend(functions.iter().map(|(_, id)| *id));
+        self.lambda_homes.push(Vec::new());
+        let checked: Vec<Stmt> = stmts
+            .iter()
+            .filter_map(|stmt| self.check_stmt(stmt, scope, top_level))
+            .collect();
+        declared.extend(self.lambda_homes.pop().unwrap_or_default());
         let mut body = Vec::new();
         if !declared.is_empty() {
             body.push(Stmt::Declare(declared));
         }
-        body.extend(
-            stmts
-                .iter()
-                .filter_map(|stmt| self.check_stmt(stmt, scope, top_level)),
-        );
+        body.extend(checked);
         // 4. Bodies, now that every name of the block is known.
         for (decl, id) in &classes {
             self.check_class_bodies(decl, *id, scope);
@@ -1046,6 +1051,24 @@ impl Checker {
         for (method, func) in decl.statics.iter().zip(statics) {
             self.check_function_body(method, func, scope, None);
         }
+    }
+
+    /// `функция(...) { ... }` as a value: a function declared in the innermost block (as a
+    /// named one would be), its body checked here, where it sees what is declared so far.
+    fn lambda(&mut self, decl: &Rc<ast::FnDecl>, scope: &Scope, span: Span) -> Expr {
+        let id = self.new_function(&decl.name, FnKind::Function, decl.span);
+        let sig = self.signature(decl, scope);
+        let ty = Type::Function(sig.fn_type());
+        self.sigs[id.0] = sig;
+        match self.lambda_homes.last_mut() {
+            Some(home) => home.push(id),
+            None => {
+                let message = "анонимді функция тек функция не бағдарлама ішінде жазылады";
+                return self.fail(ErrorKind::Syntax, message.to_string(), span);
+            }
+        }
+        self.check_function_body(decl, id, scope, None);
+        mk(ExprKind::Function(id), ty, span)
     }
 
     fn check_function_body(
@@ -1365,6 +1388,7 @@ impl Checker {
     ) -> Expr {
         let span = expr.span;
         match &expr.kind {
+            A::Lambda(decl) => self.lambda(decl, scope, span),
             A::Int(v) => mk(ExprKind::Int(*v), Type::Int, span),
             A::Float(v) => mk(ExprKind::Float(*v), Type::Float, span),
             A::Str(s) => mk(ExprKind::Str(Rc::from(s.as_str())), Type::Str, span),

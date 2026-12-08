@@ -108,41 +108,45 @@ On a touch screen (the playground on a phone) a finger is the mouse.
 
 ## Level 2: widgets
 
-A library written in KZA, loaded with `жүкте "@терезе";` (the `@` marks a library built into
-`kzrunb`). It builds on level 1 and adds classes:
+A library written in KZA (`lib/tereze.kza`), loaded with `жүкте "@терезе";` (the `@` marks a
+library built into `kzrunb` and the playground). It builds on level 1:
 
 | Class | What it is |
 |---|---|
-| `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme and main loop (`.іске_қос()`). |
-| `Жазу(мәтін)` | A label. |
-| `Батырма(мәтін, басқанда)` | A button; `басқанда` is a function called on a click. |
-| `Өріс(кеңес)` | A one-line text field: a cursor, selection, typing in any layout, Backspace, arrows. |
-| `Құсбелгі(мәтін, мәні)` | A check box. |
-| `Жүгірткі(ең_кіші, ең_үлкен, мәні)` | A slider. |
-| `ТаңдауТізімі(тізім)` | A list to choose from. |
-| `Қатар`, `Баған`, `Тор(бағандар)` | Layout: a row, a column, a grid, with spacing and padding. |
+| `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme (`.қараңғы()`), focus and main loop (`.іске_қос()`, `.жап()`); `.қос(элемент)` adds to its column. |
+| `Жазу(мәтіні)` | A label: `өлшемі`, `қалың`, `оңға` (right-aligned), `түсі`; lines by `\n`. |
+| `Батырма(мәтіні, басқанда)` | A button; `басқанда` is a function called on a click, Enter or Space; `негізгі` colours it. |
+| `Өріс(кеңес)` | A one-line text field: typing in any layout, a cursor (click, ←/→), Backspace, Delete; `өзгергенде(мәтін)`, `енгізгенде(мәтін)` (Enter), `.орнат(мәтін)`. |
+| `Құсбелгі(мәтіні, мәні)` | A check box; `өзгергенде(логикалық)`. |
+| `Жүгірткі(ең_кіші, ең_үлкен, мәні)` | A slider (drag, ←/→); `қадам`, `өзгергенде(бөлшек)`. |
+| `ТаңдауТізімі(тізім)` | A list to choose from (click, ↑/↓, the wheel); `таңдалғаны`, `таңдалғанда(бүтін)`, `көрінетін` rows. |
+| `Баған()`, `Қатар()`, `Тор(бағандар)` | Layout: a column, a row, a grid of equal cells; `.қос(э)` returns the container, so calls chain; `аралық`, `шегініс`. |
 
-Focus moves with Tab, Enter presses the focused button, the theme is light or dark. The
-library redraws only after an event (it uses `оқиға_күт()`), so an application costs no CPU
-while nobody touches it.
+Every element (`Элемент`) has `х`, `у`, `ені`, `биіктігі`, `созылу` (its share of free space in
+a column or row), `қосулы` (a disabled one cannot be used). Tab moves the focus, Shift+Tab
+back; a press captures the mouse until the release, so a slider can be dragged off it. The
+library redraws only after an event (`оқиға_күт()`), so an application costs no CPU while
+nobody touches it. Themes: `ақшыл_тақырып()`, `қараңғы_тақырып()`.
 
 ```kza
 жүкте "@терезе";
 
-тұрақты қосымша = жаңа Қосымша("Калькулятор", 320, 440);
 тұрақты экран = жаңа Жазу("0");
+экран.өлшемі = 32;
+экран.оңға = ақиқат;
 тұрақты тор = жаңа Тор(4);
+тор.созылу = 1;
 үшін белгі ішінде ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
     тор.қос(жаңа Батырма(белгі, функция() { басу(белгі); }));
 }
-қосымша.қос(жаңа Баған([экран, тор]));
+тұрақты қосымша = жаңа Қосымша("Калькулятор", 320, 440);
+қосымша.қос(экран).қос(тор);
 қосымша.іске_қос();
 ```
 
-**Language change for widgets:** anonymous functions — `функция(параметрлер): R { ... }`
-as an expression, a closure like a nested named function. KZA has only named functions
-today. They come with the widget library (subtask 21.8), in the checker, the interpreter and
-the C generator.
+Anonymous functions (`функция(...) { ... }` as an expression) came with the library: in the
+checker each is a function declared in its block (as a named one would be), so the C
+generator needed no change.
 
 ## Text
 
