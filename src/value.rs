@@ -185,10 +185,35 @@ pub enum Builtin {
     WriteFile,
     AppendFile,
     FileExists,
+    // Drawing and windows (docs/UI.md).
+    UiOpen,
+    UiIsOpen,
+    UiFrame,
+    UiWait,
+    UiClose,
+    UiWidth,
+    UiHeight,
+    UiClear,
+    UiRect,
+    UiOutline,
+    UiCircle,
+    UiLine,
+    UiText,
+    UiTextWidth,
+    UiColor,
+    UiMouseX,
+    UiMouseY,
+    UiMouseDown,
+    UiMousePressed,
+    UiMouseReleased,
+    UiScroll,
+    UiKeyDown,
+    UiKeyPressed,
+    UiTypedText,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 22] = [
+    pub const ALL: [Builtin; 46] = [
         Builtin::Print,
         Builtin::Read,
         Builtin::Len,
@@ -211,6 +236,30 @@ impl Builtin {
         Builtin::WriteFile,
         Builtin::AppendFile,
         Builtin::FileExists,
+        Builtin::UiOpen,
+        Builtin::UiIsOpen,
+        Builtin::UiFrame,
+        Builtin::UiWait,
+        Builtin::UiClose,
+        Builtin::UiWidth,
+        Builtin::UiHeight,
+        Builtin::UiClear,
+        Builtin::UiRect,
+        Builtin::UiOutline,
+        Builtin::UiCircle,
+        Builtin::UiLine,
+        Builtin::UiText,
+        Builtin::UiTextWidth,
+        Builtin::UiColor,
+        Builtin::UiMouseX,
+        Builtin::UiMouseY,
+        Builtin::UiMouseDown,
+        Builtin::UiMousePressed,
+        Builtin::UiMouseReleased,
+        Builtin::UiScroll,
+        Builtin::UiKeyDown,
+        Builtin::UiKeyPressed,
+        Builtin::UiTypedText,
     ];
 
     pub fn name(self) -> &'static str {
@@ -237,21 +286,71 @@ impl Builtin {
             Builtin::WriteFile => "файл_жаз",
             Builtin::AppendFile => "файл_қос",
             Builtin::FileExists => "файл_бар_ма",
+            Builtin::UiOpen => "терезе",
+            Builtin::UiIsOpen => "терезе_ашық_па",
+            Builtin::UiFrame => "кадр",
+            Builtin::UiWait => "оқиға_күт",
+            Builtin::UiClose => "терезе_жап",
+            Builtin::UiWidth => "терезе_ені",
+            Builtin::UiHeight => "терезе_биіктігі",
+            Builtin::UiClear => "фон",
+            Builtin::UiRect => "тіктөртбұрыш",
+            Builtin::UiOutline => "жиек",
+            Builtin::UiCircle => "шеңбер",
+            Builtin::UiLine => "сызық",
+            Builtin::UiText => "мәтін_сал",
+            Builtin::UiTextWidth => "мәтін_ені",
+            Builtin::UiColor => "түс",
+            Builtin::UiMouseX => "тінтуір_х",
+            Builtin::UiMouseY => "тінтуір_у",
+            Builtin::UiMouseDown => "тінтуір_басулы",
+            Builtin::UiMousePressed => "тінтуір_басылды",
+            Builtin::UiMouseReleased => "тінтуір_жіберілді",
+            Builtin::UiScroll => "айналдыру",
+            Builtin::UiKeyDown => "перне_басулы",
+            Builtin::UiKeyPressed => "перне_басылды",
+            Builtin::UiTypedText => "енгізілген_мәтін",
         }
     }
 
-    /// How many arguments it takes; `оқы` takes 0 or 1 and `жаз` any number.
-    pub fn arity(self) -> Option<usize> {
+    /// Whether it draws or reads the window (and needs the UI runtime in a native program).
+    pub fn is_ui(self) -> bool {
+        Builtin::ALL[22..].contains(&self)
+    }
+
+    /// The least and the most arguments it takes; `None` for `жаз` (any number) and `оқы`
+    /// (0 or 1, checked by itself).
+    pub fn arity(self) -> Option<(usize, usize)> {
         match self {
             Builtin::Print | Builtin::Read => None,
-            Builtin::Time => Some(0),
+            Builtin::Time => Some((0, 0)),
             Builtin::Random
             | Builtin::Pow
             | Builtin::Min
             | Builtin::Max
             | Builtin::WriteFile
-            | Builtin::AppendFile => Some(2),
-            _ => Some(1),
+            | Builtin::AppendFile => Some((2, 2)),
+            Builtin::UiIsOpen
+            | Builtin::UiFrame
+            | Builtin::UiWait
+            | Builtin::UiClose
+            | Builtin::UiWidth
+            | Builtin::UiHeight
+            | Builtin::UiMouseX
+            | Builtin::UiMouseY
+            | Builtin::UiMouseDown
+            | Builtin::UiMousePressed
+            | Builtin::UiMouseReleased
+            | Builtin::UiScroll
+            | Builtin::UiTypedText => Some((0, 0)),
+            Builtin::UiTextWidth => Some((2, 3)),
+            Builtin::UiOpen => Some((3, 3)),
+            Builtin::UiColor => Some((3, 4)),
+            Builtin::UiCircle => Some((4, 4)),
+            Builtin::UiRect | Builtin::UiText => Some((5, 6)),
+            Builtin::UiLine => Some((6, 6)),
+            Builtin::UiOutline => Some((6, 7)),
+            _ => Some((1, 1)),
         }
     }
 }

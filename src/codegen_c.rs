@@ -77,6 +77,7 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         tries: Vec::new(),
         loops: 0,
         volatile_locals: false,
+        uses_ui: false,
     };
     // Functions in order: a function's enclosing function comes first, and records where the
     // functions it declares live (their `env`).
@@ -196,6 +197,9 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
     c.push_str(&constants(sources));
     c.push('\n');
     c.push_str(RUNTIME);
+    if gen.uses_ui {
+        c.push_str(&ui_runtime());
+    }
     c.push_str(
         "\n/* ---------------------------------------------------------------- program */\n\n",
     );
@@ -289,6 +293,35 @@ fn constants(sources: &Sources) -> String {
     }
     c
 }
+
+/// Drawing and windows, for programs that use them: the messages `ui::session` gives, the
+/// font, and the C runtime parts (docs/UI.md).
+fn ui_runtime() -> String {
+    use crate::ui::{font, render, session};
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- drawing */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_UI_NO_WINDOW", session::NO_WINDOW),
+        ("KZA_MSG_UI_TWICE", session::WINDOW_TWICE),
+        ("KZA_MSG_UI_BAD_SIZE", session::BAD_SIZE),
+        ("KZA_MSG_UI_BAD_COLOR", session::BAD_COLOR),
+        ("KZA_MSG_UI_BAD_KEY", session::BAD_KEY),
+        ("KZA_MSG_UI_NO_BACKEND", session::NO_BACKEND),
+        ("KZA_MSG_UI_BAD_SCRIPT", session::BAD_SCRIPT),
+        ("KZA_MSG_UI_NO_SCRIPT", session::NO_SCRIPT),
+        ("KZA_WORD_UI_FRAME", "кадр"),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    c.push_str(&font::c_array());
+    c.push_str(font::C_SOURCE);
+    c.push_str(render::C_SOURCE);
+    c.push_str(UI_RUNTIME);
+    c
+}
+
+const UI_RUNTIME: &str = include_str!("../runtime/kza_ui.c");
 
 fn fn_name(id: FnId) -> String {
     format!("f{}", id.0)
@@ -521,6 +554,8 @@ struct Gen<'a> {
     /// In a function with `байқа`, locals are `volatile`: after an error jumps back
     /// (`longjmp`), only memory keeps the values the variables had.
     volatile_locals: bool,
+    /// The program draws: it needs the font, the renderer and the window runtime.
+    uses_ui: bool,
 }
 
 impl Gen<'_> {
@@ -1358,13 +1393,113 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         exprs.iter().map(|e| self.expr(e)).collect()
     }
 
+    /// A drawing or window built-in: a call to `runtime/kza_ui.c`. Statements give `NULL`.
+    fn ui_call(&mut self, builtin: Builtin, v: &[String], line: usize, col: usize) -> String {
+        let a = |i: usize| v[i].as_str();
+        let at = format!("{line}, {col}");
+        let (ty, value) = match builtin {
+            Builtin::UiIsOpen => ("bool", "kza_ui_is_open()".to_string()),
+            Builtin::UiWidth => ("int64_t", format!("kza_ui_size(0, {at})")),
+            Builtin::UiHeight => ("int64_t", format!("kza_ui_size(1, {at})")),
+            Builtin::UiTextWidth => (
+                "double",
+                format!("kza_ui_text_width({}, {}, {})", a(0), a(1), a(2)),
+            ),
+            Builtin::UiColor => {
+                let alpha = if v.len() == 4 { (a(3), 1) } else { ("0", 0) };
+                (
+                    "kza_str",
+                    format!(
+                        "kza_ui_color({}, {}, {}, {}, {})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        alpha.0,
+                        alpha.1
+                    ),
+                )
+            }
+            Builtin::UiMouseX => ("double", format!("kza_ui_mouse_x({at})")),
+            Builtin::UiMouseY => ("double", format!("kza_ui_mouse_y({at})")),
+            Builtin::UiMouseDown => ("bool", format!("kza_ui_mouse_state(0, {at})")),
+            Builtin::UiMousePressed => ("bool", format!("kza_ui_mouse_state(1, {at})")),
+            Builtin::UiMouseReleased => ("bool", format!("kza_ui_mouse_state(2, {at})")),
+            Builtin::UiScroll => ("double", format!("kza_ui_scroll({at})")),
+            Builtin::UiKeyDown => ("bool", format!("kza_ui_key_state({}, 0, {at})", a(0))),
+            Builtin::UiKeyPressed => ("bool", format!("kza_ui_key_state({}, 1, {at})", a(0))),
+            Builtin::UiTypedText => ("kza_str", format!("kza_ui_typed_text({at})")),
+            statement => {
+                let call = match statement {
+                    Builtin::UiOpen => format!("kza_ui_open({}, {}, {}, {at})", a(0), a(1), a(2)),
+                    Builtin::UiFrame => format!("kza_ui_frame(0, {at})"),
+                    Builtin::UiWait => format!("kza_ui_frame(1, {at})"),
+                    Builtin::UiClose => "kza_ui_close()".to_string(),
+                    Builtin::UiClear => format!("kza_ui_clear({}, {at})", a(0)),
+                    Builtin::UiRect => format!(
+                        "kza_ui_rect({}, {}, {}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3),
+                        a(4),
+                        a(5)
+                    ),
+                    Builtin::UiOutline => format!(
+                        "kza_ui_outline({}, {}, {}, {}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3),
+                        a(4),
+                        a(5),
+                        a(6)
+                    ),
+                    Builtin::UiCircle => format!(
+                        "kza_ui_circle({}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3)
+                    ),
+                    Builtin::UiLine => format!(
+                        "kza_ui_line({}, {}, {}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3),
+                        a(4),
+                        a(5)
+                    ),
+                    Builtin::UiText => format!(
+                        "kza_ui_text({}, {}, {}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3),
+                        a(4),
+                        a(5)
+                    ),
+                    _ => unreachable!("drawing built-ins only"),
+                };
+                self.line(format!("{call};"));
+                return "NULL".to_string();
+            }
+        };
+        self.temp(ty, value)
+    }
+
     /// A standard library operation: the arguments in order, then the runtime function.
     fn library(&mut self, op: LibOp, args: &[Expr], expr: &Expr) -> Result<String> {
         let (line, col) = (expr.span.packed_line(), expr.span.col);
         let v = self.exprs(args)?;
         let arg = |i: usize| v[i].as_str();
         let elem = || element_type(&args[0].ty).clone();
+        if let LibOp::Ui(builtin) = op {
+            self.uses_ui = true;
+            return Ok(self.ui_call(builtin, &v, line, col));
+        }
         let (ty, value) = match op {
+            LibOp::Ui(_) => unreachable!("handled above"),
             LibOp::IsInt => ("bool", format!("kza_is_int_text({})", arg(0))),
             LibOp::IsFloat => ("bool", format!("kza_is_float_text({})", arg(0))),
             LibOp::Random => (

@@ -410,12 +410,16 @@ pub enum LibOp {
     DictValues,
     /// `с.алу(кілт, әдепкі)`: the value, or `әдепкі` when the key is not there.
     DictGetOr,
+    /// A drawing or window built-in (docs/UI.md), with every argument: the checker fills in
+    /// the optional ones (radius 0.0, bold `жалған`), except `түс`'s transparency (3 or 4).
+    Ui(Builtin),
 }
 
 impl LibOp {
     /// The name as the program writes it.
     pub fn name(self) -> &'static str {
         match self {
+            LibOp::Ui(builtin) => builtin.name(),
             LibOp::IsInt => "бүтін_бе",
             LibOp::IsFloat => "бөлшек_пе",
             LibOp::Random => "кездейсоқ",

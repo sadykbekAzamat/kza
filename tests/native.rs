@@ -1697,3 +1697,169 @@ fn the_renderer_draws_the_same_in_rust_and_c() {
     }
     assert_eq!(result.stdout.lines().count(), expected.lines().count());
 }
+
+/// A program that draws, run without a window (`KZA_UI_HEADLESS`): a script of input by
+/// frame, the hash of every frame (`KZA_UI_TRACE`), at two scales. The interpreter and the
+/// executable must print, draw and fail the same.
+#[test]
+fn drawing_programs_behave_the_same_without_a_window() {
+    let dir = work_dir().join("ui");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(
+        &script,
+        "2 тінтуір 150 140\n3 басу\n4 жіберу\n5 басу\n5 жіберу\n6 мәтін Сәлем әлем\n\
+         7 перне енгізу\n8 тінтуір 10 10   # сыртында\n9 перне_басу сол\n9 айналдыру -2.5\n\
+         11 перне_жіберу сол\n12 жабу\n",
+    )
+    .unwrap();
+    let button = r##"
+терезе(320, 200, "Санауыш");
+айнымалы сан = 0;
+әзірге терезе_ашық_па() {
+    фон("#f5f6f8");
+    тұрақты үстінде = тінтуір_х() >= 100 және тінтуір_х() <= 220 және тінтуір_у() >= 120 және тінтуір_у() <= 164;
+    егер үстінде және тінтуір_жіберілді() { сан = сан + 1; }
+    тіктөртбұрыш(100, 120, 120, 44, "көк", 10);
+    жиек(100, 120, 120, 44, 2, "#0b5370", 10);
+    мәтін_сал("Басу", 140, 132, 16, "ақ", ақиқат);
+    мәтін_сал("Саны: " + мәтінге(сан) + "\nекінші жол", 20, 30, 20, "қара");
+    егер перне_басылды("енгізу") { сан = 0; }
+    жаз(сан, тінтуір_басулы(), перне_басулы("сол"), айналдыру(), енгізілген_мәтін());
+    оқиға_күт();
+}
+жаз("соңы:", сан, терезе_ені(), терезе_биіктігі(), түс(10, 20, 30, 40));
+"##;
+    let shapes = r##"
+терезе(200, 150, "Пішіндер");
+үшін i ішінде 0..30 {
+    фон(түс(240, 240, 255 - i));
+    шеңбер(20 + i * 5, 75, 15, "#e5393580");
+    сызық(0, 0, i * 6, 150, 1 + i / 10, "күлгін");
+    тіктөртбұрыш(150, 10, 40, 40, "сары");
+    мәтін_сал("Ә " + мәтінге(i), 120, 100, 12.5, "қара", i % 2 == 0);
+    егер i == 20 { терезе_жап(); }
+    кадр();
+}
+жаз(терезе_ашық_па());
+"##;
+    let script = script.to_str().unwrap();
+    for (name, source) in [("ui_button", button), ("ui_shapes", shapes)] {
+        let path = dir.join(format!("{name}.kza"));
+        fs::write(&path, source).unwrap();
+        for scale in ["1", "2"] {
+            same_behaviour_in(
+                &path,
+                name,
+                "",
+                &[
+                    ("KZA_UI_HEADLESS", script),
+                    ("KZA_UI_TRACE", "1"),
+                    ("KZA_UI_SCALE", scale),
+                ],
+            );
+        }
+    }
+    // What the button program saw: the clicks counted, the text typed, Enter starting over.
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(dir.join("ui_button.kza"))
+            .env("KZA_UI_HEADLESS", script)
+            .env("KZA_UI_TRACE", "1"),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines[4], "1 жалған жалған 0.0 ");
+    assert_eq!(lines[5], "2 жалған жалған 0.0 ");
+    assert_eq!(lines[6], "2 жалған жалған 0.0 Сәлем әлем");
+    assert_eq!(lines[7], "0 жалған жалған 0.0 ");
+    assert_eq!(lines[9], "0 жалған ақиқат -2.5 ");
+    assert_eq!(lines.last(), Some(&"соңы: 0 320 200 #0a141e28"));
+    assert_eq!(
+        out.stderr
+            .lines()
+            .filter(|l| l.starts_with("кадр "))
+            .count(),
+        12
+    );
+}
+
+/// The drawing built-ins' errors, the same both ways.
+#[test]
+fn drawing_errors_are_the_same() {
+    let dir = work_dir().join("ui");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("empty-script.txt");
+    fs::write(&script, "# бос\n").unwrap();
+    let bad_script = dir.join("bad-script.txt");
+    fs::write(&bad_script, "1 басу\n2 ұшу\n").unwrap();
+    let cases = [
+        ("ui_no_window", "кадр();", "алдымен терезе ашыңыз"),
+        (
+            "ui_bad_color",
+            "терезе(10, 10, \"а\");\nфон(\"жоқ\");",
+            "\"жоқ\" — түс емес",
+        ),
+        (
+            "ui_bad_key",
+            "терезе(10, 10, \"а\");\nжаз(перне_басулы(\"ә\"));",
+            "\"ә\" — белгісіз перне",
+        ),
+        (
+            "ui_twice",
+            "терезе(10, 10, \"а\");\nтерезе(10, 10, \"б\");",
+            "терезе бір-ақ рет",
+        ),
+        (
+            "ui_bad_size",
+            "терезе(0, 10, \"а\");",
+            "1-ден 8192-ге дейін",
+        ),
+    ];
+    for (name, source, words) in cases {
+        let path = dir.join(format!("{name}.kza"));
+        fs::write(&path, source).unwrap();
+        same_behaviour_in(
+            &path,
+            name,
+            "",
+            &[("KZA_UI_HEADLESS", script.to_str().unwrap())],
+        );
+        let out = outcome(
+            kzrunb()
+                .arg("run")
+                .arg(&path)
+                .env("KZA_UI_HEADLESS", &script),
+        );
+        assert_eq!(out.code, Some(1));
+        assert!(out.stderr.contains(words), "{name}: {}", out.stderr);
+    }
+    let path = dir.join("ui_open.kza");
+    fs::write(&path, "терезе(10, 10, \"а\");\nжаз(1);").unwrap();
+    same_behaviour_in(
+        &path,
+        "ui_open",
+        "",
+        &[("KZA_UI_HEADLESS", bad_script.to_str().unwrap())],
+    );
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env("KZA_UI_HEADLESS", &bad_script),
+    );
+    assert!(
+        out.stderr
+            .contains("bad-script.txt:2: сценарийдің бұл жолы түсініксіз"),
+        "{}",
+        out.stderr
+    );
+    // No headless script and (for now) no real window on this system.
+    let out = outcome(kzrunb().arg("run").arg(&path).env_remove("KZA_UI_HEADLESS"));
+    assert!(
+        out.stderr.contains("терезе әлі ашылмайды") || out.code == Some(0),
+        "{}",
+        out.stderr
+    );
+}

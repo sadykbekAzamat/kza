@@ -649,6 +649,40 @@ fn builtin_doc(builtin: Builtin) -> &'static str {
         Builtin::WriteFile => "файл_жаз(жол, мәтін) / write a file",
         Builtin::AppendFile => "файл_қос(жол, мәтін) / append to a file",
         Builtin::FileExists => "файл_бар_ма(жол): логикалық / file exists",
+        Builtin::UiOpen => "терезе(ені, биіктігі, атауы) — терезе ашады / open a window",
+        Builtin::UiIsOpen => {
+            "терезе_ашық_па(): логикалық — терезе әлі ашық па / is the window open"
+        }
+        Builtin::UiFrame => {
+            "кадр() — суретті көрсетіп, келесі кадрды күтеді (60/с) / show the frame"
+        }
+        Builtin::UiWait => {
+            "оқиға_күт() — суретті көрсетіп, оқиғаны күтеді / show and wait for input"
+        }
+        Builtin::UiClose => "терезе_жап() — терезені жабады / close the window",
+        Builtin::UiWidth => "терезе_ені(): бүтін / window width in points",
+        Builtin::UiHeight => "терезе_биіктігі(): бүтін / window height in points",
+        Builtin::UiClear => "фон(түс) — бүкіл терезені бояйды / fill the window",
+        Builtin::UiRect => "тіктөртбұрыш(х, у, ені, биіктігі, түс, радиус?) / filled rectangle",
+        Builtin::UiOutline => {
+            "жиек(х, у, ені, биіктігі, қалыңдық, түс, радиус?) / rectangle outline"
+        }
+        Builtin::UiCircle => "шеңбер(х, у, радиус, түс) / filled circle",
+        Builtin::UiLine => "сызық(х1, у1, х2, у2, қалыңдық, түс) / line",
+        Builtin::UiText => "мәтін_сал(мәтін, х, у, өлшем, түс, қалың?) / draw text",
+        Builtin::UiTextWidth => "мәтін_ені(мәтін, өлшем, қалың?): бөлшек / text width",
+        Builtin::UiColor => "түс(қызыл, жасыл, көк, мөлдірлік?): мәтін — \"#rrggbb\" / a colour",
+        Builtin::UiMouseX => "тінтуір_х(): бөлшек / mouse x",
+        Builtin::UiMouseY => "тінтуір_у(): бөлшек / mouse y",
+        Builtin::UiMouseDown => "тінтуір_басулы(): логикалық — батырма басулы / button held",
+        Builtin::UiMousePressed => "тінтуір_басылды(): логикалық — осы кадрда басылды / pressed",
+        Builtin::UiMouseReleased => {
+            "тінтуір_жіберілді(): логикалық — осы кадрда жіберілді / released"
+        }
+        Builtin::UiScroll => "айналдыру(): бөлшек — дөңгелек / scroll",
+        Builtin::UiKeyDown => "перне_басулы(перне): логикалық / key held",
+        Builtin::UiKeyPressed => "перне_басылды(перне): логикалық — осы кадрда / key pressed",
+        Builtin::UiTypedText => "енгізілген_мәтін(): мәтін — осы кадрда терілген / typed text",
     }
 }
 

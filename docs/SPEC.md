@@ -402,6 +402,37 @@ as values: `тұрақты ф = түбір;`.
 `KZA_SEED=<number>` (an environment variable) makes `кездейсоқ` give the same numbers on
 every run, in `kzrunb run` and in compiled programs alike.
 
+### Drawing and windows (0.7, in progress)
+
+A program opens one window, draws into it and shows each frame; see `docs/UI.md`. Sizes and
+coordinates are numbers in points (integers are widened), (0, 0) is the top left; colours are
+text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қызыл`, `қызғылт сары`,
+`сары`, `жасыл`, `көгілдір`, `көк`, `күлгін`, `қызғылт`, `қоңыр`, `мөлдір`).
+
+| Function | Meaning |
+|---|---|
+| `терезе(ені, биіктігі, атауы)` | Opens the window (sizes 1–8192; once only) |
+| `терезе_ашық_па(): логикалық` | Whether it is still open (`жалған` before `терезе`) |
+| `кадр()` / `оқиға_күт()` | Shows the picture, then reads the input of the next frame (waiting for the next frame / for an event) |
+| `терезе_жап()`, `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | Closes it; its size |
+| `фон(түс)` | Fills the window |
+| `тіктөртбұрыш(х, у, ені, биіктігі, түс, радиус?)` | A filled rectangle, rounded with `радиус` |
+| `жиек(х, у, ені, биіктігі, қалыңдық, түс, радиус?)` | A rectangle's outline |
+| `шеңбер(х, у, радиус, түс)` | A filled circle |
+| `сызық(х1, у1, х2, у2, қалыңдық, түс)` | A line with round ends |
+| `мәтін_сал(мәтін, х, у, өлшем, түс, қалың?)` | Text from its top left corner; `\n` starts a line |
+| `мәтін_ені(мәтін, өлшем, қалың?): бөлшек` | The text's width (needs no window) |
+| `түс(қызыл, жасыл, көк, мөлдірлік?): мәтін` | `"#rrggbb"` / `"#rrggbbaa"` from 0–255 (needs no window) |
+| `тінтуір_х()`, `тінтуір_у()`: бөлшек | The mouse |
+| `тінтуір_басулы()`, `тінтуір_басылды()`, `тінтуір_жіберілді()`: логикалық | The left button: held, pressed / released during the last frame |
+| `айналдыру(): бөлшек` | How far the wheel turned during the last frame |
+| `перне_басулы(перне)`, `перне_басылды(перне)`: логикалық | A key held / pressed during the last frame (`"сол"`, `"оң"`, `"жоғары"`, `"төмен"`, `"бос орын"`, `"енгізу"`, `"шығу"`, `"өшіру"`, `"жою"`, `"tab"`, `"shift"`, `"ctrl"`, `"a"`–`"z"`, `"0"`–`"9"`, or the English names) |
+| `енгізілген_мәтін(): мәтін` | Text typed during the last frame, in any keyboard layout |
+
+Drawing or reading input before `терезе`, an unknown colour or key, a second window and a
+size outside 1–8192 are run-time errors. `KZA_UI_HEADLESS=<file>` runs a program with an
+invisible window whose input comes from a script (`docs/UI.md`, Testing).
+
 ## 8. Errors
 
 Errors are reported with the file, line and column. All errors found before running are

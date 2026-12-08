@@ -61,6 +61,8 @@ pub struct Interpreter<'a> {
     globals: Env,
     depth: usize,
     rng: Rng,
+    /// The window, once `терезе(...)` has opened it.
+    ui: Option<Box<crate::ui::session::Session>>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -83,6 +85,7 @@ impl<'a> Interpreter<'a> {
             globals: new_env(Some(&prelude)),
             depth: 0,
             rng: Rng::from_env(),
+            ui: None,
         }
     }
 
@@ -983,8 +986,11 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::str(&args[0].type_name()))
             }
             _ => {
-                let arity = builtin.arity().unwrap_or(0);
-                expect_args(name, &args, arity, span)?;
+                let (least, most) = builtin.arity().unwrap_or((0, 0));
+                expect_arg_range(name, &args, least, most, span)?;
+                if builtin.is_ui() {
+                    return self.call_ui(builtin, &args, span);
+                }
                 self.call_library(builtin, &args, span)
             }
         }
@@ -1078,13 +1084,116 @@ impl<'a> Interpreter<'a> {
             Builtin::FileExists => {
                 Value::Bool(std::path::Path::new(str_arg(&args[0], span)?).exists())
             }
-            Builtin::Print
-            | Builtin::Read
-            | Builtin::Len
-            | Builtin::ToStr
-            | Builtin::ToInt
-            | Builtin::ToFloat
-            | Builtin::TypeOf => unreachable!("handled in call_builtin"),
+            _ => unreachable!("handled in call_builtin or call_ui"),
+        })
+    }
+
+    /// Drawing and windows (`ui::session` has the rules it shares with `runtime/kza_ui.c`).
+    fn call_ui(&mut self, builtin: Builtin, args: &[Value], span: Span) -> Result<Value> {
+        use crate::ui::{font, session};
+        let err = |message: String| KzaError::runtime(message, span);
+        let f = |i: usize| float_arg(&args[i], span);
+        let s = |i: usize| str_arg(&args[i], span);
+        let b = |i: usize| match args.get(i) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(other) => Err(KzaError::type_error(
+                format!("логикалық күтілді, бірақ {} берілді", other.type_name()),
+                span,
+            )),
+        };
+        // These need no window.
+        match builtin {
+            Builtin::UiTextWidth => {
+                return Ok(Value::Float(font::text_width(s(0)?, f(1)?, b(2)?)));
+            }
+            Builtin::UiColor => {
+                let alpha = args.get(3).map(|v| int_arg(v, span)).transpose()?;
+                let (r, g, bl) = (
+                    int_arg(&args[0], span)?,
+                    int_arg(&args[1], span)?,
+                    int_arg(&args[2], span)?,
+                );
+                return Ok(Value::str(&session::color_text(r, g, bl, alpha)));
+            }
+            Builtin::UiOpen => {
+                if self.ui.is_some() {
+                    return Err(err(session::WINDOW_TWICE.into()));
+                }
+                let window = session::Session::open(f(0)?, f(1)?, s(2)?).map_err(err)?;
+                self.ui = Some(Box::new(window));
+                return Ok(Value::Null);
+            }
+            Builtin::UiIsOpen => {
+                return Ok(Value::Bool(self.ui.as_ref().is_some_and(|ui| ui.is_open())));
+            }
+            Builtin::UiClose => {
+                if let Some(ui) = &mut self.ui {
+                    ui.close();
+                }
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        let Some(ui) = self.ui.as_deref_mut() else {
+            return Err(err(session::NO_WINDOW.into()));
+        };
+        let color = |i: usize| -> Result<u32> { session::color(s(i)?).map_err(err) };
+        let key = |i: usize| -> Result<u32> { session::key_named(s(i)?).map_err(err) };
+        let input = ui.input();
+        Ok(match builtin {
+            Builtin::UiFrame | Builtin::UiWait => {
+                self.out
+                    .flush()
+                    .map_err(|e| err(format!("енгізу/шығару қатесі: {e}")))?;
+                ui.frame(builtin == Builtin::UiWait);
+                Value::Null
+            }
+            Builtin::UiWidth => Value::Int(ui.size().0),
+            Builtin::UiHeight => Value::Int(ui.size().1),
+            Builtin::UiClear => {
+                let c = color(0)?;
+                ui.canvas().clear(c);
+                Value::Null
+            }
+            Builtin::UiRect => {
+                let c = color(4)?;
+                let r = args.get(5).map_or(Ok(0.0), |v| float_arg(v, span))?;
+                ui.canvas().rect(f(0)?, f(1)?, f(2)?, f(3)?, r, c);
+                Value::Null
+            }
+            Builtin::UiOutline => {
+                let c = color(5)?;
+                let r = args.get(6).map_or(Ok(0.0), |v| float_arg(v, span))?;
+                ui.canvas().frame(f(0)?, f(1)?, f(2)?, f(3)?, f(4)?, r, c);
+                Value::Null
+            }
+            Builtin::UiCircle => {
+                let c = color(3)?;
+                ui.canvas().circle(f(0)?, f(1)?, f(2)?, c);
+                Value::Null
+            }
+            Builtin::UiLine => {
+                let c = color(5)?;
+                ui.canvas().line(f(0)?, f(1)?, f(2)?, f(3)?, f(4)?, c);
+                Value::Null
+            }
+            Builtin::UiText => {
+                let c = color(4)?;
+                let bold = b(5)?;
+                ui.canvas().text(s(0)?, f(1)?, f(2)?, f(3)?, c, bold);
+                Value::Null
+            }
+            Builtin::UiMouseX => Value::Float(input.mouse_x),
+            Builtin::UiMouseY => Value::Float(input.mouse_y),
+            Builtin::UiMouseDown => Value::Bool(input.mouse_down),
+            Builtin::UiMousePressed => Value::Bool(input.mouse_pressed),
+            Builtin::UiMouseReleased => Value::Bool(input.mouse_released),
+            Builtin::UiScroll => Value::Float(input.scroll),
+            Builtin::UiKeyDown => Value::Bool(input.keys_down.contains(&key(0)?)),
+            Builtin::UiKeyPressed => Value::Bool(input.keys_pressed.contains(&key(0)?)),
+            Builtin::UiTypedText => Value::str(&input.text),
+            _ => unreachable!("handled above"),
         })
     }
 }
@@ -1418,6 +1527,26 @@ fn get_member(object: &Value, name: &str, span: Span) -> Result<Value> {
     }
     Err(KzaError::runtime(
         format!("'{}' сыныбында '{name}' мүшесі жоқ", inst.class.decl.name),
+        span,
+    ))
+}
+
+/// `least..=most` arguments; with the checker's words.
+fn expect_arg_range(
+    name: &str,
+    args: &[Value],
+    least: usize,
+    most: usize,
+    span: Span,
+) -> Result<()> {
+    if least == most {
+        return expect_args(name, args, least, span);
+    }
+    if (least..=most).contains(&args.len()) {
+        return Ok(());
+    }
+    Err(KzaError::runtime(
+        crate::checker::arg_range_message(name, least, most, args.len()),
         span,
     ))
 }

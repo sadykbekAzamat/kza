@@ -1139,3 +1139,60 @@ fn all_examples_run() {
     }
     assert!(count >= 5, "expected example programs in {dir}");
 }
+
+/// Drawing built-ins: argument counts and types are checked before running; `түс` and
+/// `мәтін_ені` need no window; the others need `терезе` first; names can be shadowed.
+#[test]
+fn drawing_built_ins() {
+    assert_eq!(
+        run("жаз(түс(255, 128, 0), түс(1, 2, 3, 300), түс(-5, 0, 16));"),
+        "#ff8000 #010203ff #000010\n"
+    );
+    assert_eq!(
+        run("жаз(мәтін_ені(\"\", 16) == 0.0, мәтін_ені(\"Сәлем\", 32) == 2 * мәтін_ені(\"Сәлем\", 16));"),
+        "ақиқат ақиқат\n"
+    );
+    assert_eq!(run("жаз(терезе_ашық_па()); терезе_жап();"), "жалған\n");
+    let e = run_err("фон(\"ақ\");");
+    assert_eq!(e.kind, ErrorKind::Runtime);
+    assert!(e.message.contains("алдымен терезе ашыңыз"), "{}", e.message);
+    // A program may still use these names for its own things.
+    assert_eq!(
+        run("функция шеңбер(р: бүтін): бүтін { қайтар р * 2; } айнымалы түс = \"көк\"; жаз(шеңбер(3), түс);"),
+        "6 көк\n"
+    );
+    for (source, words) in [
+        (
+            "тіктөртбұрыш(1, 2, 3, 4);",
+            "'тіктөртбұрыш' 5 не 6 аргумент күтеді, бірақ 4 берілді",
+        ),
+        (
+            "түс(1, 2);",
+            "'түс' 3 не 4 аргумент күтеді, бірақ 2 берілді",
+        ),
+        ("кадр(1);", "'кадр' 0 аргумент күтеді, бірақ 1 берілді"),
+        (
+            "шеңбер(\"а\", 1, 2, \"қара\");",
+            "бөлшек күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "мәтін_сал(\"а\", 1, 2, 12, \"қара\", 1);",
+            "логикалық күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "айнымалы х: бүтін = тінтуір_х();",
+            "бүтін күтілді, бірақ бөлшек берілді",
+        ),
+        (
+            "айнымалы т: мәтін = перне_басылды(\"a\");",
+            "мәтін күтілді, бірақ логикалық берілді",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+}

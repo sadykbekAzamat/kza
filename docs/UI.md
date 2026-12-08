@@ -78,8 +78,8 @@ Edges are anti-aliased. Colours (`түс`) are text:
 - `"#rrggbb"`, or `"#rrggbbaa"` with transparency;
 - a name: `қара`, `ақ`, `сұр`, `қызыл`, `қызғылт сары` (orange), `сары`, `жасыл`, `көгілдір`
   (sky blue), `көк` (blue), `күлгін` (purple), `қызғылт` (pink), `қоңыр` (brown);
-- `түс(қызыл, жасыл, көк)` and `түс(қызыл, жасыл, көк, мөлдірлік)`: numbers 0–255 →
-  `"#rrggbb"` / `"#rrggbbaa"`.
+- `түс(қызыл, жасыл, көк)` and `түс(қызыл, жасыл, көк, мөлдірлік)`: numbers 0–255 (others
+  are clamped) → `"#rrggbb"` / `"#rrggbbaa"`.
 
 An invalid colour is a run-time error.
 
@@ -206,16 +206,20 @@ main thread shows the frame. The REPL does not open windows (an error says so).
 ## Testing
 
 - **Without a window:** `KZA_UI_HEADLESS=<file>` runs a program with an invisible window of
-  the requested size and scale 1. The file is a script of input, one event per line, by
-  frame number, for example:
+  the requested size (scale 1, or `KZA_UI_SCALE`). The file is a script of input, one event
+  per line by frame number; frame *n* is what the *n*-th `кадр()`/`оқиға_күт()` reads, and
+  after the script's last frame the window closes by itself:
 
   ```text
-  3 тінтуір 120 40
-  3 басу
-  4 жіберу
-  6 мәтін Сәлем
-  7 перне енгізу
-  20 жабу
+  3 тінтуір 120 40        # the mouse moves
+  3 басу                  # the left button goes down…
+  4 жіберу                # …and up
+  5 айналдыру -2.5        # the wheel
+  6 мәтін Сәлем әлем      # typed text (the rest of the line)
+  7 перне енгізу          # a key pressed and let go
+  8 перне_басу сол        # a key held down…
+  9 перне_жіберу сол      # …and let go
+  20 жабу                 # the user closes the window
   ```
 
   `KZA_UI_TRACE=1` prints `кадр <n> <hash>` (FNV-1a of the frame) to standard error after

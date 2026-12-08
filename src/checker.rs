@@ -200,6 +200,11 @@ fn default_value(ty: &Type, span: Span) -> Expr {
 }
 
 /// "'дәреже' 2-аргументі": names an argument of a built-in function or method.
+/// `'тіктөртбұрыш' 5 не 6 аргумент күтеді, бірақ 4 берілді` (the interpreter says the same).
+pub fn arg_range_message(name: &str, least: usize, most: usize, count: usize) -> String {
+    format!("'{name}' {least} не {most} аргумент күтеді, бірақ {count} берілді")
+}
+
 fn arg_label(name: &str, index: usize) -> String {
     format!("'{name}' {}-аргументі", index + 1)
 }
@@ -1885,6 +1890,88 @@ impl Checker {
             .collect()
     }
 
+    /// `least..=most` arguments (`least == most`: exactly that many).
+    fn expect_arg_range(
+        &mut self,
+        name: &str,
+        count: usize,
+        least: usize,
+        most: usize,
+        span: Span,
+    ) -> bool {
+        if least == most {
+            return self.expect_arg_count(name, count, least, span);
+        }
+        if (least..=most).contains(&count) {
+            return true;
+        }
+        self.report(
+            ErrorKind::Type,
+            arg_range_message(name, least, most, count),
+            span,
+        );
+        false
+    }
+
+    /// A drawing or window built-in: its arguments' types, with the optional last one filled in.
+    fn ui_call(&mut self, builtin: Builtin, args: Vec<Expr>, span: Span) -> Expr {
+        let (f, s, b, i) = (Type::Float, Type::Str, Type::Bool, Type::Int);
+        let (params, ret): (Vec<Type>, Type) = match builtin {
+            Builtin::UiOpen => (vec![f.clone(), f, s], Type::Null),
+            Builtin::UiIsOpen => (vec![], Type::Bool),
+            Builtin::UiFrame | Builtin::UiWait | Builtin::UiClose => (vec![], Type::Null),
+            Builtin::UiWidth | Builtin::UiHeight => (vec![], Type::Int),
+            Builtin::UiClear => (vec![s], Type::Null),
+            Builtin::UiRect => (
+                vec![f.clone(), f.clone(), f.clone(), f.clone(), s, f],
+                Type::Null,
+            ),
+            Builtin::UiOutline => (
+                vec![f.clone(), f.clone(), f.clone(), f.clone(), f.clone(), s, f],
+                Type::Null,
+            ),
+            Builtin::UiCircle => (vec![f.clone(), f.clone(), f, s], Type::Null),
+            Builtin::UiLine => (
+                vec![f.clone(), f.clone(), f.clone(), f.clone(), f, s],
+                Type::Null,
+            ),
+            Builtin::UiText => (vec![s.clone(), f.clone(), f.clone(), f, s, b], Type::Null),
+            Builtin::UiTextWidth => (vec![s, f, b], Type::Float),
+            Builtin::UiColor => (vec![i.clone(), i.clone(), i.clone(), i], Type::Str),
+            Builtin::UiMouseX | Builtin::UiMouseY | Builtin::UiScroll => (vec![], Type::Float),
+            Builtin::UiMouseDown | Builtin::UiMousePressed | Builtin::UiMouseReleased => {
+                (vec![], Type::Bool)
+            }
+            Builtin::UiKeyDown | Builtin::UiKeyPressed => (vec![s], Type::Bool),
+            Builtin::UiTypedText => (vec![], Type::Str),
+            _ => unreachable!("drawing built-ins only"),
+        };
+        let name = builtin.name();
+        let mut values: Vec<Expr> = args
+            .into_iter()
+            .zip(&params)
+            .enumerate()
+            .map(|(n, (arg, ty))| self.coerce(arg, ty, true, || arg_label(name, n)))
+            .collect();
+        // The optional last argument (`түс` keeps 3 or 4: transparency has no default).
+        if values.len() < params.len() && builtin != Builtin::UiColor {
+            let default = match builtin {
+                Builtin::UiRect | Builtin::UiOutline => ExprKind::Float(0.0),
+                Builtin::UiText | Builtin::UiTextWidth => ExprKind::Bool(false),
+                _ => unreachable!("only these have an optional argument"),
+            };
+            values.push(mk(default, params[values.len()].clone(), span));
+        }
+        mk(
+            ExprKind::Lib {
+                op: LibOp::Ui(builtin),
+                args: values,
+            },
+            ret,
+            span,
+        )
+    }
+
     fn expect_arg_count(&mut self, name: &str, count: usize, expected: usize, span: Span) -> bool {
         if count == expected {
             return true;
@@ -2373,11 +2460,14 @@ impl Checker {
             }
             _ => {}
         }
-        let arity = builtin
+        let (least, most) = builtin
             .arity()
             .expect("only жаз and оқы take any number of arguments");
-        if !self.expect_arg_count(name, count, arity, span) {
+        if !self.expect_arg_range(name, count, least, most, span) {
             return error_expr(span);
+        }
+        if builtin.is_ui() {
+            return self.ui_call(builtin, args, span);
         }
         // Built-ins with fixed argument types.
         let typed = match builtin {
