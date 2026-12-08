@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::error::KzaError;
+use crate::stdlib::{self, Rng};
 use crate::token::Span;
 use crate::value::{
-    find_scope, lookup, new_env, Binding, Builtin, Class, Env, Function, Instance, Value,
+    find_scope, lookup, new_env, Binding, Builtin, Class, Dict, Env, Function, Instance, Value,
 };
 
 type Result<T> = std::result::Result<T, KzaError>;
@@ -42,6 +43,8 @@ pub fn call_depth_message() -> String {
 pub const MAX_RANGE_LIST: i64 = 10_000_000;
 
 const THIS: &str = "бұл";
+/// Holds the parent class inside methods and constructors; not a name a program can write.
+const SUPER: &str = "#негіз";
 
 /// How a statement finished.
 enum Flow {
@@ -53,8 +56,11 @@ enum Flow {
 
 pub struct Interpreter<'a> {
     out: &'a mut dyn Write,
+    /// Where `оқы` reads lines; standard input when `None`.
+    input: Option<&'a mut dyn BufRead>,
     globals: Env,
     depth: usize,
+    rng: Rng,
 }
 
 impl<'a> Interpreter<'a> {
@@ -73,9 +79,26 @@ impl<'a> Interpreter<'a> {
         }
         Interpreter {
             out,
+            input: None,
             globals: new_env(Some(&prelude)),
             depth: 0,
+            rng: Rng::from_env(),
         }
+    }
+
+    /// Like [`Interpreter::new`], with `оқы` reading from `input` instead of standard input.
+    pub fn with_input(out: &'a mut dyn Write, input: &'a mut dyn BufRead) -> Self {
+        let mut interpreter = Interpreter::new(out);
+        interpreter.input = Some(input);
+        interpreter
+    }
+
+    /// The value of an expression, in the scope of the program's top level (for the REPL).
+    pub fn evaluate(&mut self, expr: &Expr) -> Result<Value> {
+        let globals = self.globals.clone();
+        let value = self.eval(expr, &globals);
+        let _ = self.out.flush();
+        value
     }
 
     pub fn run(&mut self, program: &[Stmt]) -> Result<()> {
@@ -90,35 +113,54 @@ impl<'a> Interpreter<'a> {
     fn exec_block(&mut self, stmts: &[Stmt], env: &Env) -> Result<Flow> {
         // Functions and classes are hoisted: they can be used before their declaration.
         for stmt in stmts {
-            match &stmt.kind {
-                StmtKind::Function(decl) => {
-                    let func = Function {
-                        decl: decl.clone(),
-                        closure: env.clone(),
-                        this: None,
-                    };
-                    declare(
-                        env,
-                        &decl.name,
-                        Value::Function(Rc::new(func)),
-                        false,
-                        None,
-                        decl.span,
-                    )?;
-                }
-                StmtKind::Class(decl) => {
-                    let class = make_class(decl, env);
-                    declare(
-                        env,
-                        &decl.name,
-                        Value::Class(Rc::new(class)),
-                        false,
-                        None,
-                        decl.span,
-                    )?;
-                }
-                _ => {}
+            if let StmtKind::Function(decl) = &stmt.kind {
+                let func = Function {
+                    decl: decl.clone(),
+                    closure: env.clone(),
+                    this: None,
+                    class: None,
+                };
+                declare(
+                    env,
+                    &decl.name,
+                    Value::Function(Rc::new(func)),
+                    false,
+                    None,
+                    decl.span,
+                )?;
             }
+        }
+        // Classes too; a parent class declared in the same block comes before its children.
+        let mut classes: Vec<&Rc<ClassDecl>> = stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Class(decl) => Some(decl),
+                _ => None,
+            })
+            .collect();
+        while !classes.is_empty() {
+            let waiting = |name: &str| classes.iter().any(|c| c.name == name);
+            let ready = classes
+                .iter()
+                .position(|c| !c.parents.iter().any(|(p, _)| waiting(p)))
+                .unwrap_or(0); // a cycle: the checker has rejected it
+            let decl = classes.remove(ready);
+            let parent = decl
+                .parents
+                .iter()
+                .find_map(|(name, _)| match lookup(env, name) {
+                    Some(Value::Class(class)) if !class.decl.is_interface => Some(class),
+                    _ => None,
+                });
+            let class = make_class(decl, env, parent);
+            declare(
+                env,
+                &decl.name,
+                Value::Class(Rc::new(class)),
+                false,
+                None,
+                decl.span,
+            )?;
         }
         for stmt in stmts {
             match self.exec_stmt(stmt, env)? {
@@ -201,6 +243,28 @@ impl<'a> Interpreter<'a> {
                 self.eval(expr, env)?;
                 Ok(Flow::Normal)
             }
+            StmtKind::Try { body, var, handler } => {
+                let depth = self.depth;
+                match self.exec_block(body, &new_env(Some(env))) {
+                    Ok(flow) => Ok(flow),
+                    Err(error) => {
+                        // The calls that were running when the error happened are over.
+                        self.depth = depth;
+                        let scope = new_env(Some(env));
+                        if let Some(name) = var {
+                            let message = Value::str(&error.message);
+                            declare(&scope, name, message, false, Some(Type::Str), stmt.span)?;
+                        }
+                        self.exec_block(handler, &scope)
+                    }
+                }
+            }
+            // The loader has put the file's statements in its place.
+            StmtKind::Use(_) => Ok(Flow::Normal),
+            StmtKind::Throw(value) => {
+                let message = self.eval(value, env)?;
+                Err(KzaError::runtime(message.to_string(), value.span))
+            }
         }
     }
 
@@ -220,6 +284,7 @@ impl<'a> Interpreter<'a> {
 
         let items: Vec<Value> = match self.eval(iterable, env)? {
             Value::List(list) => list.borrow().clone(),
+            Value::Dict(dict) => dict.borrow().iter().map(|(k, _)| k.clone()).collect(),
             Value::Str(s) => s.chars().map(|c| Value::str(&c.to_string())).collect(),
             other => {
                 return Err(KzaError::type_error(
@@ -270,6 +335,19 @@ impl<'a> Interpreter<'a> {
                 .ok_or_else(|| KzaError::runtime(format!("белгісіз атау '{name}'"), expr.span)),
             ExprKind::This => lookup(env, THIS)
                 .ok_or_else(|| KzaError::runtime("'бұл' тек әдіс ішінде қолданылады", expr.span)),
+            ExprKind::Super => Err(KzaError::type_error(
+                "'негіз' тек шақыру үшін: негіз(...) не негіз.әдіс(...)",
+                expr.span,
+            )),
+            ExprKind::Dict(entries) => {
+                let mut dict = Dict::default();
+                for (key, value) in entries {
+                    let key = self.eval(key, env)?;
+                    let value = self.eval(value, env)?;
+                    dict.insert(key, value);
+                }
+                Ok(Value::dict(dict))
+            }
             ExprKind::List(items) => {
                 let values = self.eval_all(items, env)?;
                 Ok(Value::list(values))
@@ -303,6 +381,18 @@ impl<'a> Interpreter<'a> {
                 self.assign(target, *op, value, env, expr.span)
             }
             ExprKind::Call { callee, args } => {
+                // `негіз(...)`: the parent's constructor; `негіз.әдіс(...)`: the parent's
+                // method, both for `бұл`.
+                if matches!(callee.kind, ExprKind::Super) {
+                    let args = self.eval_all(args, env)?;
+                    return self.call_super(env, None, args, callee.span);
+                }
+                if let ExprKind::Get { object, name } = &callee.kind {
+                    if matches!(object.kind, ExprKind::Super) {
+                        let args = self.eval_all(args, env)?;
+                        return self.call_super(env, Some(name), args, callee.span);
+                    }
+                }
                 // `obj.method(...)` is dispatched directly, without creating a bound method value.
                 if let ExprKind::Get { object, name } = &callee.kind {
                     let object = self.eval(object, env)?;
@@ -332,6 +422,7 @@ impl<'a> Interpreter<'a> {
                         let c = s.chars().nth(i).expect("index checked");
                         Ok(Value::str(&c.to_string()))
                     }
+                    Value::Dict(dict) => dict_get(&dict.borrow(), &index_value, index.span),
                     other => Err(KzaError::type_error(
                         format!("{} түрін индекстеуге болмайды", other.type_name()),
                         expr.span,
@@ -456,7 +547,7 @@ impl<'a> Interpreter<'a> {
                         target.span,
                     ));
                 };
-                let Some(field_ty) = inst.class.field_types.get(name).cloned() else {
+                let Some((field_ty, _)) = inst.class.field_type(name) else {
                     return Err(KzaError::runtime(
                         format!("'{}' сыныбында '{name}' өрісі жоқ", inst.class.decl.name),
                         target.span,
@@ -480,6 +571,15 @@ impl<'a> Interpreter<'a> {
             ExprKind::Index { object, index } => {
                 let object = self.eval(object, env)?;
                 let index_value = self.eval(index, env)?;
+                if let Value::Dict(dict) = &object {
+                    let mut value = self.eval(value_expr, env)?;
+                    if let Some(op) = op {
+                        let current = dict_get(&dict.borrow(), &index_value, index.span)?;
+                        value = binary(op, current, value, span)?;
+                    }
+                    dict.borrow_mut().insert(index_value, value.clone());
+                    return Ok(value);
+                }
                 let Value::List(list) = &object else {
                     return Err(KzaError::type_error(
                         format!(
@@ -543,6 +643,16 @@ impl<'a> Interpreter<'a> {
         }
 
         let env = new_env(Some(&func.closure));
+        if let Some(parent) = func.class.as_ref().and_then(|c| c.parent.clone()) {
+            env.borrow_mut().vars.insert(
+                SUPER.to_string(),
+                Binding {
+                    value: Value::Class(parent),
+                    mutable: false,
+                    ty: None,
+                },
+            );
+        }
         if let Some(this) = &func.this {
             env.borrow_mut().vars.insert(
                 THIS.to_string(),
@@ -605,11 +715,12 @@ impl<'a> Interpreter<'a> {
     ) -> Result<Value> {
         match &object {
             Value::Instance(inst) => {
-                if let Some(decl) = inst.class.methods.get(name) {
+                if let Some((decl, owner)) = inst.class.find_method(name) {
                     let method = Function {
-                        decl: decl.clone(),
-                        closure: inst.class.closure.clone(),
+                        decl,
+                        closure: owner.closure.clone(),
                         this: Some(inst.clone()),
+                        class: Some(owner),
                     };
                     return self.call_function(&method, args, span);
                 }
@@ -633,18 +744,28 @@ impl<'a> Interpreter<'a> {
                     expect_args(name, &args, 0, span)?;
                     Ok(Value::Int(list.borrow().len() as i64))
                 }
-                _ => Err(KzaError::runtime(
-                    format!("тізімде '{name}' әдісі жоқ"),
-                    span,
-                )),
+                _ => list_method(list, name, &args, span),
             },
             Value::Str(s) => match name {
                 "ұзындық" => {
                     expect_args(name, &args, 0, span)?;
                     Ok(Value::Int(s.chars().count() as i64))
                 }
-                _ => Err(KzaError::runtime(
-                    format!("мәтінде '{name}' әдісі жоқ"),
+                _ => str_method(s, name, &args, span),
+            },
+            Value::Dict(dict) => dict_method(dict, name, &args, span),
+            Value::Class(class) => match class.find_static(name) {
+                Some((decl, owner)) => {
+                    let method = Function {
+                        decl,
+                        closure: owner.closure.clone(),
+                        this: None,
+                        class: Some(owner),
+                    };
+                    self.call_function(&method, args, span)
+                }
+                None => Err(KzaError::runtime(
+                    format!("'{}' сыныбында '{name}' ортақ әдісі жоқ", class.decl.name),
                     span,
                 )),
             },
@@ -661,35 +782,39 @@ impl<'a> Interpreter<'a> {
             fields: RefCell::new(HashMap::new()),
         });
 
-        // Field initializers run with `бұл` bound, before the constructor.
-        let field_env = new_env(Some(&class.closure));
-        field_env.borrow_mut().vars.insert(
-            THIS.to_string(),
-            Binding {
-                value: Value::Instance(inst.clone()),
-                mutable: false,
-                ty: None,
-            },
-        );
-        for field in &class.decl.fields {
-            let value = match &field.default {
-                Some(expr) => {
-                    let value = self.eval(expr, &field_env)?;
-                    check_type(value, &field.ty, expr.span, &field_env, || {
-                        format!("'{}' өрісі", field.name)
-                    })?
-                }
-                None => Value::default_for(&field.ty),
-            };
-            inst.fields.borrow_mut().insert(field.name.clone(), value);
+        // Field initializers run with `бұл` bound, before the constructor: the root
+        // ancestor's first, each in the scope its class is declared in.
+        for owner in class.chain().into_iter().rev() {
+            let field_env = new_env(Some(&owner.closure));
+            field_env.borrow_mut().vars.insert(
+                THIS.to_string(),
+                Binding {
+                    value: Value::Instance(inst.clone()),
+                    mutable: false,
+                    ty: None,
+                },
+            );
+            for field in &owner.decl.fields {
+                let value = match &field.default {
+                    Some(expr) => {
+                        let value = self.eval(expr, &field_env)?;
+                        check_type(value, &field.ty, expr.span, &field_env, || {
+                            format!("'{}' өрісі", field.name)
+                        })?
+                    }
+                    None => Value::default_for(&field.ty),
+                };
+                inst.fields.borrow_mut().insert(field.name.clone(), value);
+            }
         }
 
-        match &class.decl.constructor {
-            Some(ctor) => {
+        match class.find_constructor() {
+            Some((ctor, owner)) => {
                 let ctor = Function {
-                    decl: ctor.clone(),
-                    closure: class.closure.clone(),
+                    decl: ctor,
+                    closure: owner.closure.clone(),
                     this: Some(inst.clone()),
+                    class: Some(owner),
                 };
                 self.call_function(&ctor, args, span)?;
             }
@@ -706,6 +831,44 @@ impl<'a> Interpreter<'a> {
             None => {}
         }
         Ok(Value::Instance(inst))
+    }
+
+    /// `негіз(...)` (`method` is `None`) or `негіз.method(...)` inside a method or
+    /// constructor: the parent class's constructor or method, run for `бұл`.
+    fn call_super(
+        &mut self,
+        env: &Env,
+        method: Option<&str>,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value> {
+        let Some(Value::Class(parent)) = lookup(env, SUPER) else {
+            return Err(KzaError::type_error("бұл сыныпта ата сынып жоқ", span));
+        };
+        let Some(Value::Instance(this)) = lookup(env, THIS) else {
+            return Err(KzaError::type_error(
+                "'негіз' тек әдіс ішінде қолданылады",
+                span,
+            ));
+        };
+        let found = match method {
+            None => parent.find_constructor(),
+            Some(name) => parent.find_method(name),
+        };
+        let Some((decl, owner)) = found else {
+            let what = method.unwrap_or("конструктор");
+            return Err(KzaError::runtime(
+                format!("'{}' сыныбында '{what}' жоқ", parent.decl.name),
+                span,
+            ));
+        };
+        let function = Function {
+            decl,
+            closure: owner.closure.clone(),
+            this: Some(this),
+            class: Some(owner),
+        };
+        self.call_function(&function, args, span)
     }
 
     fn call_builtin(&mut self, builtin: Builtin, args: Vec<Value>, span: Span) -> Result<Value> {
@@ -732,7 +895,11 @@ impl<'a> Interpreter<'a> {
                 }
                 self.out.flush().map_err(io_error)?;
                 let mut line = String::new();
-                io::stdin().lock().read_line(&mut line).map_err(io_error)?;
+                match &mut self.input {
+                    Some(input) => input.read_line(&mut line),
+                    None => io::stdin().lock().read_line(&mut line),
+                }
+                .map_err(io_error)?;
                 let trimmed = line.trim_end_matches(['\n', '\r']);
                 Ok(Value::str(trimmed))
             }
@@ -741,6 +908,7 @@ impl<'a> Interpreter<'a> {
                 match &args[0] {
                     Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
                     Value::List(list) => Ok(Value::Int(list.borrow().len() as i64)),
+                    Value::Dict(dict) => Ok(Value::Int(dict.borrow().len() as i64)),
                     other => Err(KzaError::type_error(
                         format!("{} түрінің ұзындығы жоқ", other.type_name()),
                         span,
@@ -788,8 +956,331 @@ impl<'a> Interpreter<'a> {
                 expect_args(name, &args, 1, span)?;
                 Ok(Value::str(&args[0].type_name()))
             }
+            _ => {
+                let arity = builtin.arity().unwrap_or(0);
+                expect_args(name, &args, arity, span)?;
+                self.call_library(builtin, &args, span)
+            }
         }
     }
+
+    /// The standard library's functions (`stdlib.rs` has the rules they share with the C
+    /// runtime). The checker has already checked the arguments' types.
+    fn call_library(&mut self, builtin: Builtin, args: &[Value], span: Span) -> Result<Value> {
+        let runtime = |message: String| KzaError::runtime(message, span);
+        Ok(match builtin {
+            Builtin::IsInt => Value::Bool(stdlib::is_int(str_arg(&args[0], span)?)),
+            Builtin::IsFloat => Value::Bool(stdlib::is_float(str_arg(&args[0], span)?)),
+            Builtin::Random => {
+                let (a, b) = (int_arg(&args[0], span)?, int_arg(&args[1], span)?);
+                if a > b {
+                    return Err(runtime(format!(
+                        "кездейсоқ({a}, {b}{}",
+                        stdlib::RANDOM_EMPTY_RANGE
+                    )));
+                }
+                Value::Int(self.rng.range(a, b))
+            }
+            Builtin::Time => Value::Int(stdlib::now_millis()),
+            Builtin::Sleep => {
+                let ms = int_arg(&args[0], span)?;
+                self.out
+                    .flush()
+                    .map_err(|e| runtime(format!("енгізу/шығару қатесі: {e}")))?;
+                stdlib::sleep_millis(ms);
+                Value::Null
+            }
+            Builtin::Sqrt => Value::Float(float_arg(&args[0], span)?.sqrt()),
+            Builtin::Pow => match (&args[0], &args[1]) {
+                (Value::Int(a), Value::Int(b)) => {
+                    Value::Int(stdlib::pow_int(*a, *b).map_err(|m| runtime(m.to_string()))?)
+                }
+                (a, b) => Value::Float(float_arg(a, span)?.powf(float_arg(b, span)?)),
+            },
+            Builtin::Abs => match &args[0] {
+                Value::Int(a) => Value::Int(
+                    a.checked_abs()
+                        .ok_or_else(|| runtime(INTEGER_OVERFLOW.to_string()))?,
+                ),
+                other => Value::Float(float_arg(other, span)?.abs()),
+            },
+            Builtin::Min | Builtin::Max => match (&args[0], &args[1]) {
+                (Value::Int(a), Value::Int(b)) => Value::Int(if builtin == Builtin::Min {
+                    *a.min(b)
+                } else {
+                    *a.max(b)
+                }),
+                (a, b) => {
+                    let (a, b) = (float_arg(a, span)?, float_arg(b, span)?);
+                    Value::Float(if builtin == Builtin::Min {
+                        stdlib::min_float(a, b)
+                    } else {
+                        stdlib::max_float(a, b)
+                    })
+                }
+            },
+            Builtin::Round => match &args[0] {
+                Value::Int(i) => Value::Int(*i),
+                other => {
+                    let x = float_arg(other, span)?;
+                    Value::Int(stdlib::round(x).ok_or_else(|| {
+                        KzaError::type_error(format!("{:?}{NOT_AN_INTEGER}", Value::Float(x)), span)
+                    })?)
+                }
+            },
+            Builtin::ReadFile => {
+                let path = str_arg(&args[0], span)?;
+                let bytes = std::fs::read(path)
+                    .map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_CANNOT_READ)))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_NOT_UTF8)))?;
+                Value::str(&text)
+            }
+            Builtin::WriteFile | Builtin::AppendFile => {
+                let path = str_arg(&args[0], span)?;
+                let text = str_arg(&args[1], span)?;
+                let written = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .append(builtin == Builtin::AppendFile)
+                    .truncate(builtin == Builtin::WriteFile)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(text.as_bytes()));
+                written.map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_CANNOT_WRITE)))?;
+                Value::Null
+            }
+            Builtin::FileExists => {
+                Value::Bool(std::path::Path::new(str_arg(&args[0], span)?).exists())
+            }
+            Builtin::Print
+            | Builtin::Read
+            | Builtin::Len
+            | Builtin::ToStr
+            | Builtin::ToInt
+            | Builtin::ToFloat
+            | Builtin::TypeOf => unreachable!("handled in call_builtin"),
+        })
+    }
+}
+
+// ------------------------------------------------------------ library methods
+
+fn dict_get(dict: &Dict, key: &Value, span: Span) -> Result<Value> {
+    dict.get(key)
+        .cloned()
+        .ok_or_else(|| KzaError::runtime(format!("{key:?}{}", stdlib::DICT_NO_KEY), span))
+}
+
+fn dict_method(dict: &Rc<RefCell<Dict>>, name: &str, args: &[Value], span: Span) -> Result<Value> {
+    let count = |n: usize| expect_args(name, args, n, span);
+    Ok(match name {
+        "ұзындық" => {
+            count(0)?;
+            Value::Int(dict.borrow().len() as i64)
+        }
+        "бар_ма" => {
+            count(1)?;
+            Value::Bool(dict.borrow().get(&args[0]).is_some())
+        }
+        "жой" => {
+            count(1)?;
+            let removed = dict.borrow_mut().remove(&args[0]);
+            removed.ok_or_else(|| {
+                KzaError::runtime(format!("{:?}{}", args[0], stdlib::DICT_NO_KEY), span)
+            })?
+        }
+        "кілттер" => {
+            count(0)?;
+            Value::list(dict.borrow().iter().map(|(k, _)| k.clone()).collect())
+        }
+        "мәндер" => {
+            count(0)?;
+            Value::list(dict.borrow().iter().map(|(_, v)| v.clone()).collect())
+        }
+        "алу" => {
+            count(2)?;
+            let found = dict.borrow().get(&args[0]).cloned();
+            found.unwrap_or_else(|| args[1].clone())
+        }
+        _ => {
+            return Err(KzaError::runtime(
+                format!("сөздікте '{name}' әдісі жоқ"),
+                span,
+            ))
+        }
+    })
+}
+
+fn str_arg(value: &Value, span: Span) -> Result<&str> {
+    match value {
+        Value::Str(s) => Ok(s),
+        other => Err(KzaError::type_error(
+            format!("мәтін күтілді, бірақ {} берілді", other.type_name()),
+            span,
+        )),
+    }
+}
+
+fn int_arg(value: &Value, span: Span) -> Result<i64> {
+    match value {
+        Value::Int(i) => Ok(*i),
+        other => Err(KzaError::type_error(
+            format!("бүтін күтілді, бірақ {} берілді", other.type_name()),
+            span,
+        )),
+    }
+}
+
+fn float_arg(value: &Value, span: Span) -> Result<f64> {
+    value.as_f64().ok_or_else(|| {
+        KzaError::type_error(
+            format!("сан күтілді, бірақ {} берілді", value.type_name()),
+            span,
+        )
+    })
+}
+
+fn str_list(items: Vec<String>) -> Value {
+    Value::list(items.iter().map(|s| Value::str(s)).collect())
+}
+
+fn str_method(s: &str, name: &str, args: &[Value], span: Span) -> Result<Value> {
+    let count = |n: usize| expect_args(name, args, n, span);
+    Ok(match name {
+        "бөл" if args.is_empty() => str_list(stdlib::split_whitespace(s)),
+        "бөл" => {
+            count(1)?;
+            str_list(stdlib::split(s, str_arg(&args[0], span)?))
+        }
+        "ауыстыр" => {
+            count(2)?;
+            let (old, new) = (str_arg(&args[0], span)?, str_arg(&args[1], span)?);
+            Value::str(&stdlib::replace(s, old, new))
+        }
+        "бар_ма" => {
+            count(1)?;
+            Value::Bool(s.contains(str_arg(&args[0], span)?))
+        }
+        "басталады" => {
+            count(1)?;
+            Value::Bool(s.starts_with(str_arg(&args[0], span)?))
+        }
+        "аяқталады" => {
+            count(1)?;
+            Value::Bool(s.ends_with(str_arg(&args[0], span)?))
+        }
+        "бас_әріп" => {
+            count(0)?;
+            Value::str(&stdlib::upper(s))
+        }
+        "кіші_әріп" => {
+            count(0)?;
+            Value::str(&stdlib::lower(s))
+        }
+        "кесінді" => {
+            count(2)?;
+            let (a, b) = (int_arg(&args[0], span)?, int_arg(&args[1], span)?);
+            Value::str(&stdlib::slice(s, a, b).map_err(|m| KzaError::runtime(m, span))?)
+        }
+        "тазала" => {
+            count(0)?;
+            Value::str(s.trim())
+        }
+        "орны" => {
+            count(1)?;
+            Value::Int(stdlib::find(s, str_arg(&args[0], span)?))
+        }
+        _ => {
+            return Err(KzaError::runtime(
+                format!("мәтінде '{name}' әдісі жоқ"),
+                span,
+            ))
+        }
+    })
+}
+
+/// The order `сұрыпта` puts numbers and strings in: integers and strings as usual, floats
+/// by IEEE 754 total order (so NaN has a place).
+fn sort_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+fn list_method(
+    list: &Rc<RefCell<Vec<Value>>>,
+    name: &str,
+    args: &[Value],
+    span: Span,
+) -> Result<Value> {
+    let count = |n: usize| expect_args(name, args, n, span);
+    let len = list.borrow().len();
+    let index_error = |i: i64| KzaError::runtime(format!("{i}{INDEX_OUT_OF_RANGE}{len})"), span);
+    Ok(match name {
+        "жой" => {
+            count(1)?;
+            let i = int_arg(&args[0], span)?;
+            let index = usize::try_from(i)
+                .ok()
+                .filter(|&i| i < len)
+                .ok_or_else(|| index_error(i))?;
+            list.borrow_mut().remove(index)
+        }
+        "кірістір" => {
+            count(2)?;
+            let i = int_arg(&args[0], span)?;
+            let index = usize::try_from(i)
+                .ok()
+                .filter(|&i| i <= len)
+                .ok_or_else(|| index_error(i))?;
+            list.borrow_mut().insert(index, args[1].clone());
+            Value::Null
+        }
+        "сұрыпта" => {
+            count(0)?;
+            list.borrow_mut().sort_by(sort_order);
+            Value::Null
+        }
+        "кері" => {
+            count(0)?;
+            list.borrow_mut().reverse();
+            Value::Null
+        }
+        "кесінді" => {
+            count(2)?;
+            let (a, b) = (int_arg(&args[0], span)?, int_arg(&args[1], span)?);
+            let (a, b) = stdlib::check_range(a, b, len).map_err(|m| KzaError::runtime(m, span))?;
+            Value::list(list.borrow()[a..b].to_vec())
+        }
+        "бар_ма" => {
+            count(1)?;
+            Value::Bool(list.borrow().iter().any(|v| v == &args[0]))
+        }
+        "орны" => {
+            count(1)?;
+            let position = list.borrow().iter().position(|v| v == &args[0]);
+            Value::Int(position.map_or(-1, |i| i as i64))
+        }
+        "біріктір" => {
+            count(1)?;
+            let separator = str_arg(&args[0], span)?;
+            let items = list.borrow();
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                parts.push(str_arg(item, span)?.to_string());
+            }
+            Value::str(&parts.join(separator))
+        }
+        _ => {
+            return Err(KzaError::runtime(
+                format!("тізімде '{name}' әдісі жоқ"),
+                span,
+            ))
+        }
+    })
 }
 
 // ------------------------------------------------------------------ helpers
@@ -815,8 +1306,9 @@ fn declare(
     Ok(())
 }
 
-fn make_class(decl: &Rc<ClassDecl>, env: &Env) -> Class {
+fn make_class(decl: &Rc<ClassDecl>, env: &Env, parent: Option<Rc<Class>>) -> Class {
     Class {
+        parent,
         decl: decl.clone(),
         methods: decl
             .methods
@@ -858,6 +1350,16 @@ fn check_type(
 }
 
 fn get_member(object: &Value, name: &str, span: Span) -> Result<Value> {
+    if let Value::Class(class) = object {
+        if let Some((decl, owner)) = class.find_static(name) {
+            return Ok(Value::Function(Rc::new(Function {
+                decl,
+                closure: owner.closure.clone(),
+                this: None,
+                class: Some(owner),
+            })));
+        }
+    }
     let Value::Instance(inst) = object else {
         return Err(KzaError::type_error(
             format!("{} түрінде '{name}' мүшесі жоқ", object.type_name()),
@@ -868,11 +1370,12 @@ fn get_member(object: &Value, name: &str, span: Span) -> Result<Value> {
     if let Some(value) = field {
         return Ok(value);
     }
-    if let Some(decl) = inst.class.methods.get(name) {
+    if let Some((decl, owner)) = inst.class.find_method(name) {
         return Ok(Value::Function(Rc::new(Function {
-            decl: decl.clone(),
-            closure: inst.class.closure.clone(),
+            decl,
+            closure: owner.closure.clone(),
             this: Some(inst.clone()),
+            class: Some(owner),
         })));
     }
     Err(KzaError::runtime(

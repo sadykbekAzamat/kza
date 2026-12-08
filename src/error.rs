@@ -72,7 +72,7 @@ impl KzaError {
         } else {
             ("", "", "", "")
         };
-        let Span { line, col } = self.span;
+        let Span { line, col, .. } = self.span;
         let gutter = " ".repeat(line.to_string().len());
 
         let mut out = format!(

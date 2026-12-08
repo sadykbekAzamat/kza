@@ -24,6 +24,13 @@ open-source programming language with Kazakh syntax.
 
 ## Features
 
+- With [`kzrunb`](https://github.com/sadykbekAzamat/kza#install) installed (the extension
+  runs `kzrunb lsp`):
+  - errors while you type, in Kazakh, with "did you mean" hints for misspelled names;
+  - completion of keywords, built-in functions, methods and the program's own names;
+  - go to definition (F12), also into files loaded with `жүкте`;
+  - hover: what a keyword means, a function's parameters;
+  - formatting (Shift+Alt+F): indentation and spaces, as `kzrunb fmt`.
 - Syntax highlighting for `.kza` files: keywords, types, classes, functions, methods,
   strings, numbers, comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
@@ -68,3 +75,24 @@ KZA repository. Issues and pull requests are welcome.
 ## License
 
 [MIT](https://github.com/sadykbekAzamat/kza/blob/main/LICENSE)
+
+## Settings
+
+| Setting             | Default  | Meaning                                              |
+|---------------------|----------|------------------------------------------------------|
+| `kza.server.enable` | `true`   | Run the language server (`kzrunb lsp`)               |
+| `kza.server.path`   | `kzrunb` | The `kzrunb` program, a full path if not on the PATH |
+
+Without `kzrunb`, highlighting and snippets work as before; the extension says once where to
+get `kzrunb`.
+
+## Publishing (for maintainers)
+
+```bash
+npx @vscode/vsce package                                # kza-language-<version>.vsix
+npx @vscode/vsce publish -p <Marketplace token>          # Visual Studio Marketplace
+npx ovsx publish kza-language-<version>.vsix -p <token>  # Open VSX (Cursor, VSCodium, …)
+```
+
+`node test/client.test.js` (with `KZRUNB=path/to/kzrunb`) tests the language client without
+VS Code.

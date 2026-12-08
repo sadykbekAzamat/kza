@@ -16,6 +16,7 @@ USAGE:
 
 COMMANDS:
     run [file.kza]     Run a program (default: main.kza)
+    repl               Type KZA a line at a time (also `kzrunb` alone, in a terminal)
     check <file.kza>   Check a program for errors without running it
     new <name>         Create a new project
     build <file.kza>   Compile to a native executable
@@ -23,6 +24,9 @@ COMMANDS:
                                 --target <os>  build for another system: windows, linux,
                                                macos, windows-arm64, linux-arm64, macos-x64
                                 --emit c       write the C code only
+                                --icon <f.ico> the icon of a Windows program (default: KZA's)
+    fmt <files.kza>    Put programs in the standard layout (indentation, spaces); --check only checks
+    lsp                Language server for editors (Language Server Protocol over stdio)
     setup              Download Zig (~50 MB, once): builds for every system, no C compiler needed
     ast <file.kza>     Print the syntax tree (for compiler development)
     ir <file.kza>      Print the typed intermediate representation (for compiler development)
@@ -36,6 +40,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
     let code = match arg(0) {
+        // In a terminal, `kzrunb` alone starts the REPL.
+        None if io::stdin().is_terminal() => cmd_repl(),
+        Some("repl") => cmd_repl(),
         None | Some("help" | "--help" | "-h") => {
             print!("{HELP}");
             0
@@ -50,6 +57,14 @@ fn main() -> ExitCode {
         Some("ir") => with_file(arg(1), "ir", cmd_ir),
         Some("build") => cmd_build(&args[1..]),
         Some("setup") => cmd_setup(),
+        Some("fmt") => cmd_fmt(&args[1..]),
+        Some("lsp") => match kza::lsp::serve(io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("қате: {e}");
+                1
+            }
+        },
         Some("new") => match arg(1) {
             Some(name) => cmd_new(name),
             None => usage("new <name>"),
@@ -86,17 +101,17 @@ fn read_source(path: &str) -> Option<String> {
     }
 }
 
-fn report(error: &kza::KzaError, source: &str, path: &str) {
+fn report(error: &kza::KzaError, sources: &kza::Sources) {
     let color = io::stderr().is_terminal() && env::var_os("NO_COLOR").is_none();
-    eprint!("{}", error.render(source, path, color));
+    eprint!("{}", sources.render(error, color));
 }
 
-fn report_all(errors: &[kza::KzaError], source: &str, path: &str) {
+fn report_all(errors: &[kza::KzaError], sources: &kza::Sources) {
     for (i, error) in errors.iter().enumerate() {
         if i > 0 {
             eprintln!();
         }
-        report(error, source, path);
+        report(error, sources);
     }
     if errors.len() > 1 {
         eprintln!("\n{} қате табылды", errors.len());
@@ -107,17 +122,20 @@ fn cmd_run(path: &str) -> u8 {
     let Some(source) = read_source(path) else {
         return 1;
     };
-    let thread_source = source.clone();
+    let thread_path = path.to_string();
     let handle = thread::Builder::new()
         .name("kza-main".into())
         .stack_size(STACK_SIZE)
         .spawn(move || {
-            let compiled = kza::compile(&thread_source)?;
-            let stdout = io::stdout();
-            let mut out = stdout.lock();
-            kza::interpreter::Interpreter::new(&mut out)
-                .run(&compiled.program)
-                .map_err(|e| vec![e])
+            let (sources, compiled) = kza::compile_program(&thread_path, &source);
+            let result = compiled.and_then(|compiled| {
+                let stdout = io::stdout();
+                let mut out = stdout.lock();
+                kza::interpreter::Interpreter::new(&mut out)
+                    .run(&compiled.program)
+                    .map_err(|e| vec![e])
+            });
+            (sources, result)
         });
     let result = match handle {
         Ok(handle) => handle.join(),
@@ -127,9 +145,9 @@ fn cmd_run(path: &str) -> u8 {
         }
     };
     match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(errors)) => {
-            report_all(&errors, &source, path);
+        Ok((_, Ok(()))) => 0,
+        Ok((sources, Err(errors))) => {
+            report_all(&errors, &sources);
             1
         }
         // The panic message has already been printed by the default hook.
@@ -141,13 +159,13 @@ fn cmd_check(path: &str) -> u8 {
     let Some(source) = read_source(path) else {
         return 1;
     };
-    match kza::compile(&source) {
-        Ok(_) => {
+    match kza::compile_program(path, &source) {
+        (_, Ok(_)) => {
             println!("✓ {path}: қате табылмады");
             0
         }
-        Err(errors) => {
-            report_all(&errors, &source, path);
+        (sources, Err(errors)) => {
+            report_all(&errors, &sources);
             1
         }
     }
@@ -163,7 +181,7 @@ fn cmd_ast(path: &str) -> u8 {
             0
         }
         Err(error) => {
-            report(&error, &source, path);
+            report(&error, &kza::Sources::single(path, &source));
             1
         }
     }
@@ -173,13 +191,13 @@ fn cmd_ir(path: &str) -> u8 {
     let Some(source) = read_source(path) else {
         return 1;
     };
-    match kza::compile(&source) {
-        Ok(compiled) => {
+    match kza::compile_program(path, &source) {
+        (_, Ok(compiled)) => {
             print!("{}", compiled.module);
             0
         }
-        Err(errors) => {
-            report_all(&errors, &source, path);
+        (sources, Err(errors)) => {
+            report_all(&errors, &sources);
             1
         }
     }
@@ -189,9 +207,11 @@ fn cmd_ir(path: &str) -> u8 {
 const NO_C_COMPILER: u8 = 3;
 
 fn cmd_build(args: &[String]) -> u8 {
-    const USAGE: &str = "build <file.kza> [-o <output>] [--target <os>] [--emit c]";
+    const USAGE: &str =
+        "build <file.kza> [-o <output>] [--target <os>] [--emit c] [--icon <file.ico>]";
     let mut input = None;
     let mut output = None;
+    let mut icon_path: Option<String> = None;
     let mut target = None;
     let mut emit_c = false;
     let mut rest = args.iter();
@@ -220,6 +240,10 @@ fn cmd_build(args: &[String]) -> u8 {
                 Some("c") => emit_c = true,
                 _ => return usage(USAGE),
             },
+            "--icon" => match rest.next() {
+                Some(value) => icon_path = Some(value.clone()),
+                None => return usage(USAGE),
+            },
             _ if input.is_none() => input = Some(arg.clone()),
             _ => return usage(USAGE),
         }
@@ -230,17 +254,32 @@ fn cmd_build(args: &[String]) -> u8 {
     let Some(source) = read_source(&path) else {
         return 1;
     };
-    let compiled = match kza::compile(&source) {
+    let icon = match &icon_path {
+        None => None,
+        Some(icon_path) => match fs::read(icon_path) {
+            Ok(bytes) if kza::native::is_icon(&bytes) => Some(bytes),
+            Ok(_) => {
+                eprintln!("қате: '{icon_path}' белгіше (.ico) файлы емес");
+                return 2;
+            }
+            Err(e) => {
+                eprintln!("қате: '{icon_path}' файлын оқу мүмкін болмады: {e}");
+                return 2;
+            }
+        },
+    };
+    let (sources, compiled) = kza::compile_program(&path, &source);
+    let compiled = match compiled {
         Ok(compiled) => compiled,
         Err(errors) => {
-            report_all(&errors, &source, &path);
+            report_all(&errors, &sources);
             return 1;
         }
     };
-    let c_code = match kza::codegen_c::generate(&compiled.module, &source, &path) {
+    let c_code = match kza::codegen_c::generate(&compiled.module, &sources) {
         Ok(code) => code,
         Err(error) => {
-            report(&error, &source, &path);
+            report(&error, &sources);
             return 1;
         }
     };
@@ -259,21 +298,49 @@ fn cmd_build(args: &[String]) -> u8 {
         return 0;
     }
 
-    let mut out = PathBuf::from(output.unwrap_or(stem));
+    let mut out = PathBuf::from(output.unwrap_or_else(|| stem.clone()));
     let windows = target.map_or(cfg!(windows), |t| t.windows);
     if windows && out.extension().is_none() {
         out.set_extension("exe");
     }
+    if icon.is_some() && !windows {
+        eprintln!("ескерту: --icon тек Windows бағдарламаларына қолданылады");
+    }
     let Some(compiler) = choose_compiler(target) else {
         return NO_C_COMPILER;
     };
+    let with_resources = windows && matches!(compiler, kza::native::Compiler::Zig { .. });
+    if icon.is_some() && windows && !with_resources {
+        eprintln!(
+            "ескерту: белгіше тек Zig арқылы құрастырғанда қосылады (kzrunb setup), \
+             ал қазір {} қолданылады",
+            compiler.path().display()
+        );
+    }
     let dir = env::temp_dir().join(format!("kza-build-{}", process::id()));
     let c_file = dir.join("main.c");
-    if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::write(&c_file, c_code)) {
+    let icon_file = dir.join(kza::native::ICON_FILE);
+    let rc_file = dir.join("resources.rc");
+    let exe_name = out
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let written = fs::create_dir_all(&dir)
+        .and_then(|_| fs::write(&c_file, c_code))
+        .and_then(|_| {
+            if !with_resources {
+                return Ok(());
+            }
+            let icon = icon.as_deref().unwrap_or(kza::native::KZA_ICON);
+            let script = kza::native::windows_resources(&stem, &exe_name);
+            fs::write(&icon_file, icon).and_then(|_| fs::write(&rc_file, script))
+        });
+    if let Err(e) = written {
         eprintln!("қате: уақытша C файлын жазу мүмкін болмады: {e}");
         return 1;
     }
-    let result = kza::native::compile_c(&compiler, &c_file, &out);
+    let resources = with_resources.then_some(rc_file.as_path());
+    let result = kza::native::compile_c(&compiler, &c_file, resources, &out);
     let _ = fs::remove_dir_all(&dir);
     match result {
         Ok(()) => {
@@ -293,9 +360,14 @@ fn cmd_build(args: &[String]) -> u8 {
 
 /// The system C compiler for this machine, Zig otherwise; Zig for other systems. Explains
 /// what to install when there is none.
+///
+/// On Windows, Zig comes first when it is installed (and `KZA_CC` does not name a compiler):
+/// its `.exe` files carry an icon and version information, and need only the C library every
+/// Windows 10 and 11 has, while Clang and MSVC programs need the Visual C++ runtime.
 fn choose_compiler(target: Option<kza::native::Target>) -> Option<kza::native::Compiler> {
     use kza::native::{find_c_compiler, find_zig, Compiler};
-    if target.is_none() {
+    let prefer_zig = cfg!(windows) && !env::var_os("KZA_CC").is_some_and(|v| !v.is_empty());
+    if target.is_none() && !(prefer_zig && find_zig().is_some()) {
         if let Some(compiler) = find_c_compiler() {
             return Some(compiler);
         }
@@ -314,6 +386,53 @@ fn choose_compiler(target: Option<kza::native::Target>) -> Option<kza::native::C
         ),
     }
     None
+}
+
+/// `kzrunb fmt [--check] files...`: rewrites each file in the standard layout; with
+/// `--check`, only lists the files that are not in it (exit code 1 if any).
+fn cmd_fmt(args: &[String]) -> u8 {
+    let check = args.iter().any(|a| a == "--check");
+    let files: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
+    if files.is_empty() {
+        return usage("fmt [--check] <file.kza>...");
+    }
+    let mut code = 0;
+    for path in files {
+        let Some(source) = read_source(path) else {
+            code = 1;
+            continue;
+        };
+        let formatted = kza::format::format(&source);
+        if formatted == source {
+            continue;
+        }
+        if check {
+            println!("{path}: пішімдеу керек (kzrunb fmt {path})");
+            code = 1;
+        } else if let Err(e) = fs::write(path, &formatted) {
+            eprintln!("қате: '{path}' файлын жазу мүмкін болмады: {e}");
+            code = 1;
+        } else {
+            println!("✓ {path} пішімделді");
+        }
+    }
+    code
+}
+
+fn cmd_repl() -> u8 {
+    // Like `run`: the interpreter needs a big stack for deep recursion.
+    let handle = thread::Builder::new()
+        .name("kza-repl".into())
+        .stack_size(STACK_SIZE)
+        .spawn(kza::repl::run);
+    match handle.map(|h| h.join()) {
+        Ok(Ok(Ok(()))) => 0,
+        Ok(Ok(Err(e))) => {
+            eprintln!("қате: {e}");
+            1
+        }
+        _ => 101,
+    }
 }
 
 fn cmd_setup() -> u8 {

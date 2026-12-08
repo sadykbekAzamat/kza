@@ -15,10 +15,80 @@ pub enum Value {
     Null,
     Str(Rc<str>),
     List(Rc<RefCell<Vec<Value>>>),
+    Dict(Rc<RefCell<Dict>>),
     Function(Rc<Function>),
     Builtin(Builtin),
     Class(Rc<Class>),
     Instance(Rc<Instance>),
+}
+
+/// A dictionary (`сөздік`). Entries keep the order in which their keys were first added;
+/// removing one moves the later ones up. Keys are `бүтін`, `мәтін` or `логикалық`.
+#[derive(Default)]
+pub struct Dict {
+    entries: Vec<(Value, Value)>,
+    index: HashMap<DictKey, usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum DictKey {
+    Int(i64),
+    Str(Rc<str>),
+    Bool(bool),
+}
+
+impl DictKey {
+    fn of(value: &Value) -> DictKey {
+        match value {
+            Value::Int(i) => DictKey::Int(*i),
+            Value::Str(s) => DictKey::Str(s.clone()),
+            Value::Bool(b) => DictKey::Bool(*b),
+            _ => unreachable!("the checker allows only бүтін, мәтін and логикалық keys"),
+        }
+    }
+}
+
+impl Dict {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        self.index
+            .get(&DictKey::of(key))
+            .map(|&i| &self.entries[i].1)
+    }
+
+    /// Adds the entry, or changes the value of an existing key (which keeps its place).
+    pub fn insert(&mut self, key: Value, value: Value) {
+        match self.index.get(&DictKey::of(&key)) {
+            Some(&i) => self.entries[i].1 = value,
+            None => {
+                self.index.insert(DictKey::of(&key), self.entries.len());
+                self.entries.push((key, value));
+            }
+        }
+    }
+
+    /// Removes the entry and gives its value; the entries after it move up.
+    pub fn remove(&mut self, key: &Value) -> Option<Value> {
+        let i = self.index.remove(&DictKey::of(key))?;
+        let (_, value) = self.entries.remove(i);
+        for position in self.index.values_mut() {
+            if *position > i {
+                *position -= 1;
+            }
+        }
+        Some(value)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+        self.entries.iter()
+    }
 }
 
 pub struct Function {
@@ -26,6 +96,8 @@ pub struct Function {
     pub closure: Env,
     /// Set for methods: the object that `бұл` refers to.
     pub this: Option<Rc<Instance>>,
+    /// For methods and constructors: the class they are declared in (`негіз` is its parent).
+    pub class: Option<Rc<Class>>,
 }
 
 pub struct Class {
@@ -33,6 +105,55 @@ pub struct Class {
     pub methods: HashMap<String, Rc<FnDecl>>,
     pub field_types: HashMap<String, Type>,
     pub closure: Env,
+    pub parent: Option<Rc<Class>>,
+}
+
+impl Class {
+    /// This class and its ancestors, nearest first.
+    pub fn chain(self: &Rc<Self>) -> Vec<Rc<Class>> {
+        let mut chain = vec![self.clone()];
+        while let Some(parent) = chain.last().and_then(|c| c.parent.clone()) {
+            chain.push(parent);
+        }
+        chain
+    }
+
+    /// The method `name` of this class or of the nearest ancestor that has one, with the
+    /// class it is declared in.
+    pub fn find_method(self: &Rc<Self>, name: &str) -> Option<(Rc<FnDecl>, Rc<Class>)> {
+        self.chain()
+            .into_iter()
+            .find_map(|c| c.methods.get(name).cloned().map(|m| (m, c)))
+    }
+
+    /// An `ортақ` method, looked up the same way.
+    pub fn find_static(self: &Rc<Self>, name: &str) -> Option<(Rc<FnDecl>, Rc<Class>)> {
+        self.chain().into_iter().find_map(|c| {
+            let method = c.decl.statics.iter().find(|m| m.name == name).cloned();
+            method.map(|m| (m, c))
+        })
+    }
+
+    /// The constructor a new object runs: its class's, or the nearest ancestor's.
+    pub fn find_constructor(self: &Rc<Self>) -> Option<(Rc<FnDecl>, Rc<Class>)> {
+        self.chain()
+            .into_iter()
+            .find_map(|c| c.decl.constructor.clone().map(|ctor| (ctor, c)))
+    }
+
+    pub fn field_type(self: &Rc<Self>, name: &str) -> Option<(Type, Rc<Class>)> {
+        self.chain()
+            .into_iter()
+            .find_map(|c| c.field_types.get(name).cloned().map(|ty| (ty, c)))
+    }
+
+    /// Whether its objects are also of type `name`: the class itself, an ancestor, or an
+    /// interface that it or an ancestor implements.
+    pub fn is_a(&self, name: &str) -> bool {
+        self.decl.name == name
+            || self.decl.parents.iter().any(|(parent, _)| parent == name)
+            || self.parent.as_ref().is_some_and(|p| p.is_a(name))
+    }
 }
 
 pub struct Instance {
@@ -49,10 +170,25 @@ pub enum Builtin {
     ToInt,
     ToFloat,
     TypeOf,
+    IsInt,
+    IsFloat,
+    Random,
+    Time,
+    Sleep,
+    Sqrt,
+    Pow,
+    Abs,
+    Min,
+    Max,
+    Round,
+    ReadFile,
+    WriteFile,
+    AppendFile,
+    FileExists,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 7] = [
+    pub const ALL: [Builtin; 22] = [
         Builtin::Print,
         Builtin::Read,
         Builtin::Len,
@@ -60,6 +196,21 @@ impl Builtin {
         Builtin::ToInt,
         Builtin::ToFloat,
         Builtin::TypeOf,
+        Builtin::IsInt,
+        Builtin::IsFloat,
+        Builtin::Random,
+        Builtin::Time,
+        Builtin::Sleep,
+        Builtin::Sqrt,
+        Builtin::Pow,
+        Builtin::Abs,
+        Builtin::Min,
+        Builtin::Max,
+        Builtin::Round,
+        Builtin::ReadFile,
+        Builtin::WriteFile,
+        Builtin::AppendFile,
+        Builtin::FileExists,
     ];
 
     pub fn name(self) -> &'static str {
@@ -71,6 +222,36 @@ impl Builtin {
             Builtin::ToInt => "бүтінге",
             Builtin::ToFloat => "бөлшекке",
             Builtin::TypeOf => "түрі",
+            Builtin::IsInt => "бүтін_бе",
+            Builtin::IsFloat => "бөлшек_пе",
+            Builtin::Random => "кездейсоқ",
+            Builtin::Time => "уақыт",
+            Builtin::Sleep => "күт",
+            Builtin::Sqrt => "түбір",
+            Builtin::Pow => "дәреже",
+            Builtin::Abs => "модуль",
+            Builtin::Min => "ең_кіші",
+            Builtin::Max => "ең_үлкен",
+            Builtin::Round => "дөңгелекте",
+            Builtin::ReadFile => "файл_оқы",
+            Builtin::WriteFile => "файл_жаз",
+            Builtin::AppendFile => "файл_қос",
+            Builtin::FileExists => "файл_бар_ма",
+        }
+    }
+
+    /// How many arguments it takes; `оқы` takes 0 or 1 and `жаз` any number.
+    pub fn arity(self) -> Option<usize> {
+        match self {
+            Builtin::Print | Builtin::Read => None,
+            Builtin::Time => Some(0),
+            Builtin::Random
+            | Builtin::Pow
+            | Builtin::Min
+            | Builtin::Max
+            | Builtin::WriteFile
+            | Builtin::AppendFile => Some(2),
+            _ => Some(1),
         }
     }
 }
@@ -84,6 +265,10 @@ impl Value {
         Value::List(Rc::new(RefCell::new(items)))
     }
 
+    pub fn dict(dict: Dict) -> Value {
+        Value::Dict(Rc::new(RefCell::new(dict)))
+    }
+
     /// The Kazakh name of the value's type, as shown in error messages and by `түрі()`.
     pub fn type_name(&self) -> String {
         match self {
@@ -93,6 +278,7 @@ impl Value {
             Value::Null => "бос".into(),
             Value::Str(_) => "мәтін".into(),
             Value::List(_) => "тізім".into(),
+            Value::Dict(_) => "сөздік".into(),
             Value::Function(_) | Value::Builtin(_) => "функция".into(),
             Value::Class(_) => "сынып".into(),
             Value::Instance(inst) => inst.class.decl.name.clone(),
@@ -111,6 +297,7 @@ impl Value {
             Value::Str(_) => Some(Type::Str),
             Value::Instance(inst) => Some(Type::Class(inst.class.decl.name.clone())),
             Value::List(_)
+            | Value::Dict(_)
             | Value::Null
             | Value::Function(_)
             | Value::Builtin(_)
@@ -126,11 +313,12 @@ impl Value {
             | (Type::Bool, Value::Bool(_))
             // Element and parameter types are enforced by the checker.
             | (Type::List(_), Value::List(_))
+            | (Type::Dict(..), Value::Dict(_))
             | (Type::Function { .. }, Value::Function(_) | Value::Builtin(_))
             | (Type::Void, Value::Null)
             // Object and function references may be empty.
             | (Type::Class(_) | Type::Function { .. }, Value::Null) => true,
-            (Type::Class(name), Value::Instance(inst)) => inst.class.decl.name == *name,
+            (Type::Class(name), Value::Instance(inst)) => inst.class.is_a(name),
             _ => false,
         }
     }
@@ -151,6 +339,7 @@ impl Value {
             Type::Str => Value::str(""),
             Type::Bool => Value::Bool(false),
             Type::List(_) => Value::list(Vec::new()),
+            Type::Dict(..) => Value::dict(Dict::default()),
             Type::Void | Type::Class(_) | Type::Function { .. } => Value::Null,
         }
     }
@@ -178,6 +367,14 @@ impl PartialEq for Value {
             (Value::Null, Value::Null) => true,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
+            // The same keys with equal values, in any order.
+            (Value::Dict(a), Value::Dict(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return true;
+                }
+                let (a, b) = (a.borrow(), b.borrow());
+                a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
+            }
             // The same function of the same object (for methods) or closure.
             (Value::Function(a), Value::Function(b)) => {
                 Rc::ptr_eq(&a.decl, &b.decl)
@@ -242,6 +439,19 @@ fn write_value(
                 write_value(f, item, depth + 1, true)?;
             }
             write!(f, "]")
+        }
+        Value::Dict(_) if depth >= MAX_DISPLAY_DEPTH => write!(f, "{{...}}"),
+        Value::Dict(dict) => {
+            write!(f, "{{")?;
+            for (i, (key, value)) in dict.borrow().iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_value(f, key, depth + 1, true)?;
+                write!(f, ": ")?;
+                write_value(f, value, depth + 1, true)?;
+            }
+            write!(f, "}}")
         }
         Value::Function(func) => write!(f, "<функция {}>", func.decl.name),
         Value::Builtin(b) => write!(f, "<кірістірілген функция {}>", b.name()),

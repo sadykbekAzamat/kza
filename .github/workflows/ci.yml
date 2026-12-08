@@ -100,6 +100,84 @@ jobs:
             echo "ok: $n"
           done
 
+  # install.sh and install.ps1 against archives packed like release.yml packs them, served
+  # from this machine instead of GitHub.
+  install:
+    name: Install scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: windows-latest, name: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked
+      - name: Pack and serve
+        shell: bash
+        run: |
+          name=kzrunb-${{ matrix.name }}
+          mkdir -p "dist/$name"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/debug/kzrunb.exe "dist/$name/"
+            (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
+            (cd dist && sha256sum "$name.zip" > SHA256SUMS)
+          else
+            cp target/debug/kzrunb "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            (cd dist && shasum -a 256 "$name.tar.gz" > SHA256SUMS)
+          fi
+          cat dist/SHA256SUMS
+          python3 -m http.server 8765 --directory dist > /dev/null 2>&1 &
+          sleep 3
+      - name: install.sh
+        if: runner.os != 'Windows'
+        env:
+          KZA_DOWNLOAD_URL: http://127.0.0.1:8765
+          KZA_INSTALL_DIR: ${{ runner.temp }}/kza-bin
+          KZA_NO_MODIFY_PATH: "1"
+        run: |
+          sh install.sh
+          "$KZA_INSTALL_DIR/kzrunb" run examples/hello.kza
+      - name: install.ps1 (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          KZA_DOWNLOAD_URL: http://127.0.0.1:8765
+          KZA_INSTALL_DIR: ${{ runner.temp }}\kza-bin
+          KZA_NO_MODIFY_PATH: "1"
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & "$env:KZA_INSTALL_DIR\kzrunb.exe" run examples/hello.kza
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  # The playground: KZA compiled to WebAssembly must behave like kzrunb.
+  playground:
+    name: Playground (WebAssembly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: playground/build.sh
+      - run: cargo build --locked
+      - run: node playground/test.mjs
+      - name: The VS Code extension's language client
+        run: KZRUNB=target/debug/kzrunb node editors/vscode/test/client.test.js
+      - name: Format and lint
+        working-directory: playground
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+
   lint:
     name: Format and lint
     runs-on: ubuntu-latest
@@ -110,3 +188,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Check the install scripts
+        run: |
+          shellcheck install.sh
+          pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("install.ps1", [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'

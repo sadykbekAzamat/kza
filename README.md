@@ -36,29 +36,57 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 (through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
 package manager, editor support and a standard library.
 
-> **Status: early development (v0.2).** The front end (lexer, parser, AST), a static type
+> **Status: early development (v0.6).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today, and `kzrunb build` compiles every program
 > the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
-## Quick start
+## Try it in the browser
 
-You need [Rust](https://rustup.rs) 1.74 or newer.
+The [**playground**](https://sadykbekazamat.github.io/kza/) runs KZA in a web browser — write
+a program and press **Іске қосу** (Ctrl+Enter); nothing to install.
+
+**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 14 short
+lessons, from the first `жаз` to classes, a game, dictionaries, catching errors and
+inheritance, each with an example that opens in the playground.
+
+## Install
+
+**macOS and Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.sh | sh
+```
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
+```
+
+The scripts download `kzrunb` for your system from the latest
+[release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.6.0` for a particular release,
+`KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
+download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
+
+**From source**, with [Rust](https://rustup.rs) 1.74 or newer:
 
 ```bash
 git clone https://github.com/sadykbekAzamat/kza.git
 cd kza
 cargo install --path .
-
-kzrunb run examples/adam.kza
 ```
 
-Create a project:
+## Quick start
 
 ```bash
 kzrunb new my-project
 cd my-project
-kzrunb run
+kzrunb run                # runs main.kza
+kzrunb build main.kza     # makes a native executable: ./main (main.exe on Windows)
 ```
+
+More programs are in [`examples/`](examples).
 
 ## Native executables
 
@@ -89,7 +117,7 @@ kzrunb build main.kza --target macos                # macOS on Apple Silicon
 
 Targets: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`,
 `macos-arm64` (`windows`, `linux` and `macos` are short for the most common ones). A program
-is about 30–80 KB and needs nothing else to run.
+is about 30–120 KB and needs nothing else to run.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
 runs about 100 times faster. Every language feature is supported: lists, classes, function
@@ -97,16 +125,37 @@ values and closures included. Memory is managed automatically: a garbage collect
 the program frees strings, lists and objects that are no longer used, so a long-running loop
 keeps using the same small amount of memory.
 
+### Windows programs
+
+- **Icon and details.** A Windows program built with Zig (always with `--target windows`; on
+  Windows itself whenever Zig is installed) has the KZA icon, and its properties name the
+  program. `--icon my.ico` sets another icon.
+- **Double-click.** Started from Explorer, a program gets a console window of its own that
+  would close the moment it ends. So it waits for Enter first — after an error too — and its
+  output stays readable. Started from a terminal, it does not wait.
+- **Kazakh input.** `оқы` reads what is typed in the console in any language, whatever the
+  console's code page.
+- **Needs:** Windows 10 or 11 (Zig builds need only the C library Windows includes).
+- **"Windows protected your PC".** A new program from the internet that is not code-signed
+  gets this SmartScreen warning: click *More info → Run anyway*. Code signing removes it, but
+  needs a paid certificate.
+
 ## Editor support
 
-**VS Code:** syntax highlighting, snippets and a file icon for `.kza` files are in
-[`editors/vscode`](editors/vscode). To install from source:
+**VS Code:** the [KZA Language](https://marketplace.visualstudio.com/items?itemName=kz-beta.kza-language)
+extension ([`editors/vscode`](editors/vscode)) highlights `.kza` files and has snippets;
+with `kzrunb` installed it also shows errors while you type (with "did you mean"
+hints), completes names, goes to definitions, explains keywords on hover and formats the
+file. To install from source:
 
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.1.0.vsix
+code --install-extension kza-language-0.6.0.vsix
 ```
+
+**Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
+standard input and output); point your editor's LSP client at it for `.kza` files.
 
 ## The `kzrunb` CLI
 
@@ -119,6 +168,9 @@ code --install-extension kza-language-0.1.0.vsix
 | `kzrunb setup`           | Download Zig once, to build without a C compiler and for other systems |
 | `kzrunb ast file.kza`    | Print the syntax tree (for compiler development)      |
 | `kzrunb ir file.kza`     | Print the typed intermediate representation (KIR)     |
+| `kzrunb repl` (or `kzrunb` alone in a terminal) | Type KZA a line at a time; values are shown |
+| `kzrunb fmt file.kza`    | Put a program in the standard layout (`--check` only checks) |
+| `kzrunb lsp`             | Language server for editors                           |
 | `kzrunb --version`       | Show the version                                      |
 
 ## A tour of the language
@@ -181,7 +233,10 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 | `үшін`        | for         | `және`       | and         |
 | `ішінде`      | in          | `немесе`     | or          |
 | `тоқта`       | break       | `емес`       | not         |
-| `жалғастыр`   | continue    |              |             |
+| `жалғастыр`   | continue    | `байқа`      | try         |
+| `ұста`        | catch       | `лақтыр`     | throw       |
+| `жүкте`       | load a file (`жүкте "көмекші.kza";`) | `интерфейс` | interface |
+| `негіз`       | base (parent class) | `жеке` / `ортақ` | private / static (before a class member) |
 
 ### Types
 
@@ -192,6 +247,7 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 | `мәтін`      | string                  |
 | `логикалық`  | boolean                 |
 | `тізім<T>`   | list of `T`, e.g. `тізім<мәтін>` |
+| `сөздік<K, V>` | dictionary, e.g. `сөздік<мәтін, бүтін>` = `{"алма": 3}` |
 | `функция(T): R` | function, e.g. `функция(бүтін, бүтін): бүтін` |
 | `бос`        | no value                |
 | `Адам`       | any class name          |
@@ -199,7 +255,25 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 ### Built-in functions
 
 `жаз` (print) · `оқы` (read a line) · `ұзындық` (length) · `мәтінге` (to string) ·
-`бүтінге` (to integer) · `бөлшекке` (to float) · `түрі` (type of a value)
+`бүтінге` (to integer) · `бөлшекке` (to float) · `түрі` (type of a value) ·
+`бүтін_бе` / `бөлшек_пе` (is it a number?)
+
+Numbers: `түбір` (square root) · `дәреже` (power) · `модуль` (absolute value) · `ең_кіші` /
+`ең_үлкен` (min / max) · `дөңгелекте` (round) · `кездейсоқ(а, б)` (random integer).
+Time and files: `уақыт` · `күт` (sleep) · `файл_оқы` · `файл_жаз` · `файл_қос` (append) ·
+`файл_бар_ма` (exists).
+
+String methods: `бөл` (split) · `ауыстыр` (replace) · `бар_ма` (contains) · `басталады` /
+`аяқталады` (starts / ends with) · `орны` (index of) · `кесінді` (substring) · `тазала`
+(trim) · `бас_әріп` / `кіші_әріп` (upper / lower case). List methods: `қосу` · `кірістір`
+(insert) · `жой` (remove) · `бар_ма` · `орны` · `кесінді` · `кері` (reverse) · `сұрыпта`
+(sort) · `біріктір` (join). Details are in the [language reference](docs/SPEC.md#7-built-in-functions-and-methods).
+
+```kza
+тұрақты сөздер = "алма бал әже алма".бөл();
+сөздер.сұрыпта();
+жаз(сөздер.біріктір(", "), кездейсоқ(1, 6), түбір(2));
+```
 
 ### Errors in Kazakh
 
@@ -251,9 +325,9 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 2 — Object-oriented programming**
 - [x] Classes, fields, methods, constructors
-- [ ] Inheritance and polymorphism
-- [ ] Encapsulation (private members)
-- [ ] Interfaces, static methods
+- [x] Inheritance and polymorphism (`сынып Ит: Жануар`, `негіз`)
+- [x] Encapsulation (`жеке` members)
+- [x] Interfaces (`интерфейс`), static methods (`ортақ`)
 - [x] Typed lists (`тізім<бүтін>`) and function types (`функция(бүтін): бүтін`)
 - [ ] User-defined generic classes and functions
 
@@ -262,19 +336,24 @@ The compiler is written in Rust with no external dependencies.
 - [x] C code generation and `kzrunb build`: the whole language, closures included
 - [x] Memory management (garbage collection)
 - [x] Building for another OS (`--target windows`) without installing a C compiler
-- [ ] Exceptions
+- [x] Errors that can be caught: `байқа` / `ұста` / `лақтыр`
 
 **Phase 4 — Developer experience**
 - [x] `kzrunb` CLI: `run`, `check`, `new`
 - [x] VS Code extension: syntax highlighting and snippets
 - [ ] VS Code extension on the Marketplace and Open VSX
-- [ ] Language server (LSP)
+- [x] Language server (`kzrunb lsp`): errors while typing, completion, definitions, hover
+- [x] `kzrunb fmt`, a REPL, "did you mean" hints in errors
 - [ ] Debugger support
 
 **Phase 5 — Ecosystem**
-- [ ] Standard library (files, math, time, networking, async)
+- [x] Standard library, first part: math, random numbers, time, files, string and list methods
+- [x] Dictionaries `сөздік<K, V>` and programs of several files (`жүкте`)
+- [ ] Standard library: networking, async
 - [ ] Package manager and registry
+- [x] Tutorial in Kazakh and an online playground (WebAssembly)
 - [ ] Documentation website
+- [x] Prebuilt `kzrunb` for Windows, Linux and macOS; one-line install scripts
 - [ ] Installers: Homebrew, winget, `.deb`, `.rpm`
 
 The long-term vision (in Russian) is in [`start.md`](start.md).

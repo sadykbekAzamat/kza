@@ -60,6 +60,13 @@ the idea before writing code. Describe:
 | `src/native.rs`        | Finds and runs the C compiler or Zig; `kzrunb setup` |
 | `src/sha256.rs`        | SHA-256, to verify the downloaded Zig     |
 | `runtime/kza_runtime.c`| Runtime built into every native program   |
+| `runtime/kza.ico`      | Icon of Windows programs (built in by Zig) |
+| `src/lsp.rs`, `src/json.rs` | The language server (`kzrunb lsp`) and its JSON |
+| `src/format.rs`        | `kzrunb fmt`: the standard layout         |
+| `src/repl.rs`          | `kzrunb repl`                             |
+| `src/suggest.rs`       | "Did you mean …?" hints in errors         |
+| `playground/`          | The interpreter in WebAssembly and the playground page ([README](playground/README.md)) |
+| `docs/oqulyq/`         | The tutorial in Kazakh; each lesson's example is in `examples/` |
 | `src/interpreter.rs`   | Reference interpreter                     |
 | `src/value.rs`         | Runtime values and scopes                 |
 | `src/error.rs`         | Diagnostics                               |
@@ -92,7 +99,20 @@ allocation and spoils freed memory, so a value freed too early shows up as a tes
 `KZA_GC_STATS=1` prints how much a program allocated and the largest its heap grew.
 
 If you add a keyword or a built-in function, also add it to
-`editors/vscode/syntaxes/kza.tmLanguage.json` so that it is highlighted.
+`editors/vscode/syntaxes/kza.tmLanguage.json` and to the lists at the top of
+`playground/web/playground.js` so that it is highlighted.
+
+## Releases
+
+1. Set the new `version` in `Cargo.toml` (and run `cargo build` to update `Cargo.lock`).
+2. Commit, then tag the commit with the same version and push the tag:
+   `git tag v0.3.0 && git push origin v0.3.0`.
+3. `.github/workflows/release.yml` builds `kzrunb` for Windows, Linux and macOS (x64 and
+   ARM64), checks that the tag matches `Cargo.toml`, and publishes a release with the
+   archives and `SHA256SUMS`. `install.sh` and `install.ps1` install from the latest release.
+
+Running the workflow by hand (Actions → Release → Run workflow) builds the archives without
+publishing anything. The `install` job of CI tests both install scripts on every push.
 
 ## License
 

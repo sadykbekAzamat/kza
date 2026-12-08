@@ -119,9 +119,24 @@ impl Parser {
         }
     }
 
-    /// Parses a type: `бүтін`, `Адам`, `бос`, `тізім<T>` or `функция(T1, T2): R`.
+    /// Parses a type: `бүтін`, `Адам`, `бос`, `тізім<T>`, `сөздік<K, V>` or
+    /// `функция(T1, T2): R`.
     fn parse_type(&mut self) -> Result<Type> {
         match &self.peek().kind {
+            TokenKind::Ident(name) if name == Type::DICT_NAME => {
+                let span = self.advance().span;
+                if !self.eat(&TokenKind::Lt) {
+                    return Err(KzaError::syntax(
+                        "сөздіктің кілт және мән түрлерін көрсетіңіз, мысалы: сөздік<мәтін, бүтін>",
+                        span,
+                    ));
+                }
+                let key = self.parse_type()?;
+                self.expect(&TokenKind::Comma, "','")?;
+                let value = self.parse_type()?;
+                self.expect_closing_angle()?;
+                Ok(Type::Dict(Box::new(key), Box::new(value)))
+            }
             TokenKind::Ident(name) if name == Type::LIST_NAME => {
                 let span = self.advance().span;
                 if !self.eat(&TokenKind::Lt) {
@@ -191,7 +206,8 @@ impl Parser {
                 let (name, name_span) = self.identifier("функция атауы")?;
                 StmtKind::Function(Rc::new(self.function_rest(name, name_span)?))
             }
-            T::Class => return self.class_decl(),
+            T::Class => return self.class_decl(false),
+            T::Interface => return self.class_decl(true),
             T::Return => {
                 self.advance();
                 if self.fn_depth == 0 {
@@ -247,6 +263,36 @@ impl Parser {
                 }
             }
             T::LBrace => StmtKind::Block(self.block()?),
+            T::Try => {
+                self.advance();
+                let body = self.block()?;
+                self.expect(&T::Catch, "'ұста'")?;
+                let var = if self.eat(&T::LParen) {
+                    let (name, _) = self.identifier("қате айнымалысының атауы")?;
+                    self.expect(&T::RParen, "')'")?;
+                    Some(name)
+                } else {
+                    None
+                };
+                let handler = self.block()?;
+                StmtKind::Try { body, var, handler }
+            }
+            T::Use => {
+                self.advance();
+                let path = match self.peek().kind.clone() {
+                    T::Str(path) => path,
+                    _ => return Err(self.expected("файл атауы (мысалы, \"көмекші.kza\")")),
+                };
+                self.advance();
+                self.expect_semicolon()?;
+                StmtKind::Use(path)
+            }
+            T::Throw => {
+                self.advance();
+                let value = self.expression()?;
+                self.expect_semicolon()?;
+                StmtKind::Throw(value)
+            }
             _ => {
                 let expr = self.expression()?;
                 self.expect_semicolon()?;
@@ -297,6 +343,25 @@ impl Parser {
 
     /// Parses `(params): ret { body }` — everything after the function name.
     fn function_rest(&mut self, name: String, span: Span) -> Result<FnDecl> {
+        let (params, ret) = self.parameters_and_return()?;
+        // `тоқта` inside a function must not refer to a loop outside of it.
+        let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+        self.fn_depth += 1;
+        let body = self.block();
+        self.fn_depth -= 1;
+        self.loop_depth = saved_loop_depth;
+
+        Ok(FnDecl {
+            name,
+            params,
+            ret,
+            body: body?,
+            span,
+        })
+    }
+
+    /// `(параметрлер): түр`: a function's parameters and return type.
+    fn parameters_and_return(&mut self) -> Result<(Vec<Param>, Option<Type>)> {
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params: Vec<Param> = Vec::new();
         while !self.check(&TokenKind::RParen) {
@@ -324,36 +389,45 @@ impl Parser {
         } else {
             None
         };
-
-        // `тоқта` inside a function must not refer to a loop outside of it.
-        let saved_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
-        self.fn_depth += 1;
-        let body = self.block();
-        self.fn_depth -= 1;
-        self.loop_depth = saved_loop_depth;
-
-        Ok(FnDecl {
-            name,
-            params,
-            ret,
-            body: body?,
-            span,
-        })
+        Ok((params, ret))
     }
 
-    fn class_decl(&mut self) -> Result<Stmt> {
+    /// `сынып Атауы: Ата, Интерфейс { ... }` or `интерфейс Атауы { әдіс(...): түр; ... }`.
+    fn class_decl(&mut self, is_interface: bool) -> Result<Stmt> {
         let keyword = self.advance();
-        let (name, _) = self.identifier("сынып атауы")?;
+        let what = if is_interface {
+            "интерфейс атауы"
+        } else {
+            "сынып атауы"
+        };
+        let (name, _) = self.identifier(what)?;
+        let mut parents = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                parents.push(self.identifier("ата сынып не интерфейс атауы")?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
         self.expect(&TokenKind::LBrace, "'{'")?;
 
         let mut fields: Vec<Field> = Vec::new();
         let mut methods: Vec<Rc<FnDecl>> = Vec::new();
+        let mut statics: Vec<Rc<FnDecl>> = Vec::new();
+        let mut private = Vec::new();
         let mut constructor = None;
 
         self.class_depth += 1;
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
             let member_span = self.peek().span;
             if self.eat(&TokenKind::Constructor) {
+                if is_interface {
+                    return Err(KzaError::syntax(
+                        "интерфейсте конструктор болмайды",
+                        member_span,
+                    ));
+                }
                 if constructor.is_some() {
                     return Err(KzaError::syntax(
                         "сыныпта тек бір конструктор болуы мүмкін",
@@ -371,21 +445,80 @@ impl Parser {
                 continue;
             }
 
+            // `жеке` (private) and `ортақ` (static) before a member's name. They are not
+            // reserved words: `жеке: бүтін;` is a field called `жеке`.
+            let (mut is_private, mut is_static) = (false, false);
+            loop {
+                let modifier = match &self.peek().kind {
+                    TokenKind::Ident(word) if word == "жеке" || word == "ортақ" => {
+                        word.clone()
+                    }
+                    _ => break,
+                };
+                let next = &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind;
+                if !matches!(next, TokenKind::Ident(_) | TokenKind::Fn) {
+                    break;
+                }
+                let span = self.advance().span;
+                if is_interface {
+                    return Err(KzaError::syntax(
+                        format!("интерфейс мүшесі '{modifier}' бола алмайды"),
+                        span,
+                    ));
+                }
+                if modifier == "жеке" {
+                    is_private = true;
+                } else {
+                    is_static = true;
+                }
+            }
+
             // Methods may optionally be written with the `функция` keyword.
             let has_fn_keyword = self.eat(&TokenKind::Fn);
             let (member, span) = self.identifier("өріс немесе әдіс атауы")?;
-            let taken =
-                fields.iter().any(|f| f.name == member) || methods.iter().any(|m| m.name == member);
+            let taken = fields.iter().any(|f| f.name == member)
+                || methods.iter().chain(&statics).any(|m| m.name == member);
             if taken {
                 return Err(KzaError::syntax(
                     format!("'{member}' мүшесі '{name}' сыныбында қайталанады"),
                     span,
                 ));
             }
+            if is_private {
+                private.push(member.clone());
+            }
 
-            if self.check(&TokenKind::LParen) || has_fn_keyword {
-                methods.push(Rc::new(self.function_rest(member, span)?));
+            if is_interface {
+                // A method without a body: `атауы(параметрлер): түр;`
+                if !self.check(&TokenKind::LParen) {
+                    return Err(KzaError::syntax(
+                        "интерфейсте тек әдістер болады: атауы(параметрлер): түр;",
+                        span,
+                    ));
+                }
+                let (params, ret) = self.parameters_and_return()?;
+                self.expect_semicolon()?;
+                methods.push(Rc::new(FnDecl {
+                    name: member,
+                    params,
+                    ret,
+                    body: Vec::new(),
+                    span,
+                }));
+            } else if self.check(&TokenKind::LParen) || has_fn_keyword {
+                let method = Rc::new(self.function_rest(member, span)?);
+                if is_static {
+                    statics.push(method);
+                } else {
+                    methods.push(method);
+                }
             } else {
+                if is_static {
+                    return Err(KzaError::syntax(
+                        "ортақ өрістер әзірге жоқ: тек ортақ әдістер",
+                        span,
+                    ));
+                }
                 self.expect(
                     &TokenKind::Colon,
                     "өріс түрі (':') немесе әдіс параметрлері ('(')",
@@ -411,9 +544,13 @@ impl Parser {
         Ok(Stmt {
             kind: StmtKind::Class(Rc::new(ClassDecl {
                 name,
+                parents,
+                is_interface,
                 fields,
                 constructor,
                 methods,
+                statics,
+                private,
                 span: keyword.span,
             })),
             span: keyword.span,
@@ -675,6 +812,15 @@ impl Parser {
             T::False => ExprKind::Bool(false),
             T::Null => ExprKind::Null,
             T::Ident(name) => ExprKind::Ident(name),
+            T::Super => {
+                if self.class_depth == 0 {
+                    return Err(KzaError::syntax(
+                        "'негіз' тек сынып ішінде қолданылады",
+                        token.span,
+                    ));
+                }
+                ExprKind::Super
+            }
             T::This => {
                 if self.class_depth == 0 {
                     return Err(KzaError::syntax(
@@ -695,6 +841,24 @@ impl Parser {
                 let items = self.arguments(&T::RBracket, "']'")?;
                 return Ok(Expr {
                     kind: ExprKind::List(items),
+                    span: token.span,
+                });
+            }
+            T::LBrace => {
+                self.advance();
+                let mut entries = Vec::new();
+                while !self.check(&T::RBrace) {
+                    let key = self.expression()?;
+                    self.expect(&T::Colon, "':'")?;
+                    let value = self.expression()?;
+                    entries.push((key, value));
+                    if !self.eat(&T::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&T::RBrace, "'}'")?;
+                return Ok(Expr {
+                    kind: ExprKind::Dict(entries),
                     span: token.span,
                 });
             }

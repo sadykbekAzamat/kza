@@ -6,3 +6,7 @@
 # VS Code extension packages
 *.vsix
 node_modules/
+
+# Playground build output
+/playground/target
+/playground/dist

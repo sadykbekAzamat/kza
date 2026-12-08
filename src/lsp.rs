@@ -1,0 +1,696 @@
+//! `kzrunb lsp`: a language server (Language Server Protocol, over standard input and
+//! output) for editors: errors while typing, completion, go to definition, hover and
+//! formatting. The VS Code extension starts it; any editor with an LSP client can.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, Write};
+use std::rc::Rc;
+
+use crate::ast::{ClassDecl, FnDecl, Stmt, StmtKind};
+use crate::json::{self, Json};
+use crate::token::{Span, KEYWORDS};
+use crate::value::Builtin;
+
+/// Serves one editor until it says `exit` (or closes the input).
+pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut server = Server::default();
+    let mut input = input;
+    while let Some(message) = read_message(&mut input)? {
+        let Some(message) = json::parse(&message) else {
+            continue;
+        };
+        let method = message.get("method").as_str().unwrap_or("").to_string();
+        if method == "exit" {
+            break;
+        }
+        for reply in server.handle(&method, &message) {
+            write_message(&mut output, &reply)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("Content-Length:") {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let Some(length) = length else {
+        return Ok(Some(String::new()));
+    };
+    let mut body = vec![0; length];
+    input.read_exact(&mut body)?;
+    Ok(Some(String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn write_message(output: &mut impl Write, message: &Json) -> io::Result<()> {
+    let body = message.to_string();
+    write!(output, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    output.flush()
+}
+
+#[derive(Default)]
+struct Server {
+    /// Open documents: URI → text.
+    documents: HashMap<String, String>,
+    /// For each open document, the files its last check reported errors in.
+    reported: HashMap<String, HashSet<String>>,
+}
+
+impl Server {
+    fn handle(&mut self, method: &str, message: &Json) -> Vec<Json> {
+        let id = message.get("id").clone();
+        let params = message.get("params");
+        let uri = params
+            .get("textDocument")
+            .get("uri")
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let result = match method {
+            "initialize" => capabilities(),
+            "shutdown" => Json::Null,
+            "textDocument/didOpen" => {
+                let text = params
+                    .get("textDocument")
+                    .get("text")
+                    .as_str()
+                    .unwrap_or("");
+                self.documents.insert(uri.clone(), text.to_string());
+                return self.diagnose(&uri);
+            }
+            "textDocument/didChange" => {
+                // Full synchronization: the last change is the whole text.
+                if let Some(change) = params.get("contentChanges").as_array().last() {
+                    let text = change.get("text").as_str().unwrap_or("").to_string();
+                    self.documents.insert(uri.clone(), text);
+                }
+                return self.diagnose(&uri);
+            }
+            "textDocument/didClose" => {
+                self.documents.remove(&uri);
+                let files = self.reported.remove(&uri).unwrap_or_default();
+                return files.iter().map(|file| publish(file, Vec::new())).collect();
+            }
+            "textDocument/completion" => self.complete(&uri, params.get("position")),
+            "textDocument/definition" => self.definition(&uri, params.get("position")),
+            "textDocument/hover" => self.hover(&uri, params.get("position")),
+            "textDocument/formatting" => self.formatting(&uri),
+            _ if id == Json::Null => return Vec::new(), // a notification we do not need
+            _ => {
+                return vec![Json::object([
+                    ("jsonrpc", Json::str("2.0")),
+                    ("id", id),
+                    (
+                        "error",
+                        Json::object([
+                            ("code", Json::Number(-32601.0)),
+                            ("message", Json::str(format!("unknown method {method}"))),
+                        ]),
+                    ),
+                ])]
+            }
+        };
+        if id == Json::Null {
+            return Vec::new();
+        }
+        vec![Json::object([
+            ("jsonrpc", Json::str("2.0")),
+            ("id", id),
+            ("result", result),
+        ])]
+    }
+
+    fn text(&self, uri: &str) -> &str {
+        self.documents.get(uri).map_or("", String::as_str)
+    }
+
+    /// Checks a document (and the files it loads) and reports the errors.
+    fn diagnose(&mut self, uri: &str) -> Vec<Json> {
+        let text = self.text(uri).to_string();
+        let path = uri_to_path(uri);
+        let (sources, result) = crate::compile_program(&path, &text);
+        let mut by_file: HashMap<String, Vec<Json>> = HashMap::new();
+        by_file.insert(uri.to_string(), Vec::new());
+        for error in result.err().unwrap_or_default() {
+            let (file_uri, file_text) = match error.span.file {
+                0 => (uri.to_string(), text.as_str()),
+                n => match sources.files.get(n) {
+                    Some(file) => (path_to_uri(&file.path), file.text.as_str()),
+                    None => continue,
+                },
+            };
+            let diagnostic = Json::object([
+                ("range", word_range(file_text, error.span)),
+                ("severity", Json::int(1)),
+                ("source", Json::str("kza")),
+                (
+                    "message",
+                    Json::str(format!("{}: {}", error.kind.title(), error.message)),
+                ),
+            ]);
+            by_file.entry(file_uri).or_default().push(diagnostic);
+        }
+        // Files that had errors before and have none now get an empty list.
+        let previous = self.reported.remove(uri).unwrap_or_default();
+        for file in previous {
+            by_file.entry(file).or_default();
+        }
+        let now: HashSet<String> = by_file.keys().cloned().collect();
+        self.reported.insert(uri.to_string(), now);
+        let mut files: Vec<(String, Vec<Json>)> = by_file.into_iter().collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files
+            .into_iter()
+            .map(|(file, diagnostics)| publish(&file, diagnostics))
+            .collect()
+    }
+
+    fn complete(&self, uri: &str, position: &Json) -> Json {
+        let text = self.text(uri);
+        let (line, column) = position_to_chars(text, position);
+        let line_text: Vec<char> = text.lines().nth(line).unwrap_or("").chars().collect();
+        let before: String = line_text[..column.min(line_text.len())].iter().collect();
+        let after_dot = before
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+            .ends_with('.');
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let mut add = |label: &str, kind: usize, detail: &str| {
+            if seen.insert(label.to_string()) {
+                items.push(Json::object([
+                    ("label", Json::str(label)),
+                    ("kind", Json::int(kind)),
+                    ("detail", Json::str(detail)),
+                ]));
+            }
+        };
+        let program = crate::parse(text).ok().unwrap_or_default();
+        let declarations = declarations(&program);
+        if after_dot {
+            for (name, detail) in BUILTIN_METHODS {
+                add(name, KIND_METHOD, detail);
+            }
+            for declaration in &declarations {
+                if matches!(declaration.kind, KIND_FIELD | KIND_METHOD) {
+                    add(&declaration.name, declaration.kind, &declaration.detail);
+                }
+            }
+        } else {
+            for (keyword, meaning) in KEYWORDS {
+                add(keyword, KIND_KEYWORD, meaning);
+            }
+            for builtin in Builtin::ALL {
+                add(builtin.name(), KIND_FUNCTION, builtin_doc(builtin));
+            }
+            for declaration in &declarations {
+                if !matches!(declaration.kind, KIND_FIELD | KIND_METHOD) {
+                    add(&declaration.name, declaration.kind, &declaration.detail);
+                }
+            }
+        }
+        Json::Array(items)
+    }
+
+    fn definition(&self, uri: &str, position: &Json) -> Json {
+        let text = self.text(uri);
+        let Some(word) = word_at(text, position) else {
+            return Json::Null;
+        };
+        let (sources, _) = crate::load(&uri_to_path(uri), text);
+        for (i, file) in sources.files.iter().enumerate() {
+            let file_text = if i == 0 { text } else { file.text.as_str() };
+            let Ok(program) = crate::parse(file_text) else {
+                continue;
+            };
+            if let Some(found) = declarations(&program).into_iter().find(|d| d.name == word) {
+                let file_uri = if i == 0 {
+                    uri.to_string()
+                } else {
+                    path_to_uri(&file.path)
+                };
+                return Json::object([
+                    ("uri", Json::str(file_uri)),
+                    ("range", name_range(file_text, found.span, &found.name)),
+                ]);
+            }
+        }
+        Json::Null
+    }
+
+    fn hover(&self, uri: &str, position: &Json) -> Json {
+        let text = self.text(uri);
+        let Some(word) = word_at(text, position) else {
+            return Json::Null;
+        };
+        let info = if let Some((keyword, meaning)) = KEYWORDS.iter().find(|(k, _)| *k == word) {
+            format!("**{keyword}** — {meaning}")
+        } else if let Some(builtin) = Builtin::ALL.iter().find(|b| b.name() == word) {
+            format!("**{word}** — {}", builtin_doc(*builtin))
+        } else {
+            let program = crate::parse(text).ok().unwrap_or_default();
+            match declarations(&program).into_iter().find(|d| d.name == word) {
+                Some(declaration) => format!("```kza\n{}\n```", declaration.detail),
+                None => return Json::Null,
+            }
+        };
+        Json::object([(
+            "contents",
+            Json::object([("kind", Json::str("markdown")), ("value", Json::str(info))]),
+        )])
+    }
+
+    fn formatting(&self, uri: &str) -> Json {
+        let text = self.text(uri);
+        let formatted = crate::format::format(text);
+        if formatted == text {
+            return Json::Array(Vec::new());
+        }
+        let lines = text.split('\n').count();
+        let range = Json::object([("start", position(0, 0)), ("end", position(lines, 0))]);
+        Json::Array(vec![Json::object([
+            ("range", range),
+            ("newText", Json::str(formatted)),
+        ])])
+    }
+}
+
+fn capabilities() -> Json {
+    Json::object([
+        (
+            "capabilities",
+            Json::object([
+                ("textDocumentSync", Json::int(1)),
+                (
+                    "completionProvider",
+                    Json::object([("triggerCharacters", Json::Array(vec![Json::str(".")]))]),
+                ),
+                ("definitionProvider", Json::Bool(true)),
+                ("hoverProvider", Json::Bool(true)),
+                ("documentFormattingProvider", Json::Bool(true)),
+            ]),
+        ),
+        (
+            "serverInfo",
+            Json::object([
+                ("name", Json::str("kzrunb")),
+                ("version", Json::str(crate::VERSION)),
+            ]),
+        ),
+    ])
+}
+
+fn publish(uri: &str, diagnostics: Vec<Json>) -> Json {
+    Json::object([
+        ("jsonrpc", Json::str("2.0")),
+        ("method", Json::str("textDocument/publishDiagnostics")),
+        (
+            "params",
+            Json::object([
+                ("uri", Json::str(uri)),
+                ("diagnostics", Json::Array(diagnostics)),
+            ]),
+        ),
+    ])
+}
+
+// ------------------------------------------------------------------ positions
+
+/// LSP counts characters in UTF-16 code units; KZA spans count characters.
+fn utf16_column(line: &str, chars: usize) -> usize {
+    line.chars().take(chars).map(char::len_utf16).sum()
+}
+
+fn position(line: usize, character: usize) -> Json {
+    Json::object([
+        ("line", Json::int(line)),
+        ("character", Json::int(character)),
+    ])
+}
+
+/// An LSP position as (line, character index), both from 0.
+fn position_to_chars(text: &str, position: &Json) -> (usize, usize) {
+    let line = position.get("line").as_i64().unwrap_or(0).max(0) as usize;
+    let units = position.get("character").as_i64().unwrap_or(0).max(0) as usize;
+    let mut count = 0;
+    let mut chars = 0;
+    for c in text.lines().nth(line).unwrap_or("").chars() {
+        if count >= units {
+            break;
+        }
+        count += c.len_utf16();
+        chars += 1;
+    }
+    (line, chars)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The range of an error: the word that starts at `span`, or one character.
+fn word_range(text: &str, span: Span) -> Json {
+    let line_index = span.line.saturating_sub(1);
+    let line = text.lines().nth(line_index).unwrap_or("");
+    let start = span.col.saturating_sub(1);
+    let word = line
+        .chars()
+        .skip(start)
+        .take_while(|c| is_word_char(*c))
+        .count();
+    let end = start + word.max(1);
+    Json::object([
+        ("start", position(line_index, utf16_column(line, start))),
+        ("end", position(line_index, utf16_column(line, end))),
+    ])
+}
+
+/// The range of `name` on the line of `span`, at or after its column.
+fn name_range(text: &str, span: Span, name: &str) -> Json {
+    let line_index = span.line.saturating_sub(1);
+    let line = text.lines().nth(line_index).unwrap_or("");
+    let chars: Vec<char> = line.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let from = span.col.saturating_sub(1);
+    let start = (from..chars.len())
+        .find(|&i| chars[i..].starts_with(&name))
+        .unwrap_or(from);
+    let end = start + name.len();
+    Json::object([
+        ("start", position(line_index, utf16_column(line, start))),
+        ("end", position(line_index, utf16_column(line, end))),
+    ])
+}
+
+/// The identifier under the cursor.
+fn word_at(text: &str, position: &Json) -> Option<String> {
+    let (line, column) = position_to_chars(text, position);
+    let chars: Vec<char> = text.lines().nth(line)?.chars().collect();
+    let mut start = column.min(chars.len());
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = column.min(chars.len());
+    while end < chars.len() && is_word_char(chars[end]) {
+        end += 1;
+    }
+    (start < end).then(|| chars[start..end].iter().collect())
+}
+
+// ------------------------------------------------------------------ paths
+
+fn uri_to_path(uri: &str) -> String {
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return "main.kza".to_string();
+    };
+    let decoded = percent_decode(rest);
+    // file:///C:/x on Windows
+    match decoded.strip_prefix('/') {
+        Some(path) if path.chars().nth(1) == Some(':') => path.to_string(),
+        _ => decoded,
+    }
+}
+
+fn path_to_uri(path: &str) -> String {
+    let absolute = std::fs::canonicalize(path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
+        .replace('\\', "/");
+    let absolute = absolute.trim_start_matches(r"//?/");
+    let mut uri = String::from("file://");
+    if !absolute.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in absolute.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~:".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(high * 16 + low);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ------------------------------------------------------------------ declarations
+
+const KIND_METHOD: usize = 2;
+const KIND_FUNCTION: usize = 3;
+const KIND_FIELD: usize = 5;
+const KIND_VARIABLE: usize = 6;
+const KIND_CLASS: usize = 7;
+const KIND_INTERFACE: usize = 8;
+const KIND_KEYWORD: usize = 14;
+
+/// Something a program declares, as completion and "go to definition" see it.
+struct Declaration {
+    name: String,
+    kind: usize,
+    span: Span,
+    /// How it is declared, for hover and completion.
+    detail: String,
+}
+
+fn signature(keyword: &str, decl: &FnDecl) -> String {
+    let params: Vec<String> = decl
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, p.ty))
+        .collect();
+    let ret = decl
+        .ret
+        .as_ref()
+        .map(|t| format!(": {t}"))
+        .unwrap_or_default();
+    format!("{keyword}{}({}){ret}", decl.name, params.join(", "))
+}
+
+/// Every declaration of a program, in source order.
+fn declarations(program: &[Stmt]) -> Vec<Declaration> {
+    let mut out = Vec::new();
+    collect(program, &mut out);
+    out
+}
+
+fn collect(stmts: &[Stmt], out: &mut Vec<Declaration>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Var {
+                name, ty, mutable, ..
+            } => {
+                let keyword = if *mutable {
+                    "айнымалы"
+                } else {
+                    "тұрақты"
+                };
+                let detail = match ty {
+                    Some(ty) => format!("{keyword} {name}: {ty}"),
+                    None => format!("{keyword} {name}"),
+                };
+                out.push(Declaration {
+                    name: name.clone(),
+                    kind: KIND_VARIABLE,
+                    span: stmt.span,
+                    detail,
+                });
+            }
+            StmtKind::Function(decl) => function(decl, "функция ", KIND_FUNCTION, out),
+            StmtKind::Class(class) => class_members(class, out),
+            StmtKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect(then_branch, out);
+                collect(else_branch.as_deref().unwrap_or_default(), out);
+            }
+            StmtKind::While { body, .. } | StmtKind::Block(body) => collect(body, out),
+            StmtKind::For { var, body, .. } => {
+                out.push(Declaration {
+                    name: var.clone(),
+                    kind: KIND_VARIABLE,
+                    span: stmt.span,
+                    detail: format!("үшін {var}"),
+                });
+                collect(body, out);
+            }
+            StmtKind::Try { body, handler, .. } => {
+                collect(body, out);
+                collect(handler, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn function(decl: &Rc<FnDecl>, keyword: &str, kind: usize, out: &mut Vec<Declaration>) {
+    out.push(Declaration {
+        name: decl.name.clone(),
+        kind,
+        span: decl.span,
+        detail: signature(keyword, decl),
+    });
+    for param in &decl.params {
+        out.push(Declaration {
+            name: param.name.clone(),
+            kind: KIND_VARIABLE,
+            span: param.span,
+            detail: format!("{}: {}", param.name, param.ty),
+        });
+    }
+    collect(&decl.body, out);
+}
+
+fn class_members(class: &Rc<ClassDecl>, out: &mut Vec<Declaration>) {
+    let keyword = if class.is_interface {
+        "интерфейс"
+    } else {
+        "сынып"
+    };
+    let parents: Vec<&str> = class.parents.iter().map(|(p, _)| p.as_str()).collect();
+    let detail = if parents.is_empty() {
+        format!("{keyword} {}", class.name)
+    } else {
+        format!("{keyword} {}: {}", class.name, parents.join(", "))
+    };
+    out.push(Declaration {
+        name: class.name.clone(),
+        kind: if class.is_interface {
+            KIND_INTERFACE
+        } else {
+            KIND_CLASS
+        },
+        span: class.span,
+        detail,
+    });
+    for field in &class.fields {
+        out.push(Declaration {
+            name: field.name.clone(),
+            kind: KIND_FIELD,
+            span: field.span,
+            detail: format!("{}.{}: {}", class.name, field.name, field.ty),
+        });
+    }
+    for method in &class.methods {
+        function(method, &format!("{}.", class.name), KIND_METHOD, out);
+    }
+    for method in &class.statics {
+        function(
+            method,
+            &format!("ортақ {}.", class.name),
+            KIND_FUNCTION,
+            out,
+        );
+    }
+    if let Some(ctor) = &class.constructor {
+        for param in &ctor.params {
+            out.push(Declaration {
+                name: param.name.clone(),
+                kind: KIND_VARIABLE,
+                span: param.span,
+                detail: format!("{}: {}", param.name, param.ty),
+            });
+        }
+        collect(&ctor.body, out);
+    }
+}
+
+// ------------------------------------------------------------------ built-ins
+
+fn builtin_doc(builtin: Builtin) -> &'static str {
+    match builtin {
+        Builtin::Print => "жаз(a, b, ...): мәндерді шығарады / print",
+        Builtin::Read => "оқы(сұрақ?): мәтін — бір жолды оқиды / read a line",
+        Builtin::Len => "ұзындық(x): бүтін — мәтін, тізім не сөздік ұзындығы / length",
+        Builtin::ToStr => "мәтінге(x): мәтін / to text",
+        Builtin::ToInt => "бүтінге(x): бүтін / to integer",
+        Builtin::ToFloat => "бөлшекке(x): бөлшек / to float",
+        Builtin::TypeOf => "түрі(x): мәтін — мәннің түрі / type name",
+        Builtin::IsInt => "бүтін_бе(м): логикалық — бүтін сан ба? / is an integer",
+        Builtin::IsFloat => "бөлшек_пе(м): логикалық — бөлшек сан ба? / is a float",
+        Builtin::Random => "кездейсоқ(а, б): бүтін — а..б аралығында / random integer",
+        Builtin::Time => "уақыт(): бүтін — миллисекунд / milliseconds since 1970",
+        Builtin::Sleep => "күт(мс) — күту / sleep",
+        Builtin::Sqrt => "түбір(x): бөлшек / square root",
+        Builtin::Pow => "дәреже(а, б) / power",
+        Builtin::Abs => "модуль(x) / absolute value",
+        Builtin::Min => "ең_кіші(а, б) / minimum",
+        Builtin::Max => "ең_үлкен(а, б) / maximum",
+        Builtin::Round => "дөңгелекте(x): бүтін / round",
+        Builtin::ReadFile => "файл_оқы(жол): мәтін / read a file",
+        Builtin::WriteFile => "файл_жаз(жол, мәтін) / write a file",
+        Builtin::AppendFile => "файл_қос(жол, мәтін) / append to a file",
+        Builtin::FileExists => "файл_бар_ма(жол): логикалық / file exists",
+    }
+}
+
+/// Methods of lists, strings and dictionaries (shown after a `.`).
+const BUILTIN_METHODS: [(&str, &str); 20] = [
+    ("қосу", "тізім.қосу(x) / push"),
+    ("ұзындық", "ұзындық() / length"),
+    ("жой", "тізім.жой(i), сөздік.жой(к) / remove"),
+    ("кірістір", "тізім.кірістір(i, x) / insert"),
+    ("сұрыпта", "тізім.сұрыпта() / sort"),
+    ("кері", "тізім.кері() / reverse"),
+    ("кесінді", "кесінді(басы, соңы) / slice"),
+    ("бар_ма", "бар_ма(x) / contains"),
+    ("орны", "орны(x) / index of"),
+    ("біріктір", "тізім.біріктір(бөлгіш) / join"),
+    ("бөл", "мәтін.бөл(бөлгіш?) / split"),
+    ("ауыстыр", "мәтін.ауыстыр(ескі, жаңа) / replace"),
+    ("басталады", "мәтін.басталады(б) / starts with"),
+    ("аяқталады", "мәтін.аяқталады(б) / ends with"),
+    ("бас_әріп", "мәтін.бас_әріп() / upper case"),
+    ("кіші_әріп", "мәтін.кіші_әріп() / lower case"),
+    ("тазала", "мәтін.тазала() / trim"),
+    ("кілттер", "сөздік.кілттер() / keys"),
+    ("мәндер", "сөздік.мәндер() / values"),
+    ("алу", "сөздік.алу(кілт, әдепкі) / get or default"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uris_and_columns() {
+        assert_eq!(uri_to_path("file:///tmp/%D3%99.kza"), "/tmp/ә.kza");
+        assert_eq!(uri_to_path("file:///C%3A/x/a.kza"), "C:/x/a.kza");
+        assert_eq!(utf16_column("😀а", 2), 3);
+        assert_eq!(
+            position_to_chars(
+                "😀а",
+                &Json::object([("line", Json::int(0)), ("character", Json::int(2))])
+            ),
+            (0, 1)
+        );
+    }
+}

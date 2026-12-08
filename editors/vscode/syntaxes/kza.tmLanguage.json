@@ -66,10 +66,13 @@
       ]
     },
     "class-declaration": {
-      "match": "(?<![\\p{L}\\p{N}_])(сынып)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "comment": "`сынып Атауы: Ата, Интерфейс` or `интерфейс Атауы`.",
+      "match": "(?<![\\p{L}\\p{N}_])(сынып|интерфейс)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)(?:\\s*(:)\\s*([\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*,\\s*[\\p{L}_][\\p{L}\\p{N}_]*)*))?",
       "captures": {
         "1": { "name": "storage.type.class.kza" },
-        "2": { "name": "entity.name.type.class.kza" }
+        "2": { "name": "entity.name.type.class.kza" },
+        "3": { "name": "punctuation.separator.inheritance.kza" },
+        "4": { "name": "entity.other.inherited-class.kza" }
       }
     },
     "function-declaration": {
@@ -81,7 +84,7 @@
     },
     "method-declaration": {
       "comment": "A method inside a class: `атауы(параметрлер): түр {` at the start of a line.",
-      "match": "^\\s*(?!(?:егер|әйтпесе|әзірге|үшін|қайтар|конструктор|жаз)(?![\\p{L}\\p{N}_]))([\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*\\([^()]*\\)\\s*(?::\\s*[\\p{L}_][\\p{L}\\p{N}_]*\\s*)?\\{)",
+      "match": "^\\s*(?!(?:егер|әйтпесе|әзірге|үшін|қайтар|конструктор|жаз|ұста)(?![\\p{L}\\p{N}_]))([\\p{L}_][\\p{L}\\p{N}_]*)(?=\\s*\\([^()]*\\)\\s*(?::\\s*[\\p{L}_][\\p{L}\\p{N}_]*\\s*)?\\{)",
       "captures": { "1": { "name": "entity.name.function.method.kza" } }
     },
     "new-expression": {
@@ -142,11 +145,11 @@
       "patterns": [
         {
           "name": "keyword.control.kza",
-          "match": "(?<![\\p{L}\\p{N}_])(?:егер|әйтпесе|әзірге|үшін|ішінде|тоқта|жалғастыр|қайтар)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(?:егер|әйтпесе|әзірге|үшін|ішінде|тоқта|жалғастыр|қайтар|байқа|ұста|лақтыр|жүкте)(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "storage.type.kza",
-          "match": "(?<![\\p{L}\\p{N}_])(?:айнымалы|тұрақты|функция|сынып|конструктор)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(?:айнымалы|тұрақты|функция|сынып|интерфейс|конструктор)(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "keyword.operator.new.kza",
@@ -171,16 +174,29 @@
       ]
     },
     "this": {
-      "name": "variable.language.this.kza",
-      "match": "(?<![\\p{L}\\p{N}_])бұл(?![\\p{L}\\p{N}_])"
+      "patterns": [
+        {
+          "name": "variable.language.this.kza",
+          "match": "(?<![\\p{L}\\p{N}_])бұл(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "variable.language.super.kza",
+          "match": "(?<![\\p{L}\\p{N}_])негіз(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "comment": "`жеке` (private) and `ортақ` (static) before a class member's name.",
+          "name": "storage.modifier.kza",
+          "match": "(?<![\\p{L}\\p{N}_])(?:жеке|ортақ)(?=\\s+(?:функция\\s+)?[\\p{L}_])"
+        }
+      ]
     },
     "primitive-types": {
       "name": "support.type.primitive.kza",
-      "match": "(?<![\\p{L}\\p{N}_])(?:бүтін|бөлшек|мәтін|логикалық|тізім)(?![\\p{L}\\p{N}_])"
+      "match": "(?<![\\p{L}\\p{N}_])(?:бүтін|бөлшек|мәтін|логикалық|тізім|сөздік)(?![\\p{L}\\p{N}_])"
     },
     "builtin-functions": {
       "name": "support.function.builtin.kza",
-      "match": "(?<![\\p{L}\\p{N}_.])(?:жаз|оқы|ұзындық|мәтінге|бүтінге|бөлшекке|түрі)(?=\\s*\\()"
+      "match": "(?<![\\p{L}\\p{N}_.])(?:жаз|оқы|ұзындық|мәтінге|бүтінге|бөлшекке|түрі|бүтін_бе|бөлшек_пе|кездейсоқ|уақыт|күт|түбір|дәреже|модуль|ең_кіші|ең_үлкен|дөңгелекте|файл_оқы|файл_жаз|файл_қос|файл_бар_ма)(?=\\s*\\()"
     },
     "member-access": {
       "patterns": [

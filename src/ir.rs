@@ -20,6 +20,7 @@
 //!   directly. A function that calls a capturing function must also provide its environment.
 //! - `FnKind::FieldInit` functions do not count toward the call-depth limit.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
@@ -115,11 +116,23 @@ pub struct Local {
 #[derive(Debug)]
 pub struct Class {
     pub name: String,
-    /// Indexed by [`FieldId`].
+    /// Indexed by [`FieldId`]: the parent's fields first (same ids), then this class's own.
     pub fields: Vec<Field>,
+    /// This class's own methods.
     pub methods: Vec<FnId>,
+    /// This class's own constructor; without one, a new object runs its parent's.
     pub constructor: Option<FnId>,
+    /// Sets this class's own fields, after calling the parent's field initializer.
     pub field_init: FnId,
+    pub parent: Option<ClassId>,
+    /// The interfaces it says it implements (not counting its parent's).
+    pub interfaces: Vec<ClassId>,
+    /// An `интерфейс`: no fields, no objects of its own; its methods have no bodies.
+    pub is_interface: bool,
+    /// Every method its objects have, its own and inherited: name → the function that runs.
+    pub dispatch: BTreeMap<String, FnId>,
+    /// `ортақ` methods (functions without `бұл`).
+    pub statics: Vec<FnId>,
 }
 
 #[derive(Debug)]
@@ -142,6 +155,8 @@ pub enum Type {
     Bool,
     Str,
     List(Box<Type>),
+    /// `сөздік<K, V>`; keys are `бүтін`, `мәтін` or `логикалық`.
+    Dict(Box<Type>, Box<Type>),
     /// A reference to an object; may be `бос`.
     Object(ClassId),
     /// A function value; may be `бос`.
@@ -209,6 +224,15 @@ pub enum Stmt {
     Return(Option<Expr>),
     /// A nested scope.
     Block(Vec<Stmt>),
+    /// `байқа`: an error while running `body` (or a function it calls) stops it and runs
+    /// `handler`, with the message in `var`. The handler is not protected by this `байқа`.
+    Try {
+        body: Vec<Stmt>,
+        var: Option<VarRef>,
+        handler: Vec<Stmt>,
+    },
+    /// `лақтыр`: a run-time error whose message is the `мәтін` value.
+    Throw(Expr),
 }
 
 #[derive(Debug)]
@@ -233,6 +257,14 @@ pub enum ExprKind {
     /// A class used as a value.
     Class(ClassId),
     List(Vec<Expr>),
+    /// `{кілт: мән, ...}`: keys and values in order; a repeated key keeps its first place
+    /// and its last value.
+    Dict(Vec<(Expr, Expr)>),
+    /// `с[кілт]`; an error if the key is not there.
+    DictGet {
+        dict: Box<Expr>,
+        key: Box<Expr>,
+    },
     /// `a..b` used as a value: the list of integers from `a` to `b - 1`.
     Range(Box<Expr>, Box<Expr>),
     Unary(UnaryOp, Box<Expr>),
@@ -255,10 +287,13 @@ pub enum ExprKind {
         func: FnId,
         args: Vec<Expr>,
     },
-    /// `object.method(args)`; an error if `object` is `бос`.
+    /// `object.name(args)`; an error if `object` is `бос`. The method that runs is the one
+    /// of the object's class when the program runs (a subclass may override it); `method`
+    /// is the one the object's type has (`None` for an interface).
     CallMethod {
         object: Box<Expr>,
-        method: FnId,
+        name: String,
+        method: Option<FnId>,
         args: Vec<Expr>,
     },
     /// `object.field(args)` where the field holds a function; an error if `object` is `бос`.
@@ -290,10 +325,12 @@ pub enum ExprKind {
         object: Box<Expr>,
         field: FieldId,
     },
-    /// `object.method` as a value; an error if `object` is `бос`.
+    /// `object.name` as a value; an error if `object` is `бос`. As for `CallMethod`, the
+    /// method is the object's class's.
     Method {
         object: Box<Expr>,
-        method: FnId,
+        name: String,
+        method: Option<FnId>,
     },
     /// A list element or a string character; an error if the index is out of range.
     Index {
@@ -305,6 +342,117 @@ pub enum ExprKind {
         list: Box<Expr>,
         value: Box<Expr>,
     },
+    /// A function of the standard library. For a method, the object is the first argument.
+    /// The arguments are evaluated in order, then the operation runs.
+    Lib {
+        op: LibOp,
+        args: Vec<Expr>,
+    },
+}
+
+/// Standard library operations, each for one combination of argument types (the checker
+/// inserts conversions, so `дәреже(2, 0.5)` is `PowFloat(2.0, 0.5)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibOp {
+    /// `бүтін_бе(м)`: whether `бүтінге(м)` would succeed.
+    IsInt,
+    /// `бөлшек_пе(м)`: whether `бөлшекке(м)` would succeed.
+    IsFloat,
+    /// `кездейсоқ(а, б)`: a random integer from `а` to `б`, both included.
+    Random,
+    /// `уақыт()`: milliseconds since 1970-01-01 UTC.
+    Time,
+    /// `күт(мс)`: pauses for that many milliseconds.
+    Sleep,
+    Sqrt,
+    PowInt,
+    PowFloat,
+    AbsInt,
+    AbsFloat,
+    MinInt,
+    MaxInt,
+    MinFloat,
+    MaxFloat,
+    /// `дөңгелекте(x)` of a float: the nearest integer, halves away from zero.
+    Round,
+    ReadFile,
+    WriteFile,
+    AppendFile,
+    FileExists,
+    /// `м.бөл(бөлгіш)`
+    StrSplit,
+    /// `м.бөл()`: the words between whitespace.
+    StrSplitWhitespace,
+    StrReplace,
+    StrContains,
+    StrStartsWith,
+    StrEndsWith,
+    StrUpper,
+    StrLower,
+    StrSlice,
+    StrTrim,
+    StrFind,
+    ListRemove,
+    ListInsert,
+    ListSort,
+    ListReverse,
+    ListSlice,
+    ListContains,
+    ListFind,
+    ListJoin,
+    /// `с.бар_ма(кілт)`
+    DictContains,
+    /// `с.жой(кілт)`: the value; an error if the key is not there.
+    DictRemove,
+    /// `с.кілттер()`: a new list, in order.
+    DictKeys,
+    /// `с.мәндер()`
+    DictValues,
+    /// `с.алу(кілт, әдепкі)`: the value, or `әдепкі` when the key is not there.
+    DictGetOr,
+}
+
+impl LibOp {
+    /// The name as the program writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            LibOp::IsInt => "бүтін_бе",
+            LibOp::IsFloat => "бөлшек_пе",
+            LibOp::Random => "кездейсоқ",
+            LibOp::Time => "уақыт",
+            LibOp::Sleep => "күт",
+            LibOp::Sqrt => "түбір",
+            LibOp::PowInt | LibOp::PowFloat => "дәреже",
+            LibOp::AbsInt | LibOp::AbsFloat => "модуль",
+            LibOp::MinInt | LibOp::MinFloat => "ең_кіші",
+            LibOp::MaxInt | LibOp::MaxFloat => "ең_үлкен",
+            LibOp::Round => "дөңгелекте",
+            LibOp::ReadFile => "файл_оқы",
+            LibOp::WriteFile => "файл_жаз",
+            LibOp::AppendFile => "файл_қос",
+            LibOp::FileExists => "файл_бар_ма",
+            LibOp::StrSplit | LibOp::StrSplitWhitespace => "бөл",
+            LibOp::StrReplace => "ауыстыр",
+            LibOp::StrContains | LibOp::ListContains => "бар_ма",
+            LibOp::StrStartsWith => "басталады",
+            LibOp::StrEndsWith => "аяқталады",
+            LibOp::StrUpper => "бас_әріп",
+            LibOp::StrLower => "кіші_әріп",
+            LibOp::StrSlice | LibOp::ListSlice => "кесінді",
+            LibOp::StrTrim => "тазала",
+            LibOp::StrFind | LibOp::ListFind => "орны",
+            LibOp::ListRemove => "жой",
+            LibOp::ListInsert => "кірістір",
+            LibOp::ListSort => "сұрыпта",
+            LibOp::ListReverse => "кері",
+            LibOp::ListJoin => "біріктір",
+            LibOp::DictContains => "бар_ма",
+            LibOp::DictRemove => "жой",
+            LibOp::DictKeys => "кілттер",
+            LibOp::DictValues => "мәндер",
+            LibOp::DictGetOr => "алу",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -319,6 +467,8 @@ pub enum Place {
     },
     /// An error if the index is out of range.
     Index { list: Expr, index: Expr },
+    /// `с[кілт] = мән` adds or changes the entry; `с[кілт] += мән` needs the key.
+    DictEntry { dict: Expr, key: Expr },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +524,8 @@ pub enum EqKind {
     Str,
     /// Element by element; both lists have the same type.
     List,
+    /// The same keys with equal values; both dictionaries have the same type.
+    Dict,
     /// The same object; for functions, the same function of the same object or closure.
     Ref,
     /// Two values of the same built-in function or class type: always equal.
@@ -434,6 +586,7 @@ impl Printer<'_> {
             Type::Bool => "логикалық".into(),
             Type::Str => "мәтін".into(),
             Type::List(elem) => format!("тізім<{}>", self.ty(elem)),
+            Type::Dict(key, value) => format!("сөздік<{}, {}>", self.ty(key), self.ty(value)),
             Type::Object(class) => self.module.class(*class).name.clone(),
             Type::Function(ft) => {
                 let params: Vec<String> = ft.params.iter().map(|p| self.ty(p)).collect();
@@ -467,7 +620,20 @@ impl Printer<'_> {
             self.line(&line);
         }
         for (i, class) in self.module.classes.iter().enumerate() {
-            self.line(&format!("class c{i} {} {{", class.name));
+            let mut head = format!("class c{i} {}", class.name);
+            if class.is_interface {
+                head = format!("interface c{i} {}", class.name);
+            }
+            let parents: Vec<String> = class
+                .parent
+                .iter()
+                .chain(&class.interfaces)
+                .map(|c| c.to_string())
+                .collect();
+            if !parents.is_empty() {
+                head = format!("{head}: {}", parents.join(", "));
+            }
+            self.line(&format!("{head} {{"));
             for (j, field) in class.fields.iter().enumerate() {
                 let line = format!("  field .{j} {}: {}", field.name, self.ty(&field.ty));
                 self.line(&line);
@@ -477,6 +643,7 @@ impl Printer<'_> {
                 fns.push(format!("constructor {ctor}"));
             }
             fns.extend(class.methods.iter().map(|m| format!("method {m}")));
+            fns.extend(class.statics.iter().map(|m| format!("static {m}")));
             self.line(&format!("  {}", fns.join(", ")));
             self.line("}");
         }
@@ -616,6 +783,18 @@ impl Printer<'_> {
                 self.line(&line);
             }
             Stmt::Block(body) => self.block("", body),
+            Stmt::Try { body, var, handler } => {
+                self.block("try", body);
+                let head = match var {
+                    Some(var) => format!("catch {}", self.var(*var)),
+                    None => "catch".to_string(),
+                };
+                self.block(&head, handler);
+            }
+            Stmt::Throw(value) => {
+                let line = format!("throw {}", self.expr(value));
+                self.line(&line);
+            }
         }
     }
 
@@ -640,6 +819,16 @@ impl Printer<'_> {
             ExprKind::Builtin(b) => write!(s, "<{}>", b.name()),
             ExprKind::Class(c) => write!(s, "<сынып {}>", self.module.class(*c).name),
             ExprKind::List(items) => write!(s, "[{}]:{}", self.exprs(items), self.ty(&expr.ty)),
+            ExprKind::Dict(entries) => {
+                let entries: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", self.expr(k), self.expr(v)))
+                    .collect();
+                write!(s, "{{{}}}:{}", entries.join(", "), self.ty(&expr.ty))
+            }
+            ExprKind::DictGet { dict, key } => {
+                write!(s, "{}[{}]", self.expr(dict), self.expr(key))
+            }
             ExprKind::Range(a, b) => write!(s, "range({}, {})", self.expr(a), self.expr(b)),
             ExprKind::Unary(op, a) => write!(s, "{}({})", unary_name(*op), self.expr(a)),
             ExprKind::Binary(op, a, b) => {
@@ -668,15 +857,18 @@ impl Printer<'_> {
             ),
             ExprKind::CallMethod {
                 object,
+                name,
                 method,
                 args,
-            } => write!(
-                s,
-                "{}.{method}:{}({})",
-                self.expr(object),
-                self.module.function(*method).name,
-                self.exprs(args)
-            ),
+            } => match method {
+                Some(method) => write!(
+                    s,
+                    "{}.{method}:{name}({})",
+                    self.expr(object),
+                    self.exprs(args)
+                ),
+                None => write!(s, "{}.{name}({})", self.expr(object), self.exprs(args)),
+            },
             ExprKind::CallField {
                 object,
                 field,
@@ -710,17 +902,23 @@ impl Printer<'_> {
                     self.field(&object.ty, *field)
                 )
             }
-            ExprKind::Method { object, method } => write!(
-                s,
-                "{}.{method}:{}",
-                self.expr(object),
-                self.module.function(*method).name
-            ),
+            ExprKind::Method {
+                object,
+                name,
+                method,
+            } => match method {
+                Some(method) => write!(s, "{}.{method}:{name}", self.expr(object)),
+                None => write!(s, "{}.{name}", self.expr(object)),
+            },
             ExprKind::Index { object, index } => {
                 write!(s, "{}[{}]", self.expr(object), self.expr(index))
             }
             ExprKind::Push { list, value } => {
                 write!(s, "push({}, {})", self.expr(list), self.expr(value))
+            }
+            ExprKind::Lib { op, args } => {
+                let args: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+                write!(s, "lib {op:?}({})", args.join(", "))
             }
         }
         .expect("writing to a String cannot fail");
@@ -741,6 +939,7 @@ impl Printer<'_> {
                 format!("{}.{}", self.expr(object), self.field(&object.ty, *field))
             }
             Place::Index { list, index } => format!("{}[{}]", self.expr(list), self.expr(index)),
+            Place::DictEntry { dict, key } => format!("{}[{}]", self.expr(dict), self.expr(key)),
         }
     }
 }
@@ -765,6 +964,7 @@ fn binary_name(op: BinaryOp) -> String {
         EqKind::Bool => "bool",
         EqKind::Str => "str",
         EqKind::List => "list",
+        EqKind::Dict => "dict",
         EqKind::Ref => "ref",
         EqKind::Always => "always",
     };

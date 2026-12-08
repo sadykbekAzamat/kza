@@ -36,18 +36,29 @@ use crate::error::{ErrorKind, KzaError};
 use crate::interpreter;
 use crate::ir::{
     BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, FnType,
-    LocalId, Module, Place, Stmt, Type, UnaryOp, VarRef, MAIN,
+    LibOp, LocalId, Module, Place, Stmt, Type, UnaryOp, VarRef, MAIN,
 };
+use crate::stdlib;
 use crate::token::Span;
 use crate::value::{Builtin, MAX_DISPLAY_DEPTH};
+use crate::Sources;
 
 const RUNTIME: &str = include_str!("../runtime/kza_runtime.c");
 
 type Result<T> = std::result::Result<T, KzaError>;
 
-/// Generates the C program for a checked module. `source` and `file_name` are embedded for
+/// Generates the C program for a checked module. The program's files are embedded for
 /// run-time error messages.
-pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String> {
+pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
+    // The runtime gets a file number in the bits of a line from 24 up (Span::packed_line).
+    if sources.files.len() > 120 {
+        return Err(KzaError::new(
+            ErrorKind::Unsupported,
+            "Компиляция шектеуі: бағдарлама 120-дан көп файлдан тұрады",
+            Span::new(1, 1),
+        ));
+    }
+    let file_name = sources.files[0].path.as_str();
     let mut gen = Gen {
         module,
         body: String::new(),
@@ -55,6 +66,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         temps: 0,
         func: MAIN,
         lists: BTreeMap::new(),
+        dicts: BTreeMap::new(),
         frame_parents: Vec::new(),
         frame_structs: String::new(),
         frame_of_local: HashMap::new(),
@@ -62,6 +74,9 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         frames: Vec::new(),
         values: BTreeSet::new(),
         bound: BTreeSet::new(),
+        tries: Vec::new(),
+        loops: 0,
+        volatile_locals: false,
     };
     // Functions in order: a function's enclosing function comes first, and records where the
     // functions it declares live (their `env`).
@@ -86,44 +101,73 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
     let mut helpers = String::new();
     let mut written = BTreeSet::new();
     loop {
-        let pending: Vec<(String, Type)> = gen
+        let lists: Vec<(String, Type)> = gen
             .lists
             .iter()
             .filter(|(name, _)| !written.contains(*name))
             .map(|(name, elem)| (name.clone(), elem.clone()))
             .collect();
-        if pending.is_empty() {
+        let dicts: Vec<(String, (Type, Type))> = gen
+            .dicts
+            .iter()
+            .filter(|(name, _)| !written.contains(*name))
+            .map(|(name, types)| (name.clone(), types.clone()))
+            .collect();
+        if lists.is_empty() && dicts.is_empty() {
             break;
         }
-        for (name, elem) in pending {
+        for (name, elem) in lists {
             let (prototype, code) = gen.list_helpers(&name, &elem)?;
+            helper_prototypes.push_str(&prototype);
+            helpers.push_str(&code);
+            written.insert(name);
+        }
+        for (name, (key, value)) in dicts {
+            let (prototype, code) = gen.dict_helpers(&name, &key, &value);
             helper_prototypes.push_str(&prototype);
             helpers.push_str(&code);
             written.insert(name);
         }
     }
 
-    // Objects are structs of their fields; declare every struct first, since fields may refer
-    // to other classes.
+    // Objects are structs of their fields. An object starts with its class (kza_class_info);
+    // a subclass's struct starts with its parent's struct (`base`), so a pointer to it is
+    // also a pointer to the parent's part. Object references are `void *`.
     let mut structs = String::new();
     for (i, class) in module.classes.iter().enumerate() {
-        writeln!(
-            structs,
-            "typedef struct kza_c{i} kza_c{i}; /* {} */",
-            comment(&class.name)
-        )
-        .unwrap();
-    }
-    for (i, class) in module.classes.iter().enumerate() {
-        writeln!(structs, "struct kza_c{i} {{").unwrap();
-        if class.fields.is_empty() {
-            writeln!(structs, "    char unused;").unwrap();
+        if !class.is_interface {
+            writeln!(
+                structs,
+                "typedef struct kza_c{i} kza_c{i}; /* {} */",
+                comment(&class.name)
+            )
+            .unwrap();
         }
-        for (j, field) in class.fields.iter().enumerate() {
+    }
+    for i in parents_first(module) {
+        let class = &module.classes[i];
+        writeln!(structs, "struct kza_c{i} {{").unwrap();
+        let own_from = match class.parent {
+            Some(parent) => {
+                writeln!(structs, "    kza_c{} base;", parent.0).unwrap();
+                module.class(parent).fields.len()
+            }
+            None => {
+                writeln!(structs, "    const kza_class_info *kza_class;").unwrap();
+                0
+            }
+        };
+        for (j, field) in class.fields.iter().enumerate().skip(own_from) {
             let ty = c_type(&field.ty);
             writeln!(structs, "    {ty} f{j}; /* {} */", comment(&field.name)).unwrap();
         }
         writeln!(structs, "}};").unwrap();
+        writeln!(
+            structs,
+            "static const kza_class_info kza_info{i} = {{{i}, {}}};",
+            c_string(&class.name)
+        )
+        .unwrap();
     }
 
     // Globals, and the function that shows the garbage collector the ones holding pointers.
@@ -149,7 +193,7 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
         comment(file_name)
     )
     .unwrap();
-    c.push_str(&constants(source, file_name));
+    c.push_str(&constants(sources));
     c.push('\n');
     c.push_str(RUNTIME);
     c.push_str(
@@ -178,11 +222,35 @@ pub fn generate(module: &Module, source: &str, file_name: &str) -> Result<String
 }
 
 /// The definitions the runtime expects before it (see `runtime/kza_runtime.c`).
-fn constants(source: &str, file_name: &str) -> String {
+fn constants(sources: &Sources) -> String {
     let mut c = String::from("#define KZA_GENERATED 1\n");
-    writeln!(c, "static const char KZA_FILE[] = {};", c_string(file_name)).unwrap();
-    writeln!(c, "{}", byte_array("KZA_SOURCE", source)).unwrap();
-    writeln!(c, "#define KZA_SOURCE_LEN {}", source.len()).unwrap();
+    let mut names = Vec::new();
+    let mut texts = Vec::new();
+    let mut lengths = Vec::new();
+    for (i, file) in sources.files.iter().enumerate() {
+        writeln!(c, "{}", byte_array(&format!("KZA_SOURCE_{i}"), &file.text)).unwrap();
+        names.push(c_string(&file.path));
+        texts.push(format!("KZA_SOURCE_{i}"));
+        lengths.push(file.text.len().to_string());
+    }
+    writeln!(
+        c,
+        "static const char *const KZA_FILES[] = {{{}}};",
+        names.join(", ")
+    )
+    .unwrap();
+    writeln!(
+        c,
+        "static const unsigned char *const KZA_SOURCES[] = {{{}}};",
+        texts.join(", ")
+    )
+    .unwrap();
+    writeln!(
+        c,
+        "static const unsigned long KZA_SOURCE_LENS[] = {{{}}};",
+        lengths.join(", ")
+    )
+    .unwrap();
     writeln!(c, "#define KZA_MAX_DEPTH {}", interpreter::MAX_CALL_DEPTH).unwrap();
     writeln!(c, "#define KZA_MAX_RANGE {}", interpreter::MAX_RANGE_LIST).unwrap();
     let texts = [
@@ -202,6 +270,19 @@ fn constants(source: &str, file_name: &str) -> String {
         ("KZA_WORD_TRUE", "ақиқат".into()),
         ("KZA_WORD_FALSE", "жалған".into()),
         ("KZA_WORD_NULL", "бос".into()),
+        (
+            "KZA_MSG_PRESS_ENTER",
+            "Бағдарлама аяқталды. Терезені жабу үшін Enter басыңыз.".into(),
+        ),
+        ("KZA_MSG_RANGE_BOUNDS", stdlib::RANGE_OUT_OF_BOUNDS.into()),
+        ("KZA_MSG_RANDOM", stdlib::RANDOM_EMPTY_RANGE.into()),
+        ("KZA_NAME_RANDOM", Builtin::Random.name().into()),
+        ("KZA_MSG_NEG_EXP", stdlib::NEGATIVE_EXPONENT.into()),
+        ("KZA_MSG_FILE_READ", stdlib::FILE_CANNOT_READ.into()),
+        ("KZA_MSG_FILE_UTF8", stdlib::FILE_NOT_UTF8.into()),
+        ("KZA_MSG_FILE_WRITE", stdlib::FILE_CANNOT_WRITE.into()),
+        ("KZA_MSG_DICT_NO_KEY", stdlib::DICT_NO_KEY.into()),
+        ("KZA_WORD_OBJECT", " нысаны>".into()),
     ];
     for (name, text) in texts {
         writeln!(c, "static const char {name}[] = {};", c_string(&text)).unwrap();
@@ -222,7 +303,8 @@ fn c_type(ty: &Type) -> String {
         Type::Str => "kza_str".into(),
         Type::Null => "void *".into(),
         Type::List(_) => "kza_list *".into(),
-        Type::Object(class) => format!("kza_c{} *", class.0),
+        Type::Dict(..) => "kza_dict *".into(),
+        Type::Object(_) => "void *".into(),
         Type::Function(_) => "kza_fn *".into(),
         // A built-in function or a class as a value carries no data: its type says it all.
         Type::Builtin(_) | Type::Class(_) => "char".into(),
@@ -233,11 +315,86 @@ fn c_type(ty: &Type) -> String {
 /// Whether a value of this type may point to memory the garbage collector manages.
 fn holds_pointers(ty: &Type) -> bool {
     match ty {
-        Type::Str | Type::List(_) | Type::Object(_) | Type::Function(_) => true,
+        Type::Str | Type::List(_) | Type::Dict(..) | Type::Object(_) | Type::Function(_) => true,
         Type::Int | Type::Float | Type::Bool | Type::Null | Type::Builtin(_) | Type::Class(_) => {
             false
         }
         Type::Error => unreachable!("checked modules have no error types"),
+    }
+}
+
+/// Classes (not interfaces) in an order where every parent comes before its children.
+fn parents_first(module: &Module) -> Vec<usize> {
+    let mut order = Vec::new();
+    let mut placed = vec![false; module.classes.len()];
+    while order.len() < module.classes.iter().filter(|c| !c.is_interface).count() {
+        for (i, class) in module.classes.iter().enumerate() {
+            let ready = match class.parent {
+                None => true,
+                Some(parent) => placed[parent.0],
+            };
+            if !placed[i] && !class.is_interface && ready {
+                placed[i] = true;
+                order.push(i);
+            }
+        }
+    }
+    order
+}
+
+/// Objects of `a` can be where `b` is expected: `a` is `b`, a descendant, or implements the
+/// interface `b` (itself or through an ancestor).
+fn is_subtype(module: &Module, a: ClassId, b: ClassId) -> bool {
+    let mut current = Some(a);
+    while let Some(class) = current {
+        if class == b || module.class(class).interfaces.contains(&b) {
+            return true;
+        }
+        current = module.class(class).parent;
+    }
+    false
+}
+
+/// The C lvalue of field `field` of object `object` (a `void *`) whose type is `class`: an
+/// inherited field is in the parent's part (`base`), possibly several levels up.
+fn field_slot(module: &Module, object: &str, class: ClassId, field: usize) -> String {
+    let mut path = String::new();
+    let mut owner = class;
+    while let Some(parent) = module.class(owner).parent {
+        if field >= module.class(parent).fields.len() {
+            break;
+        }
+        path.push_str("base.");
+        owner = parent;
+    }
+    format!("((kza_c{} *){object})->{path}f{field}", class.0)
+}
+
+/// Whether a function's statements have a `байқа` (not counting nested functions, which
+/// are generated on their own).
+fn contains_try(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Try { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => contains_try(then_body) || contains_try(else_body),
+        Stmt::While { body, .. }
+        | Stmt::ForRange { body, .. }
+        | Stmt::ForList { body, .. }
+        | Stmt::ForStr { body, .. }
+        | Stmt::Block(body) => contains_try(body),
+        _ => false,
+    })
+}
+
+/// How the runtime compares and hashes keys of this type (`KZA_KEY_...`).
+fn key_kind(key: &Type) -> &'static str {
+    match key {
+        Type::Str => "KZA_KEY_STR",
+        Type::Bool => "KZA_KEY_BOOL",
+        _ => "KZA_KEY_INT",
     }
 }
 
@@ -250,6 +407,7 @@ fn mangle(ty: &Type) -> String {
         Type::Str => "s".into(),
         Type::Null => "n".into(),
         Type::List(elem) => format!("l{}", mangle(elem)),
+        Type::Dict(key, value) => format!("d{}{}", mangle(key), mangle(value)),
         Type::Object(class) => format!("o{}", class.0),
         // Function values show and compare the same way whatever their signature.
         Type::Function(_) => "F".into(),
@@ -341,6 +499,8 @@ struct Gen<'a> {
     func: FnId,
     /// List types that need helpers: mangled list type → element type.
     lists: BTreeMap<String, Type>,
+    /// Dictionary types the program uses: helper name → (key type, value type).
+    dicts: BTreeMap<String, (Type, Type)>,
     /// The parent of every frame (indexed by frame number).
     frame_parents: Vec<Option<usize>>,
     frame_structs: String,
@@ -353,6 +513,14 @@ struct Gen<'a> {
     /// Functions used as values, and methods taken as values (they need trampolines).
     values: BTreeSet<FnId>,
     bound: BTreeSet<FnId>,
+    /// The `байқа` blocks the code being generated is inside (in this function): the C
+    /// variable of each and how many loops were open when it began.
+    tries: Vec<(String, usize)>,
+    /// How many loops the code being generated is inside (in this function).
+    loops: usize,
+    /// In a function with `байқа`, locals are `volatile`: after an error jumps back
+    /// (`longjmp`), only memory keeps the values the variables had.
+    volatile_locals: bool,
 }
 
 impl Gen<'_> {
@@ -385,6 +553,104 @@ impl Gen<'_> {
         name
     }
 
+    fn dict_name(&mut self, key: &Type, value: &Type) -> String {
+        let name = format!("d{}{}", mangle(key), mangle(value));
+        self.dicts
+            .insert(name.clone(), (key.clone(), value.clone()));
+        name
+    }
+
+    /// C expressions that show the value `a` (inside a container, at `depth`) and compare
+    /// `a` with `b`, for values of type `ty`.
+    fn value_ops(&mut self, ty: &Type, a: &str, b: &str) -> (String, String) {
+        match ty {
+            Type::Int => (format!("kza_int_to_str({a})"), format!("{a} == {b}")),
+            Type::Float => (format!("kza_float_to_str({a})"), format!("{a} == {b}")),
+            Type::Bool => (format!("kza_bool_to_str({a})"), format!("{a} == {b}")),
+            Type::Null => ("kza_null_to_str()".into(), format!("{a} == {b}")),
+            Type::Str => (
+                format!("kza_str_debug({a})"),
+                format!("kza_str_eq({a}, {b})"),
+            ),
+            Type::List(inner) => {
+                let inner = self.list_name(inner);
+                (
+                    format!("kza_show_{inner}({a}, depth + 1)"),
+                    format!("kza_eq_{inner}({a}, {b})"),
+                )
+            }
+            Type::Dict(key, value) => {
+                let name = self.dict_name(key, value);
+                (
+                    format!("kza_show_{name}({a}, depth + 1)"),
+                    format!("kza_eq_{name}({a}, {b})"),
+                )
+            }
+            Type::Object(_) => (format!("kza_object_text({a})"), format!("{a} == {b}")),
+            Type::Function(_) => (
+                format!("kza_fn_to_str({a})"),
+                format!("kza_fn_eq({a}, {b})"),
+            ),
+            Type::Builtin(_) | Type::Class(_) => (self.unit_text(ty), "true".into()),
+            Type::Error => unreachable!("checked modules have no error types"),
+        }
+    }
+
+    /// Shows and compares dictionaries of one type: `{"а": 1, "б": 2}`, equal when they have
+    /// the same keys with equal values.
+    fn dict_helpers(&mut self, name: &str, key: &Type, value: &Type) -> (String, String) {
+        let (kt, vt) = (c_type(key), c_type(value));
+        let (show_key, _) = self.value_ops(key, "k", "k");
+        let (show_value, _) = self.value_ops(value, "v", "v");
+        let (_, equal) = self.value_ops(value, "x", "y");
+        let prototypes = format!(
+            "static kza_str kza_show_{name}(kza_dict *d, int depth);\n\
+             static bool kza_eq_{name}(kza_dict *a, kza_dict *b);\n"
+        );
+        let code = format!(
+            "static kza_str kza_show_{name}(kza_dict *d, int depth) {{
+    kza_buf b;
+    int64_t i;
+    if (depth >= {MAX_DISPLAY_DEPTH}) return kza_cstr(\"{{...}}\");
+    kza_buf_init(&b);
+    kza_buf_add_cstr(&b, \"{{\");
+    for (i = 0; i < d->len; i++) {{
+        {kt} k = (({kt} *)d->keys)[i];
+        {vt} v = (({vt} *)d->values)[i];
+        (void)k;
+        (void)v;
+        if (i > 0) kza_buf_add_cstr(&b, \", \");
+        kza_buf_add(&b, {show_key});
+        kza_buf_add_cstr(&b, \": \");
+        kza_buf_add(&b, {show_value});
+    }}
+    kza_buf_add_cstr(&b, \"}}\");
+    return kza_buf_finish(&b);
+}}
+
+static bool kza_eq_{name}(kza_dict *a, kza_dict *b) {{
+    int64_t i;
+    if (a == b) return true;
+    if (a->len != b->len) return false;
+    for (i = 0; i < a->len; i++) {{
+        int64_t j = kza_dict_find(b, a->keys + a->ksize * (size_t)i);
+        {vt} x;
+        {vt} y;
+        if (j < 0) return false;
+        x = (({vt} *)a->values)[i];
+        y = (({vt} *)b->values)[j];
+        (void)x;
+        (void)y;
+        if (!({equal})) return false;
+    }}
+    return true;
+}}
+
+"
+        );
+        (prototypes, code)
+    }
+
     fn has_env(&self, func: FnId) -> bool {
         self.home.contains_key(&func)
     }
@@ -398,6 +664,14 @@ impl Gen<'_> {
         self.indent = 1;
         self.temps = 0;
         self.frames.clear();
+        self.tries.clear();
+        self.loops = 0;
+        self.volatile_locals = contains_try(&func.body);
+        let qualifier = if self.volatile_locals {
+            "volatile "
+        } else {
+            ""
+        };
 
         let ret = match &func.ret {
             Some(ty) => c_type(ty),
@@ -409,7 +683,7 @@ impl Gen<'_> {
         }
         for local in &func.params {
             let ty = c_type(&func.locals[local.0].ty);
-            params.push(format!("{ty} l{}", local.0));
+            params.push(format!("{qualifier}{ty} l{}", local.0));
         }
         let params = if params.is_empty() {
             "void".to_string()
@@ -493,24 +767,7 @@ impl Gen<'_> {
     /// The text and equality helpers of `тізім<elem>`, named after `name`.
     fn list_helpers(&mut self, name: &str, elem: &Type) -> Result<(String, String)> {
         let ty = c_type(elem);
-        let (show, equal) = match elem {
-            Type::Int => ("kza_int_to_str(x)".to_string(), "x == y".to_string()),
-            Type::Float => ("kza_float_to_str(x)".into(), "x == y".into()),
-            Type::Bool => ("kza_bool_to_str(x)".into(), "x == y".into()),
-            Type::Null => ("kza_null_to_str()".into(), "x == y".into()),
-            Type::Str => ("kza_str_debug(x)".into(), "kza_str_eq(x, y)".into()),
-            Type::List(inner) => {
-                let inner = self.list_name(inner);
-                (
-                    format!("kza_show_{inner}(x, depth + 1)"),
-                    format!("kza_eq_{inner}(x, y)"),
-                )
-            }
-            Type::Object(class) => (self.object_text("x", *class), "x == y".into()),
-            Type::Function(_) => ("kza_fn_to_str(x)".into(), "kza_fn_eq(x, y)".into()),
-            Type::Builtin(_) | Type::Class(_) => (self.unit_text(elem), "true".into()),
-            Type::Error => unreachable!("checked modules have no error types"),
-        };
+        let (show, equal) = self.value_ops(elem, "x", "y");
         let prototypes = format!(
             "static kza_str kza_show_{name}(kza_list *l, int depth);\n\
              static bool kza_eq_{name}(kza_list *a, kza_list *b);\n"
@@ -560,6 +817,21 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             .last()
             .map(|(id, _)| *id)
             .or_else(|| self.home.get(&self.func).copied())
+    }
+
+    /// Whether frame `target` can be reached from here (see `frame_expr`).
+    fn frame_visible(&self, target: usize) -> bool {
+        if self.frames.iter().any(|(id, _)| *id == target) {
+            return true;
+        }
+        let mut current = self.home.get(&self.func).copied();
+        while let Some(frame) = current {
+            if frame == target {
+                return true;
+            }
+            current = self.frame_parents[frame];
+        }
+        false
     }
 
     /// A C expression for frame `target`, which must be visible here.
@@ -640,7 +912,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 self.line(format!("{slot} = {value};"));
                 self.line(format!("{slot}_set = true;"));
             } else if declare {
-                let ty = c_type(&locals[local.0].ty);
+                let ty = self.local_type(&locals[local.0].ty);
                 self.line(format!("{ty} l{} = {value};", local.0));
             }
         }
@@ -674,7 +946,8 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             let message = c_string(&format!("{message} '{}'", info.name));
             self.line(format!(
                 "if (!{slot}_set) kza_fail(KZA_TITLE_RUNTIME, {message}, {}, {});",
-                span.line, span.col
+                span.packed_line(),
+                span.col
             ));
         }
         slot
@@ -684,6 +957,45 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<()> {
         stmts.iter().try_for_each(|stmt| self.stmt(stmt))
+    }
+
+    /// The C type of a local variable (`volatile` in a function with `байқа`).
+    fn local_type(&self, ty: &Type) -> String {
+        if self.volatile_locals {
+            format!("volatile {}", c_type(ty))
+        } else {
+            c_type(ty)
+        }
+    }
+
+    /// Before leaving the `байқа` blocks opened after `loops` loops (all of them for
+    /// `қайтар`), their error handlers are taken off.
+    fn leave_tries(&mut self, from_loops: Option<usize>) {
+        let outermost = self
+            .tries
+            .iter()
+            .find(|(_, loops)| match from_loops {
+                None => true,
+                Some(n) => *loops == n,
+            })
+            .map(|(name, _)| name.clone());
+        if let Some(name) = outermost {
+            self.line(format!("kza_try_leave(&{name});"));
+        }
+    }
+
+    /// A loop body: `break` and `continue` inside it leave only the `байқа` blocks opened
+    /// inside the loop.
+    fn loop_body(
+        &mut self,
+        body: &[Stmt],
+        preset: &[(LocalId, String)],
+        declare: bool,
+    ) -> Result<()> {
+        self.loops += 1;
+        let result = self.scope(body, preset, declare);
+        self.loops -= 1;
+        result
     }
 
     fn nested(&mut self, stmts: &[Stmt]) -> Result<()> {
@@ -723,7 +1035,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                             self.line(format!("{slot} = {value};"));
                             self.line(format!("{slot}_set = true;"));
                         } else {
-                            let ty = c_type(&info.ty);
+                            let ty = self.local_type(&info.ty);
                             self.line(format!("{ty} l{} = {value};", local.0));
                         }
                     }
@@ -752,7 +1064,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 self.indent += 1;
                 let cond = self.expr(cond)?;
                 self.line(format!("if (!{cond}) break;"));
-                self.scope(body, &[], false)?;
+                self.loop_body(body, &[], false)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -769,7 +1081,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     "for (int64_t {counter} = {start}; {counter} < {end}; {counter}++) {{"
                 ));
                 self.indent += 1;
-                self.scope(body, &[(Self::loop_local(*var), counter)], true)?;
+                self.loop_body(body, &[(Self::loop_local(*var), counter)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -784,7 +1096,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 ));
                 self.indent += 1;
                 let item = format!("(({ty} *){copy}->data)[{counter}]");
-                self.scope(body, &[(Self::loop_local(*var), item)], true)?;
+                self.loop_body(body, &[(Self::loop_local(*var), item)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
@@ -801,15 +1113,26 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     ),
                 );
                 self.line(format!("{pos} += {char}.len;"));
-                self.scope(body, &[(Self::loop_local(*var), char)], true)?;
+                self.loop_body(body, &[(Self::loop_local(*var), char)], true)?;
                 self.indent -= 1;
                 self.line("}");
             }
-            Stmt::Break => self.line("break;"),
-            Stmt::Continue => self.line("continue;"),
-            Stmt::Return(None) => self.line("return;"),
+            Stmt::Break => {
+                self.leave_tries(Some(self.loops));
+                self.line("break;");
+            }
+            Stmt::Continue => {
+                self.leave_tries(Some(self.loops));
+                self.line("continue;");
+            }
+            Stmt::Return(None) => {
+                self.leave_tries(None);
+                self.line("return;");
+            }
             Stmt::Return(Some(value)) => {
+                // The value is computed while the `байқа` blocks still catch its errors.
                 let value = self.expr(value)?;
+                self.leave_tries(None);
                 if self.module.function(self.func).ret.is_some() {
                     self.line(format!("return {value};"));
                 } else {
@@ -821,6 +1144,38 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 self.nested(body)?;
                 self.line("}");
             }
+            Stmt::Try { body, var, handler } => {
+                let name = self.fresh("try");
+                self.line("{");
+                self.indent += 1;
+                self.line(format!("kza_try {name};"));
+                self.line(format!("kza_try_enter(&{name});"));
+                self.line(format!("if (setjmp({name}.jump) == 0) {{"));
+                self.tries.push((name.clone(), self.loops));
+                let result = self.nested(body);
+                self.tries.pop();
+                result?;
+                self.indent += 1;
+                self.line(format!("kza_try_leave(&{name});"));
+                self.indent -= 1;
+                // kza_jump has taken the handler off already.
+                self.line("} else {");
+                self.indent += 1;
+                let preset: Vec<(LocalId, String)> = var
+                    .iter()
+                    .map(|var| (Self::loop_local(*var), "kza_caught".to_string()))
+                    .collect();
+                self.scope(handler, &preset, true)?;
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+            }
+            Stmt::Throw(value) => {
+                let message = self.expr(value)?;
+                let (line, col) = (value.span.packed_line(), value.span.col);
+                self.line(format!("kza_throw({message}, {line}, {col});"));
+            }
         }
         Ok(())
     }
@@ -831,7 +1186,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     /// a literal or a temporary.
     fn expr(&mut self, expr: &Expr) -> Result<String> {
         let span = expr.span;
-        let (line, col) = (span.line, span.col);
+        let (line, col) = (span.packed_line(), span.col);
         Ok(match &expr.kind {
             ExprKind::Int(v) => format!("INT64_C({v})"),
             ExprKind::Float(v) => float_literal(*v),
@@ -886,6 +1241,33 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 }
                 list
             }
+            ExprKind::Dict(entries) => {
+                let Type::Dict(key, value) = &expr.ty else {
+                    unreachable!("a dictionary literal has a dictionary type")
+                };
+                let (kt, vt) = (c_type(key), c_type(value));
+                let dict = self.temp(
+                    "kza_dict *",
+                    format!(
+                        "kza_dict_new({}, sizeof({kt}), sizeof({vt}))",
+                        key_kind(key)
+                    ),
+                );
+                for (k, v) in entries {
+                    let k = self.expr(k)?;
+                    let v = self.expr(v)?;
+                    self.line(format!("KZA_DICT_SET({dict}, {kt}, {k}, {vt}, {v});"));
+                }
+                dict
+            }
+            ExprKind::DictGet { dict, key } => {
+                let d = self.expr(dict)?;
+                let k = self.expr(key)?;
+                let k = self.temp(c_type(&key.ty), k);
+                let vt = c_type(&expr.ty);
+                let (kl, kc) = (key.span.packed_line(), key.span.col);
+                self.temp(&vt, format!("*({vt} *)kza_dict_get({d}, &{k}, {kl}, {kc})"))
+            }
             ExprKind::Range(start, end) => {
                 let a = self.expr(start)?;
                 let b = self.expr(end)?;
@@ -894,7 +1276,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::Index { object, index } => {
                 let o = self.expr(object)?;
                 let i = self.expr(index)?;
-                let (il, ic) = (index.span.line, index.span.col);
+                let (il, ic) = (index.span.packed_line(), index.span.col);
                 match &object.ty {
                     Type::List(elem) => {
                         let ty = c_type(elem);
@@ -906,7 +1288,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::Len(object) => {
                 let o = self.expr(object)?;
                 match object.ty {
-                    Type::List(_) => self.temp("int64_t", format!("{o}->len")),
+                    Type::List(_) | Type::Dict(..) => self.temp("int64_t", format!("{o}->len")),
                     _ => self.temp("int64_t", format!("kza_str_char_count({o})")),
                 }
             }
@@ -929,42 +1311,43 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             ExprKind::New { class, args } => self.new_object(*class, args, span)?,
             ExprKind::Field { object, field } => {
                 let module = self.module;
-                let info = &module.class(object_class(&object.ty)).fields[field.0];
+                let class = object_class(&object.ty);
+                let info = &module.class(class).fields[field.0];
                 let o = self.expr(object)?;
                 self.null_check(&o, &format!("бос түрінде '{}' мүшесі жоқ", info.name), span);
                 let ty = c_type(&info.ty);
-                self.temp(&ty, format!("{o}->f{}", field.0))
+                self.temp(&ty, field_slot(module, &o, class, field.0))
             }
-            ExprKind::Method { object, method } => {
+            ExprKind::Method { object, name, .. } => {
                 let o = self.expr(object)?;
-                let name = &self.module.function(*method).name;
                 self.null_check(&o, &format!("бос түрінде '{name}' мүшесі жоқ"), span);
-                self.function_value(*method, Some(o))?
+                let class = object_class(&object.ty);
+                self.method_value(&o, class, name, span)?
             }
             ExprKind::CallMethod {
-                object,
-                method,
-                args,
+                object, name, args, ..
             } => {
                 let o = self.expr(object)?;
                 let mut values = vec![o.clone()];
                 values.extend(self.exprs(args)?);
                 // As in the interpreter: the object and the arguments first, then the check.
-                let name = &self.module.function(*method).name;
                 self.null_check(&o, &format!("бос түрінде '{name}' әдісі жоқ"), span);
-                self.emit_call(*method, values, span)?
+                let class = object_class(&object.ty);
+                self.dispatch_call(&o, class, name, values, &expr.ty, span)?
             }
+            ExprKind::Lib { op, args } => self.library(*op, args, expr)?,
             ExprKind::CallField {
                 object,
                 field,
                 args,
             } => {
                 let module = self.module;
-                let info = &module.class(object_class(&object.ty)).fields[field.0];
+                let class = object_class(&object.ty);
+                let info = &module.class(class).fields[field.0];
                 let o = self.expr(object)?;
                 let values = self.exprs(args)?;
                 self.null_check(&o, &format!("бос түрінде '{}' әдісі жоқ", info.name), span);
-                let function = self.temp("kza_fn *", format!("{o}->f{}", field.0));
+                let function = self.temp("kza_fn *", field_slot(module, &o, class, field.0));
                 self.null_check(&function, "бос түрін шақыруға болмайды", span);
                 self.call_value(&function, &info.ty, values, span)?
             }
@@ -973,6 +1356,200 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
 
     fn exprs(&mut self, exprs: &[Expr]) -> Result<Vec<String>> {
         exprs.iter().map(|e| self.expr(e)).collect()
+    }
+
+    /// A standard library operation: the arguments in order, then the runtime function.
+    fn library(&mut self, op: LibOp, args: &[Expr], expr: &Expr) -> Result<String> {
+        let (line, col) = (expr.span.packed_line(), expr.span.col);
+        let v = self.exprs(args)?;
+        let arg = |i: usize| v[i].as_str();
+        let elem = || element_type(&args[0].ty).clone();
+        let (ty, value) = match op {
+            LibOp::IsInt => ("bool", format!("kza_is_int_text({})", arg(0))),
+            LibOp::IsFloat => ("bool", format!("kza_is_float_text({})", arg(0))),
+            LibOp::Random => (
+                "int64_t",
+                format!("kza_random({}, {}, {line}, {col})", arg(0), arg(1)),
+            ),
+            LibOp::Time => ("int64_t", "kza_time_ms()".to_string()),
+            LibOp::Sleep => {
+                self.line(format!("kza_sleep_ms({});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::Sqrt => ("double", format!("sqrt({})", arg(0))),
+            LibOp::PowInt => (
+                "int64_t",
+                format!("kza_pow_int({}, {}, {line}, {col})", arg(0), arg(1)),
+            ),
+            LibOp::PowFloat => ("double", format!("pow({}, {})", arg(0), arg(1))),
+            LibOp::AbsInt => ("int64_t", format!("kza_abs_int({}, {line}, {col})", arg(0))),
+            LibOp::AbsFloat => ("double", format!("fabs({})", arg(0))),
+            LibOp::MinInt => {
+                let (a, b) = (arg(0), arg(1));
+                ("int64_t", format!("({b} < {a} ? {b} : {a})"))
+            }
+            LibOp::MaxInt => {
+                let (a, b) = (arg(0), arg(1));
+                ("int64_t", format!("({b} > {a} ? {b} : {a})"))
+            }
+            LibOp::MinFloat => ("double", format!("kza_min_float({}, {})", arg(0), arg(1))),
+            LibOp::MaxFloat => ("double", format!("kza_max_float({}, {})", arg(0), arg(1))),
+            LibOp::Round => ("int64_t", format!("kza_round({}, {line}, {col})", arg(0))),
+            LibOp::ReadFile => (
+                "kza_str",
+                format!("kza_read_file({}, {line}, {col})", arg(0)),
+            ),
+            LibOp::WriteFile | LibOp::AppendFile => {
+                let append = i32::from(op == LibOp::AppendFile);
+                self.line(format!(
+                    "kza_write_file({}, {}, {append}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok("NULL".to_string());
+            }
+            LibOp::FileExists => ("bool", format!("kza_file_exists({})", arg(0))),
+            LibOp::StrSplit => (
+                "kza_list *",
+                format!("kza_str_split({}, {})", arg(0), arg(1)),
+            ),
+            LibOp::StrSplitWhitespace => (
+                "kza_list *",
+                format!("kza_str_split_whitespace({})", arg(0)),
+            ),
+            LibOp::StrReplace => (
+                "kza_str",
+                format!("kza_str_replace({}, {}, {})", arg(0), arg(1), arg(2)),
+            ),
+            LibOp::StrContains => ("bool", format!("kza_str_contains({}, {})", arg(0), arg(1))),
+            LibOp::StrStartsWith => ("bool", format!("kza_str_starts({}, {})", arg(0), arg(1))),
+            LibOp::StrEndsWith => ("bool", format!("kza_str_ends({}, {})", arg(0), arg(1))),
+            LibOp::StrUpper => ("kza_str", format!("kza_str_case({}, 1)", arg(0))),
+            LibOp::StrLower => ("kza_str", format!("kza_str_case({}, 0)", arg(0))),
+            LibOp::StrSlice => (
+                "kza_str",
+                format!(
+                    "kza_str_slice({}, {}, {}, {line}, {col})",
+                    arg(0),
+                    arg(1),
+                    arg(2)
+                ),
+            ),
+            LibOp::StrTrim => ("kza_str", format!("kza_str_trim({})", arg(0))),
+            LibOp::StrFind => ("int64_t", format!("kza_str_find({}, {})", arg(0), arg(1))),
+            LibOp::ListRemove => {
+                let ty = c_type(&elem());
+                let out = self.fresh("t");
+                self.line(format!("{ty} {out};"));
+                self.line(format!(
+                    "kza_list_remove({}, {}, &{out}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok(out);
+            }
+            LibOp::ListInsert => {
+                let ty = c_type(&elem());
+                let value = self.temp(&ty, arg(2).to_string());
+                self.line(format!(
+                    "kza_list_insert({}, {}, &{value}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok("NULL".to_string());
+            }
+            LibOp::ListSort => {
+                let compare = match elem() {
+                    Type::Int => "kza_cmp_int",
+                    Type::Float => "kza_cmp_float",
+                    _ => "kza_cmp_str",
+                };
+                self.line(format!("kza_list_sort({}, {compare});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::ListReverse => {
+                self.line(format!("kza_list_reverse({});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::ListSlice => (
+                "kza_list *",
+                format!(
+                    "kza_list_slice({}, {}, {}, {line}, {col})",
+                    arg(0),
+                    arg(1),
+                    arg(2)
+                ),
+            ),
+            LibOp::ListContains | LibOp::ListFind => {
+                let elem = elem();
+                let ty = c_type(&elem);
+                let (list, wanted) = (arg(0).to_string(), arg(1).to_string());
+                let found = self.temp("int64_t", "-1".to_string());
+                let k = self.fresh("k");
+                self.line(format!(
+                    "for (int64_t {k} = 0; {k} < {list}->len; {k}++) {{"
+                ));
+                self.indent += 1;
+                let item = format!("(({ty} *){list}->data)[{k}]");
+                let equal = self.equal(&item, &wanted, &elem);
+                self.line(format!("if ({equal}) {{ {found} = {k}; break; }}"));
+                self.indent -= 1;
+                self.line("}");
+                if op == LibOp::ListFind {
+                    return Ok(found);
+                }
+                ("bool", format!("{found} >= 0"))
+            }
+            LibOp::ListJoin => ("kza_str", format!("kza_list_join({}, {})", arg(0), arg(1))),
+            LibOp::DictKeys => ("kza_list *", format!("kza_dict_list({}, 0)", arg(0))),
+            LibOp::DictValues => ("kza_list *", format!("kza_dict_list({}, 1)", arg(0))),
+            LibOp::DictContains | LibOp::DictRemove | LibOp::DictGetOr => {
+                let Type::Dict(key, value) = &args[0].ty else {
+                    unreachable!("a dictionary method")
+                };
+                let (kt, vt) = (c_type(key), c_type(value));
+                let k = self.temp(&kt, arg(1).to_string());
+                match op {
+                    LibOp::DictContains => {
+                        ("bool", format!("kza_dict_find({}, &{k}) >= 0", arg(0)))
+                    }
+                    LibOp::DictRemove => {
+                        let out = self.fresh("t");
+                        self.line(format!("{vt} {out};"));
+                        self.line(format!(
+                            "kza_dict_remove({}, &{k}, &{out}, {line}, {col});",
+                            arg(0)
+                        ));
+                        return Ok(out);
+                    }
+                    _ => {
+                        let fallback = self.temp(&vt, arg(2).to_string());
+                        let found = format!("kza_dict_get_or({}, &{k}, &{fallback})", arg(0));
+                        return Ok(self.temp(&vt, format!("*({vt} *){found}")));
+                    }
+                }
+            }
+        };
+        Ok(self.temp(ty, value))
+    }
+
+    /// A C expression: whether two values of type `ty` are equal (as `==` compares them).
+    fn equal(&mut self, a: &str, b: &str, ty: &Type) -> String {
+        match ty {
+            Type::Function(_) => format!("kza_fn_eq({a}, {b})"),
+            Type::Str => format!("kza_str_eq({a}, {b})"),
+            Type::List(elem) => {
+                let name = self.list_name(elem);
+                format!("kza_eq_{name}({a}, {b})")
+            }
+            Type::Dict(key, value) => {
+                let name = self.dict_name(key, value);
+                format!("kza_eq_{name}({a}, {b})")
+            }
+            // Values of these types carry no data: there is only one of each.
+            Type::Builtin(_) | Type::Class(_) => "true".to_string(),
+            _ => format!("{a} == {b}"),
+        }
     }
 
     fn read_var(&mut self, var: VarRef, span: Span) -> Result<String> {
@@ -985,7 +1562,9 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     let message = c_string(&format!("белгісіз атау '{}'", global.name));
                     self.line(format!(
                         "if (!g{}_set) kza_fail(KZA_TITLE_RUNTIME, {message}, {}, {});",
-                        g.0, span.line, span.col
+                        g.0,
+                        span.packed_line(),
+                        span.col
                     ));
                 }
                 let ty = c_type(&global.ty);
@@ -1042,7 +1621,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             "(({pointer}){function}->code)({function}{})",
             more_args(&args)
         );
-        self.line(format!("kza_enter({}, {});", span.line, span.col));
+        self.line(format!("kza_enter({}, {});", span.packed_line(), span.col));
         let result = match &ft.ret {
             Some(ret) => {
                 let ret = c_type(ret);
@@ -1065,14 +1644,17 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             Type::Bool => "логикалық",
             Type::Null => "бос",
             Type::List(_) => "тізім",
+            Type::Dict(..) => "сөздік",
             Type::Builtin(_) => "функция",
             Type::Class(_) => "сынып",
+            // An object's class is decided when the program runs (a subclass, or `бос`).
+            Type::Object(_) => {
+                let value = self.expr(arg)?;
+                return Ok(self.temp("kza_str", format!("kza_object_type({value})")));
+            }
             // References may be empty: decided when the program runs.
-            Type::Object(_) | Type::Function(_) => {
-                let name = match &arg.ty {
-                    Type::Object(class) => self.module.class(*class).name.clone(),
-                    _ => "функция".to_string(),
-                };
+            Type::Function(_) => {
+                let name = "функция".to_string();
                 let value = self.expr(arg)?;
                 return Ok(self.temp(
                     "kza_str",
@@ -1098,7 +1680,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         left: &Type,
         span: Span,
     ) -> Result<(&'static str, String)> {
-        let (line, col) = (span.line, span.col);
+        let (line, col) = (span.packed_line(), span.col);
         let checked = |name: &str| {
             (
                 "int64_t",
@@ -1146,6 +1728,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                         let name = self.list_name(element_type(left));
                         format!("kza_eq_{name}({a}, {b})")
                     }
+                    EqKind::Dict => self.equal(a, b, left),
                 };
                 let value = if matches!(op, BinaryOp::Eq(_)) {
                     equal
@@ -1176,7 +1759,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
     }
 
     fn convert(&mut self, conversion: Conversion, operand: &Expr, expr: &Expr) -> Result<String> {
-        let (line, col) = (expr.span.line, expr.span.col);
+        let (line, col) = (expr.span.packed_line(), expr.span.col);
         if conversion == Conversion::Null {
             self.expr(operand)?;
             return Ok("NULL".to_string());
@@ -1214,20 +1797,15 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 let name = self.list_name(elem);
                 format!("kza_show_{name}({value}, 0)")
             }
-            Type::Object(class) => self.object_text(value, *class),
+            Type::Dict(key, elem) => {
+                let name = self.dict_name(key, elem);
+                format!("kza_show_{name}({value}, 0)")
+            }
+            Type::Object(_) => format!("kza_object_text({value})"),
             Type::Function(_) => format!("kza_fn_to_str({value})"),
             Type::Builtin(_) | Type::Class(_) => self.unit_text(ty),
             Type::Error => unreachable!("checked modules have no error types"),
         }
-    }
-
-    /// An object as text: `<Адам нысаны>`, or `бос`.
-    fn object_text(&self, value: &str, class: ClassId) -> String {
-        let text = format!("<{} нысаны>", self.module.class(class).name);
-        format!(
-            "({value} == NULL ? kza_null_to_str() : {})",
-            str_literal(&text)
-        )
     }
 
     /// A built-in function or a class as text.
@@ -1248,7 +1826,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         self.line(format!(
             "if ({value} == NULL) kza_fail(KZA_TITLE_TYPE, {}, {}, {});",
             c_string(message),
-            span.line,
+            span.packed_line(),
             span.col
         ));
     }
@@ -1260,9 +1838,10 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         let info = module.class(class);
         let mut values = self.exprs(args)?;
         let object = self.temp(
-            format!("kza_c{} *", class.0),
-            format!("(kza_c{0} *)kza_new_object(sizeof(kza_c{0}))", class.0),
+            "void *",
+            format!("kza_new_object(sizeof(kza_c{}))", class.0),
         );
+        self.line(format!("KZA_CLASS({object}) = &kza_info{};", class.0));
         let mut init_args = vec![object.clone()];
         if let Some(frame) = self.home.get(&info.field_init) {
             init_args.insert(0, self.frame_expr(*frame));
@@ -1272,11 +1851,137 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             fn_name(info.field_init),
             init_args.join(", ")
         ));
-        if let Some(constructor) = info.constructor {
+        // Its own constructor, or the nearest ancestor's.
+        let mut owner = Some(class);
+        let constructor = loop {
+            match owner {
+                None => break None,
+                Some(c) if module.class(c).constructor.is_some() => {
+                    break module.class(c).constructor;
+                }
+                Some(c) => owner = module.class(c).parent,
+            }
+        };
+        if let Some(constructor) = constructor {
             values.insert(0, object.clone());
             self.emit_call(constructor, values, span)?;
         }
         Ok(object)
+    }
+
+    /// The functions `name` runs for objects whose type is `class` (a class or an
+    /// interface): one per class that can be there, its own or inherited.
+    fn implementations(&self, class: ClassId, name: &str) -> Vec<(ClassId, FnId)> {
+        let module = self.module;
+        (0..module.classes.len())
+            .map(ClassId)
+            .filter(|c| !module.class(*c).is_interface && is_subtype(module, *c, class))
+            .filter_map(|c| module.class(c).dispatch.get(name).map(|f| (c, *f)))
+            .collect()
+    }
+
+    /// The methods to choose from, grouped: each function with the classes that run it.
+    fn dispatch_groups(
+        &self,
+        class: ClassId,
+        name: &str,
+        span: Span,
+    ) -> Result<Vec<(FnId, Vec<ClassId>)>> {
+        let mut groups: Vec<(FnId, Vec<ClassId>)> = Vec::new();
+        for (c, func) in self.implementations(class, name) {
+            match groups.iter_mut().find(|(f, _)| *f == func) {
+                Some((_, classes)) => classes.push(c),
+                None => groups.push((func, vec![c])),
+            }
+        }
+        // A method that needs the variables of an enclosing function can only be called
+        // where that function's frame is visible.
+        for (func, _) in &groups {
+            if let Some(frame) = self.home.get(func) {
+                if !self.frame_visible(*frame) && groups.len() > 1 {
+                    return Err(KzaError::new(
+                        ErrorKind::Unsupported,
+                        "Компиляция шектеуі: функция ішінде жарияланған мұрагер сыныптың әдісін осы жерден шақыру",
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(groups)
+    }
+
+    /// `object.name(values...)`: the method of the object's class when the program runs.
+    fn dispatch_call(
+        &mut self,
+        object: &str,
+        class: ClassId,
+        name: &str,
+        values: Vec<String>,
+        ret: &Type,
+        span: Span,
+    ) -> Result<String> {
+        let groups = self.dispatch_groups(class, name, span)?;
+        if groups.len() == 1 {
+            return self.emit_call(groups[0].0, values, span);
+        }
+        let result = (*ret != Type::Null).then(|| self.fresh("t"));
+        if let Some(result) = &result {
+            self.line(format!("{} {result};", c_type(ret)));
+        }
+        self.line(format!("switch (KZA_CLASS({object})->id) {{"));
+        let last = groups.len() - 1;
+        for (i, (func, classes)) in groups.into_iter().enumerate() {
+            if i == last {
+                self.line("default: {");
+            } else {
+                let cases: Vec<String> = classes.iter().map(|c| format!("case {}:", c.0)).collect();
+                self.line(format!("{} {{", cases.join(" ")));
+            }
+            self.indent += 1;
+            let value = self.emit_call(func, values.clone(), span)?;
+            if let Some(result) = &result {
+                self.line(format!("{result} = {value};"));
+            }
+            self.line("break;");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line("}");
+        Ok(result.unwrap_or_else(|| "NULL".to_string()))
+    }
+
+    /// `object.name` as a value: bound to the method of the object's class.
+    fn method_value(
+        &mut self,
+        object: &str,
+        class: ClassId,
+        name: &str,
+        span: Span,
+    ) -> Result<String> {
+        let groups = self.dispatch_groups(class, name, span)?;
+        if groups.len() == 1 {
+            return self.function_value(groups[0].0, Some(object.to_string()));
+        }
+        let result = self.fresh("t");
+        self.line(format!("kza_fn *{result};"));
+        self.line(format!("switch (KZA_CLASS({object})->id) {{"));
+        let last = groups.len() - 1;
+        for (i, (func, classes)) in groups.into_iter().enumerate() {
+            if i == last {
+                self.line("default: {");
+            } else {
+                let cases: Vec<String> = classes.iter().map(|c| format!("case {}:", c.0)).collect();
+                self.line(format!("{} {{", cases.join(" ")));
+            }
+            self.indent += 1;
+            let value = self.function_value(func, Some(object.to_string()))?;
+            self.line(format!("{result} = {value};"));
+            self.line("break;");
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.line("}");
+        Ok(result)
     }
 
     fn assign(
@@ -1296,6 +2001,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             Place::Index { list, index } => {
                 return self.assign_element(list, index, op, value, expr)
             }
+            Place::DictEntry { dict, key } => return self.assign_entry(dict, key, op, value, expr),
         };
         let module = self.module;
         let (name, var_ty) = match var {
@@ -1305,7 +2011,9 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     let message = c_string(&format!("белгісіз айнымалы '{}'", global.name));
                     self.line(format!(
                         "if (!g{}_set) kza_fail(KZA_TITLE_RUNTIME, {message}, {}, {});",
-                        g.0, target_span.line, target_span.col
+                        g.0,
+                        target_span.packed_line(),
+                        target_span.col
                     ));
                 }
                 (format!("g{}", g.0), &global.ty)
@@ -1338,12 +2046,13 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         expr: &Expr,
     ) -> Result<String> {
         let module = self.module;
-        let field_ty = &module.class(object_class(&object.ty)).fields[field].ty;
+        let class = object_class(&object.ty);
+        let field_ty = &module.class(class).fields[field].ty;
         let ty = c_type(field_ty);
         let o = self.expr(object)?;
         self.null_check(&o, "бос түрінің өрістері жоқ", target);
         let v = self.expr(value)?;
-        let slot = format!("{o}->f{field}");
+        let slot = field_slot(module, &o, class, field);
         let new_value = match op {
             None => v,
             Some(op) => self.operation(op, &slot, &v, field_ty, expr.span)?.1,
@@ -1370,7 +2079,8 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         let slot = self.fresh("p");
         self.line(format!(
             "{ty} *{slot} = ({ty} *)kza_list_at({l}, {i}, {}, {});",
-            index.span.line, index.span.col
+            index.span.packed_line(),
+            index.span.col
         ));
         let new_value = match op {
             None => v,
@@ -1384,6 +2094,36 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         Ok(result)
     }
 
+    /// `с[кілт] = value` (or `op=`, which needs the key): the dictionary, the key, the value.
+    fn assign_entry(
+        &mut self,
+        dict: &Expr,
+        key: &Expr,
+        op: Option<BinaryOp>,
+        value: &Expr,
+        expr: &Expr,
+    ) -> Result<String> {
+        let Type::Dict(_, value_ty) = &dict.ty else {
+            unreachable!("an entry of a dictionary")
+        };
+        let vt = c_type(value_ty);
+        let d = self.expr(dict)?;
+        let k = self.expr(key)?;
+        let k = self.temp(c_type(&key.ty), k);
+        let v = self.expr(value)?;
+        let new_value = match op {
+            None => v,
+            Some(op) => {
+                let (kl, kc) = (key.span.packed_line(), key.span.col);
+                let current = format!("(*({vt} *)kza_dict_get({d}, &{k}, {kl}, {kc}))");
+                self.operation(op, &current, &v, value_ty, expr.span)?.1
+            }
+        };
+        let result = self.temp(&vt, new_value);
+        self.line(format!("kza_dict_set({d}, &{k}, &{result});"));
+        Ok(result)
+    }
+
     /// Calls a declared function with already computed arguments, counting the call depth.
     /// A function declared where frames exist also gets its environment.
     fn emit_call(&mut self, func: FnId, mut values: Vec<String>, span: Span) -> Result<String> {
@@ -1392,7 +2132,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         }
         let callee = self.module.function(func);
         let call = format!("{}({})", fn_name(func), values.join(", "));
-        self.line(format!("kza_enter({}, {});", span.line, span.col));
+        self.line(format!("kza_enter({}, {});", span.packed_line(), span.col));
         let result = match &callee.ret {
             Some(ty) => {
                 let ty = c_type(ty);

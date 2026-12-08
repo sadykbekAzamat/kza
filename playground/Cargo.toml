@@ -1,0 +1,25 @@
+[package]
+name = "kza-playground"
+version = "0.6.0"
+edition = "2021"
+publish = false
+description = "KZA in a web browser: the interpreter compiled to WebAssembly"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+kza = { path = ".." }
+
+# Its own workspace: the compiler's crate (one directory up) stays a plain package.
+[workspace]
+
+[profile.release]
+# "z": the smallest file, and the interpreter recurses a little deeper in a browser.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

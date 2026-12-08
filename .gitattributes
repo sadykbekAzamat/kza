@@ -1,0 +1,5 @@
+# Scripts keep LF line endings on every system (install.sh is piped into sh).
+*.sh text eol=lf
+# Kept as written: the C runtime is embedded byte for byte.
+*.c text eol=lf
+*.ico binary

@@ -2,12 +2,17 @@
  * KZA runtime: built into every program that `kzrunb build` compiles.
  *
  * The code generator writes these definitions before this file:
- *   KZA_FILE, KZA_SOURCE, KZA_SOURCE_LEN   the program's file name and text (for errors)
+ *   KZA_FILES, KZA_SOURCES, KZA_SOURCE_LENS  the names and texts of the program's files
+ *                                            (for errors; positions carry the file number
+ *                                            in the bits of the line from 24 up)
  *   KZA_MAX_DEPTH, KZA_MAX_RANGE           the call-depth and range-as-list limits
  *   KZA_TITLE_RUNTIME, KZA_TITLE_TYPE      error titles
  *   KZA_MSG_DIV_ZERO, KZA_MSG_OVERFLOW, KZA_MSG_DEPTH, KZA_MSG_INDEX, KZA_MSG_RANGE,
  *   KZA_MSG_FLOAT_TO_INT, KZA_MSG_STR_TO_INT, KZA_MSG_STR_TO_FLOAT
- *   KZA_WORD_TRUE, KZA_WORD_FALSE, KZA_WORD_NULL
+ *   KZA_WORD_TRUE, KZA_WORD_FALSE, KZA_WORD_NULL, KZA_MSG_PRESS_ENTER,
+ *   KZA_MSG_RANGE_BOUNDS, KZA_MSG_RANDOM, KZA_NAME_RANDOM, KZA_MSG_NEG_EXP,
+ *   KZA_MSG_FILE_READ, KZA_MSG_FILE_UTF8, KZA_MSG_FILE_WRITE, KZA_MSG_DICT_NO_KEY,
+ *   KZA_WORD_OBJECT
  * and, after it, `kza_mark_globals` (see "memory" below).
  * The Kazakh texts arrive as escaped UTF-8, so this file stays ASCII and every C compiler
  * reads it the same way.
@@ -19,9 +24,10 @@
 #ifndef KZA_GENERATED
 /* Placeholders so that editors can check this file on its own. `kzrunb build` defines
  * KZA_GENERATED and the real values before this file. */
-static const char KZA_FILE[] = "program.kza";
-static const unsigned char KZA_SOURCE[] = {0};
-#define KZA_SOURCE_LEN 0
+static const char *const KZA_FILES[] = {"program.kza"};
+static const unsigned char KZA_SOURCE_0[] = {0};
+static const unsigned char *const KZA_SOURCES[] = {KZA_SOURCE_0};
+static const unsigned long KZA_SOURCE_LENS[] = {0};
 #define KZA_MAX_DEPTH 3000
 #define KZA_MAX_RANGE 10000000
 static const char KZA_TITLE_RUNTIME[] = "runtime error";
@@ -37,6 +43,16 @@ static const char KZA_MSG_STR_TO_FLOAT[] = "\" cannot become a float";
 static const char KZA_WORD_TRUE[] = "true";
 static const char KZA_WORD_FALSE[] = "false";
 static const char KZA_WORD_NULL[] = "null";
+static const char KZA_MSG_PRESS_ENTER[] = "Program finished. Press Enter to close this window.";
+static const char KZA_MSG_RANGE_BOUNDS[] = " range out of bounds (length ";
+static const char KZA_MSG_RANDOM[] = "): the first number is larger";
+static const char KZA_NAME_RANDOM[] = "random";
+static const char KZA_MSG_NEG_EXP[] = "negative exponent";
+static const char KZA_MSG_FILE_READ[] = "\" cannot be read";
+static const char KZA_MSG_FILE_UTF8[] = "\" is not UTF-8 text";
+static const char KZA_MSG_FILE_WRITE[] = "\" cannot be written";
+static const char KZA_MSG_DICT_NO_KEY[] = " key not found";
+static const char KZA_WORD_OBJECT[] = " object>";
 static void kza_mark_globals(void) {}
 #endif
 
@@ -56,6 +72,8 @@ static void kza_mark_globals(void) {}
 #include <inttypes.h>
 #include <math.h>
 #include <setjmp.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -85,11 +103,14 @@ typedef uintptr_t kza_word;
 
 static int kza_color_stderr;
 static int kza_stdout_tty;
+/* The innermost `байқа` running (a kza_try, below), or NULL. */
+static void *kza_tries;
+KZA_NORETURN static void kza_jump(const char *message);
 
-/* Finds line `line` (1-based) of the source, without its line ending. */
-static int kza_find_line(int line, const char **text, size_t *len) {
-    const char *src = (const char *)KZA_SOURCE;
-    size_t n = KZA_SOURCE_LEN, start = 0, i;
+/* Finds line `line` (1-based) of source file `file`, without its line ending. */
+static int kza_find_line(int file, int line, const char **text, size_t *len) {
+    const char *src = (const char *)KZA_SOURCES[file];
+    size_t n = (size_t)KZA_SOURCE_LENS[file], start = 0, i;
     int current = 1;
     for (i = 0; i < n; i++) {
         if (src[i] == '\n') {
@@ -119,16 +140,19 @@ KZA_NORETURN static void kza_fail(const char *title, const char *message, int li
     const char *bold = kza_color_stderr ? "\033[1m" : "";
     const char *reset = kza_color_stderr ? "\033[0m" : "";
     char gutter[24];
-    int width = snprintf(gutter, sizeof gutter, "%d", line);
+    int width, file = line >> 24;
     const char *text = NULL;
     size_t text_len = 0;
 
+    if (kza_tries) kza_jump(message); /* inside `байқа`: caught */
+    line &= 0xFFFFFF;
+    width = snprintf(gutter, sizeof gutter, "%d", line);
     fflush(stdout);
     memset(gutter, ' ', (size_t)width);
     gutter[width] = '\0';
     fprintf(stderr, "%s%s%s%s: %s%s\n%s%s-->%s %s:%d:%d\n", red, title, reset, bold, message,
-            reset, gutter, blue, reset, KZA_FILE, line, col);
-    if (kza_find_line(line, &text, &text_len)) {
+            reset, gutter, blue, reset, KZA_FILES[file], line, col);
+    if (kza_find_line(file, line, &text, &text_len)) {
         size_t i = 0;
         int chars = 0;
         fprintf(stderr, "%s %s|%s\n", gutter, blue, reset);
@@ -591,6 +615,15 @@ static void *kza_new_object(size_t size) {
     return kza_alloc(size);
 }
 
+/* Every object starts with its class (the generated code sets it): which methods run for
+ * it, and its name. */
+typedef struct {
+    int64_t id;
+    const char *name;
+} kza_class_info;
+
+#define KZA_CLASS(object) (*(const kza_class_info **)(object))
+
 /* ------------------------------------------------------- frames, closures */
 
 /* Every frame of captured variables starts with a pointer to its enclosing frame. */
@@ -674,6 +707,22 @@ static kza_str kza_buf_finish(kza_buf *b) {
 /* A NUL-terminated copy, for C functions and error messages. */
 static char *kza_str_c(kza_str s) {
     return (char *)kza_str_copy(s.ptr, (size_t)s.len).ptr;
+}
+
+/* An object as text: `<Адам нысаны>` with the name of its class, or `бос`. */
+static kza_str kza_object_text(void *object) {
+    kza_buf b;
+    if (!object) return kza_null_to_str();
+    kza_buf_init(&b);
+    kza_buf_add_cstr(&b, "<");
+    kza_buf_add_cstr(&b, KZA_CLASS(object)->name);
+    kza_buf_add_cstr(&b, KZA_WORD_OBJECT);
+    return kza_buf_finish(&b);
+}
+
+/* `түрі` of an object: its class's name, or `бос`. */
+static kza_str kza_object_type(void *object) {
+    return object ? kza_cstr(KZA_CLASS(object)->name) : kza_null_to_str();
 }
 
 /* ------------------------------------------------------------ UTF-8 text */
@@ -859,8 +908,8 @@ static KZA_NORETURN void kza_parse_error(kza_str s, const char *suffix, int line
     kza_fail(KZA_TITLE_RUNTIME, kza_buf_finish(&b).ptr, line, col);
 }
 
-/* `бүтінге` of a string, like Rust's `s.trim().parse::<i64>()`. */
-static int64_t kza_str_to_int(kza_str s, int line, int col) {
+/* Like Rust's `s.trim().parse::<i64>()`: 1 and the value in `*out`, or 0. */
+static int kza_parse_int(kza_str s, int64_t *out) {
     kza_str t = kza_str_trim(s);
     int64_t i = 0, value = 0;
     int negative = 0;
@@ -868,19 +917,33 @@ static int64_t kza_str_to_int(kza_str s, int line, int col) {
         negative = t.ptr[0] == '-';
         i = 1;
     }
-    if (i == t.len) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+    if (i == t.len) return 0;
     for (; i < t.len; i++) {
         int digit = t.ptr[i] - '0';
-        if (digit < 0 || digit > 9) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        if (digit < 0 || digit > 9) return 0;
         /* Accumulate as a negative number so that INT64_MIN fits. */
-        if (value < (INT64_MIN + digit) / 10) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        if (value < (INT64_MIN + digit) / 10) return 0;
         value = value * 10 - digit;
     }
     if (!negative) {
-        if (value == INT64_MIN) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
+        if (value == INT64_MIN) return 0;
         value = -value;
     }
+    *out = value;
+    return 1;
+}
+
+/* `бүтінге` of a string. */
+static int64_t kza_str_to_int(kza_str s, int line, int col) {
+    int64_t value = 0;
+    if (!kza_parse_int(s, &value)) kza_parse_error(s, KZA_MSG_STR_TO_INT, line, col);
     return value;
+}
+
+/* `бүтін_бе` */
+static bool kza_is_int_text(kza_str s) {
+    int64_t value;
+    return kza_parse_int(s, &value) != 0;
 }
 
 static int kza_ieq(const char *a, int64_t n, const char *word) {
@@ -894,9 +957,9 @@ static int kza_ieq(const char *a, int64_t n, const char *word) {
     return 1;
 }
 
-/* `бөлшекке` of a string, like Rust's `s.trim().parse::<f64>()`: an optional sign, then
- * "inf", "infinity", "nan" (any case) or digits with an optional '.' and exponent. */
-static double kza_str_to_float(kza_str s, int line, int col) {
+/* Like Rust's `s.trim().parse::<f64>()`: an optional sign, then "inf", "infinity", "nan"
+ * (any case) or digits with an optional '.' and exponent. 1 and the value, or 0. */
+static int kza_parse_float(kza_str s, double *out) {
     kza_str t = kza_str_trim(s);
     const char *p = t.ptr;
     int64_t n = t.len, i = 0, digits = 0;
@@ -904,26 +967,735 @@ static double kza_str_to_float(kza_str s, int line, int col) {
     if (kza_ieq(p + i, n - i, "inf") || kza_ieq(p + i, n - i, "infinity") ||
         kza_ieq(p + i, n - i, "nan")) {
         double v = kza_ieq(p + i, n - i, "nan") ? NAN : INFINITY;
-        return p[0] == '-' ? -v : v;
+        *out = p[0] == '-' ? -v : v;
+        return 1;
     }
     while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
     if (i < n && p[i] == '.') {
         i++;
         while (i < n && p[i] >= '0' && p[i] <= '9') i++, digits++;
     }
-    if (digits == 0) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+    if (digits == 0) return 0;
     if (i < n && (p[i] == 'e' || p[i] == 'E')) {
         int64_t exp_digits = 0;
         i++;
         if (i < n && (p[i] == '+' || p[i] == '-')) i++;
         while (i < n && p[i] >= '0' && p[i] <= '9') i++, exp_digits++;
-        if (exp_digits == 0) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+        if (exp_digits == 0) return 0;
     }
-    if (i != n) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
-    return strtod(kza_str_c(t), NULL);
+    if (i != n) return 0;
+    *out = strtod(kza_str_c(t), NULL);
+    return 1;
+}
+
+/* `бөлшекке` of a string. */
+static double kza_str_to_float(kza_str s, int line, int col) {
+    double value = 0;
+    if (!kza_parse_float(s, &value)) kza_parse_error(s, KZA_MSG_STR_TO_FLOAT, line, col);
+    return value;
+}
+
+/* `бөлшек_пе` */
+static bool kza_is_float_text(kza_str s) {
+    double value;
+    return kza_parse_float(s, &value) != 0;
+}
+
+/* ------------------------------------------------------------ dictionaries */
+
+/* A dictionary (`сөздік`).
+ * Its entries in the order their keys were first added (keys and values in two arrays),
+ * and a hash table of entry numbers for finding a key. Keys are integers, strings or
+ * booleans. Removing an entry moves the later ones up, as in the interpreter (value.rs). */
+#define KZA_KEY_INT 0
+#define KZA_KEY_STR 1
+#define KZA_KEY_BOOL 2
+
+typedef struct {
+    int64_t len, cap; /* entries */
+    int kind;         /* KZA_KEY_... */
+    size_t ksize, vsize;
+    char *keys, *values;
+    int64_t *slots; /* an entry number, or -1 for an empty slot */
+    int64_t nslots; /* a power of two, at least twice the capacity */
+} kza_dict;
+
+static uint64_t kza_key_hash(const kza_dict *d, const void *key) {
+    uint64_t h;
+    if (d->kind == KZA_KEY_STR) {
+        const kza_str *s = (const kza_str *)key;
+        int64_t i;
+        h = UINT64_C(1469598103934665603);
+        for (i = 0; i < s->len; i++) h = (h ^ (unsigned char)s->ptr[i]) * UINT64_C(1099511628211);
+        return h;
+    }
+    h = d->kind == KZA_KEY_BOOL ? (uint64_t)*(const bool *)key : (uint64_t)*(const int64_t *)key;
+    h = (h ^ (h >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    h = (h ^ (h >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return h ^ (h >> 31);
+}
+
+static bool kza_key_eq(const kza_dict *d, const void *a, const void *b) {
+    if (d->kind == KZA_KEY_STR) return kza_str_eq(*(const kza_str *)a, *(const kza_str *)b);
+    if (d->kind == KZA_KEY_BOOL) return *(const bool *)a == *(const bool *)b;
+    return *(const int64_t *)a == *(const int64_t *)b;
+}
+
+/* Puts entry `e` into the hash table. */
+static void kza_dict_slot(kza_dict *d, int64_t e) {
+    uint64_t mask = (uint64_t)d->nslots - 1;
+    uint64_t at = kza_key_hash(d, d->keys + d->ksize * (size_t)e) & mask;
+    while (d->slots[at] >= 0) at = (at + 1) & mask;
+    d->slots[at] = e;
+}
+
+static void kza_dict_rehash(kza_dict *d) {
+    int64_t i;
+    d->nslots = 8;
+    while (d->nslots < d->cap * 2) d->nslots *= 2;
+    d->slots = (int64_t *)(void *)kza_alloc_text(sizeof(int64_t) * (size_t)d->nslots);
+    for (i = 0; i < d->nslots; i++) d->slots[i] = -1;
+    for (i = 0; i < d->len; i++) kza_dict_slot(d, i);
+}
+
+/* The entry number of `key`, or -1. */
+static int64_t kza_dict_find(const kza_dict *d, const void *key) {
+    uint64_t mask = (uint64_t)d->nslots - 1, at = kza_key_hash(d, key) & mask;
+    for (;;) {
+        int64_t e = d->slots[at];
+        if (e < 0) return -1;
+        if (kza_key_eq(d, d->keys + d->ksize * (size_t)e, key)) return e;
+        at = (at + 1) & mask;
+    }
+}
+
+static kza_dict *kza_dict_new(int kind, size_t ksize, size_t vsize) {
+    kza_dict *d = (kza_dict *)kza_alloc(sizeof *d);
+    d->kind = kind;
+    d->ksize = ksize;
+    d->vsize = vsize;
+    d->len = 0;
+    d->cap = 4;
+    d->keys = (char *)kza_alloc(ksize * (size_t)d->cap);
+    d->values = (char *)kza_alloc(vsize * (size_t)d->cap);
+    kza_dict_rehash(d);
+    return d;
+}
+
+/* Adds the entry, or changes the value of an existing key (which keeps its place). */
+static void kza_dict_set(kza_dict *d, const void *key, const void *value) {
+    int64_t e = kza_dict_find(d, key);
+    if (e >= 0) {
+        memcpy(d->values + d->vsize * (size_t)e, value, d->vsize);
+        return;
+    }
+    if (d->len == d->cap) {
+        char *keys = (char *)kza_alloc(d->ksize * (size_t)d->cap * 2);
+        char *values = (char *)kza_alloc(d->vsize * (size_t)d->cap * 2);
+        memcpy(keys, d->keys, d->ksize * (size_t)d->len);
+        memcpy(values, d->values, d->vsize * (size_t)d->len);
+        d->keys = keys;
+        d->values = values;
+        d->cap *= 2;
+        kza_dict_rehash(d);
+    }
+    memcpy(d->keys + d->ksize * (size_t)d->len, key, d->ksize);
+    memcpy(d->values + d->vsize * (size_t)d->len, value, d->vsize);
+    kza_dict_slot(d, d->len);
+    d->len++;
+}
+
+/* `KZA_DICT_SET(d, K, key, V, value)`: the key and value need not be lvalues. */
+#define KZA_DICT_SET(d, K, key, V, value)                                                     \
+    do {                                                                                      \
+        K kza_key_ = (key);                                                                   \
+        V kza_value_ = (value);                                                               \
+        kza_dict_set((d), &kza_key_, &kza_value_);                                            \
+    } while (0)
+
+static KZA_NORETURN void kza_dict_missing(const kza_dict *d, const void *key, int line, int col) {
+    kza_buf b;
+    kza_buf_init(&b);
+    if (d->kind == KZA_KEY_STR)
+        kza_buf_add(&b, kza_str_debug(*(const kza_str *)key));
+    else if (d->kind == KZA_KEY_BOOL)
+        kza_buf_add(&b, kza_bool_to_str(*(const bool *)key));
+    else
+        kza_buf_add(&b, kza_int_to_str(*(const int64_t *)key));
+    kza_buf_add_cstr(&b, KZA_MSG_DICT_NO_KEY);
+    kza_fail(KZA_TITLE_RUNTIME, kza_buf_finish(&b).ptr, line, col);
+}
+
+/* `с[кілт]`: where the value is; an error if the key is not there. */
+static void *kza_dict_get(kza_dict *d, const void *key, int line, int col) {
+    int64_t e = kza_dict_find(d, key);
+    if (e < 0) kza_dict_missing(d, key, line, col);
+    return d->values + d->vsize * (size_t)e;
+}
+
+/* `с.алу(кілт, әдепкі)` */
+static void *kza_dict_get_or(kza_dict *d, const void *key, void *fallback) {
+    int64_t e = kza_dict_find(d, key);
+    return e < 0 ? fallback : d->values + d->vsize * (size_t)e;
+}
+
+/* `с.жой(кілт)`: takes the value out into `out`. */
+static void kza_dict_remove(kza_dict *d, const void *key, void *out, int line, int col) {
+    int64_t e = kza_dict_find(d, key);
+    if (e < 0) kza_dict_missing(d, key, line, col);
+    memcpy(out, d->values + d->vsize * (size_t)e, d->vsize);
+    memmove(d->keys + d->ksize * (size_t)e, d->keys + d->ksize * (size_t)(e + 1),
+            d->ksize * (size_t)(d->len - e - 1));
+    memmove(d->values + d->vsize * (size_t)e, d->values + d->vsize * (size_t)(e + 1),
+            d->vsize * (size_t)(d->len - e - 1));
+    d->len--;
+    kza_dict_rehash(d);
+}
+
+/* `с.кілттер()` (values = 0) and `с.мәндер()` (values = 1): new lists, in order. */
+static kza_list *kza_dict_list(kza_dict *d, int values) {
+    size_t size = values ? d->vsize : d->ksize;
+    kza_list *l = kza_list_new(size, d->len);
+    memcpy(l->data, values ? d->values : d->keys, size * (size_t)d->len);
+    l->len = d->len;
+    return l;
+}
+
+/* -------------------------------------------------------- standard library */
+
+/* Each function follows the rule in src/stdlib.rs or src/interpreter.rs. */
+
+static KZA_NORETURN void kza_range_error(int64_t start, int64_t end, int64_t len, int line,
+                                         int col) {
+    char message[256];
+    snprintf(message, sizeof message, "%" PRId64 "..%" PRId64 "%s%" PRId64 ")", start, end,
+             KZA_MSG_RANGE_BOUNDS, len);
+    kza_fail(KZA_TITLE_RUNTIME, message, line, col);
+}
+
+/* Numbers */
+
+static int64_t kza_pow_int(int64_t base, int64_t exponent, int line, int col) {
+    int64_t result = 1;
+    if (exponent < 0) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_NEG_EXP, line, col);
+    if (base == 0) return exponent == 0 ? 1 : 0;
+    if (base == 1) return 1;
+    if (base == -1) return exponent % 2 == 0 ? 1 : -1;
+    /* |base| >= 2 overflows within 64 steps, so the loop is short. */
+    while (exponent-- > 0) result = kza_mul_int(result, base, line, col);
+    return result;
+}
+
+static int64_t kza_abs_int(int64_t a, int line, int col) {
+    return a < 0 ? kza_neg_int(a, line, col) : a;
+}
+
+static double kza_min_float(double a, double b) {
+    return (b < a || a != a) ? b : a;
+}
+
+static double kza_max_float(double a, double b) {
+    return (b > a || a != a) ? b : a;
+}
+
+/* `дөңгелекте`: halves away from zero. Where the result does not fit it equals the
+ * argument (large floats have no fraction), so the error reads as for a float to integer
+ * conversion. */
+static int64_t kza_round(double x, int line, int col) {
+    return kza_float_to_int(round(x), line, col);
+}
+
+/* Random numbers: SplitMix64, as in src/stdlib.rs. */
+
+static uint64_t kza_rng_state;
+
+static uint64_t kza_rng_next(void) {
+    uint64_t z;
+    kza_rng_state += UINT64_C(0x9E3779B97F4A7C15);
+    z = kza_rng_state;
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+static int64_t kza_random(int64_t a, int64_t b, int line, int col) {
+    uint64_t span, r;
+    if (a > b) {
+        char message[256];
+        snprintf(message, sizeof message, "%s(%" PRId64 ", %" PRId64 "%s", KZA_NAME_RANDOM, a, b,
+                 KZA_MSG_RANDOM);
+        kza_fail(KZA_TITLE_RUNTIME, message, line, col);
+    }
+    span = (uint64_t)b - (uint64_t)a + 1; /* 0: every 64-bit number */
+    r = kza_rng_next();
+    return (int64_t)((uint64_t)a + (span ? r % span : r));
+}
+
+/* Time */
+
+/* `уақыт()`: milliseconds since 1970-01-01 UTC. */
+static int64_t kza_time_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER t;
+    GetSystemTimeAsFileTime(&ft);
+    t.LowPart = ft.dwLowDateTime;
+    t.HighPart = ft.dwHighDateTime;
+    return (int64_t)((t.QuadPart - UINT64_C(116444736000000000)) / 10000);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+#endif
+}
+
+/* KZA_SEED=<digits> repeats the same numbers; otherwise the time and the stack's address. */
+static void kza_rng_seed(void) {
+    const char *seed = getenv("KZA_SEED"), *p;
+    uint64_t value = 0;
+    int ok = seed != NULL && *seed != '\0';
+    for (p = seed; ok && *p; p++) {
+        uint64_t digit = (uint64_t)(*p - '0');
+        if (*p < '0' || *p > '9' || value > (UINT64_MAX - digit) / 10)
+            ok = 0;
+        else
+            value = value * 10 + digit;
+    }
+    if (!ok) value = (uint64_t)kza_time_ms() * UINT64_C(1000003) ^ (uint64_t)(uintptr_t)&value;
+    kza_rng_state = value;
+}
+
+/* `күт(мс)` */
+static void kza_sleep_ms(int64_t ms) {
+    fflush(stdout);
+    if (ms <= 0) return;
+#ifdef _WIN32
+    while (ms > 0) {
+        DWORD step = ms > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)ms;
+        Sleep(step);
+        ms -= step;
+    }
+#else
+    {
+        struct timespec ts;
+        ts.tv_sec = (time_t)(ms / 1000);
+        ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+        while (nanosleep(&ts, &ts) != 0) {
+        }
+    }
+#endif
+}
+
+/* Files: names are UTF-8 on every system. */
+
+#ifdef _WIN32
+static wchar_t *kza_wide_path(kza_str path) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.ptr, (int)path.len, NULL, 0);
+    wchar_t *wide = (wchar_t *)malloc(((size_t)n + 1) * sizeof(wchar_t));
+    if (!wide) kza_out_of_memory();
+    MultiByteToWideChar(CP_UTF8, 0, path.ptr, (int)path.len, wide, n);
+    wide[n] = 0;
+    return wide;
+}
+#endif
+
+/* NULL when the file cannot be opened. An empty name, or one with a NUL byte in it, never
+ * opens (as in Rust). */
+static FILE *kza_fopen(kza_str path, const char *mode) {
+    FILE *f;
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return NULL;
+#ifdef _WIN32
+    {
+        wchar_t *wide = kza_wide_path(path), wide_mode[4];
+        size_t i;
+        for (i = 0; mode[i] && i < 3; i++) wide_mode[i] = (wchar_t)mode[i];
+        wide_mode[i] = 0;
+        f = _wfopen(wide, wide_mode);
+        free(wide);
+    }
+#else
+    f = fopen(kza_str_c(path), mode);
+#endif
+    return f;
+}
+
+/* Whether the bytes are valid UTF-8 (as Rust's `String::from_utf8` checks). */
+static int kza_valid_utf8(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        size_t len, k;
+        uint32_t cp, min;
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            len = 2, cp = c & 0x1F, min = 0x80;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            len = 3, cp = c & 0x0F, min = 0x800;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            len = 4, cp = c & 0x07, min = 0x10000;
+        } else {
+            return 0;
+        }
+        if (i + len > n) return 0;
+        for (k = 1; k < len; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (s[i + k] & 0x3F);
+        }
+        if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+        i += len;
+    }
+    return 1;
+}
+
+/* `файл_оқы` */
+static kza_str kza_read_file(kza_str path, int line, int col) {
+    FILE *f = kza_fopen(path, "rb");
+    kza_buf b;
+    char chunk[4096];
+    size_t n;
+    int failed;
+    if (!f) kza_parse_error(path, KZA_MSG_FILE_READ, line, col);
+    kza_buf_init(&b);
+    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) kza_buf_add_bytes(&b, chunk, n);
+    failed = ferror(f); /* a directory, for one */
+    fclose(f);
+    if (failed) kza_parse_error(path, KZA_MSG_FILE_READ, line, col);
+    if (!kza_valid_utf8((const unsigned char *)b.data, b.len))
+        kza_parse_error(path, KZA_MSG_FILE_UTF8, line, col);
+    return kza_buf_finish(&b);
+}
+
+/* `файл_жаз` (replaces the file) and `файл_қос` (adds to its end). */
+static void kza_write_file(kza_str path, kza_str text, int append, int line, int col) {
+    FILE *f = kza_fopen(path, append ? "ab" : "wb");
+    int ok = f != NULL;
+    if (ok && text.len > 0) ok = fwrite(text.ptr, 1, (size_t)text.len, f) == (size_t)text.len;
+    if (f && fclose(f) != 0) ok = 0;
+    if (!ok) kza_parse_error(path, KZA_MSG_FILE_WRITE, line, col);
+}
+
+/* `файл_бар_ма`: a file or directory of that name exists. */
+static bool kza_file_exists(kza_str path) {
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return false;
+#ifdef _WIN32
+    {
+        struct _stat64 st;
+        wchar_t *wide = kza_wide_path(path);
+        int r = _wstat64(wide, &st);
+        free(wide);
+        return r == 0;
+    }
+#else
+    {
+        struct stat st;
+        return stat(kza_str_c(path), &st) == 0;
+    }
+#endif
+}
+
+/* Strings */
+
+/* The byte offset of the first `part` in `s` at or after `from`, or -1. */
+static int64_t kza_find_bytes(kza_str s, kza_str part, int64_t from) {
+    int64_t i;
+    if (part.len == 0) return from;
+    for (i = from; i + part.len <= s.len; i++) {
+        if (s.ptr[i] == part.ptr[0] && memcmp(s.ptr + i, part.ptr, (size_t)part.len) == 0)
+            return i;
+    }
+    return -1;
+}
+
+static bool kza_str_contains(kza_str s, kza_str part) {
+    return kza_find_bytes(s, part, 0) >= 0;
+}
+
+static bool kza_str_starts(kza_str s, kza_str part) {
+    return part.len <= s.len && (part.len == 0 || memcmp(s.ptr, part.ptr, (size_t)part.len) == 0);
+}
+
+static bool kza_str_ends(kza_str s, kza_str part) {
+    return part.len <= s.len &&
+           (part.len == 0 || memcmp(s.ptr + s.len - part.len, part.ptr, (size_t)part.len) == 0);
+}
+
+/* `м.орны(бөлік)`: in characters, or -1. */
+static int64_t kza_str_find(kza_str s, kza_str part) {
+    int64_t byte = kza_find_bytes(s, part, 0);
+    return byte < 0 ? -1 : kza_str_char_count(kza_str_lit(s.ptr, byte));
+}
+
+/* `м.бөл(бөлгіш)`; an empty separator gives the characters. */
+static kza_list *kza_str_split(kza_str s, kza_str separator) {
+    kza_list *l = kza_list_new(sizeof(kza_str), 4);
+    int64_t start = 0, at;
+    if (separator.len == 0) {
+        while (start < s.len) {
+            int64_t n = kza_utf8_len((unsigned char)s.ptr[start]);
+            KZA_PUSH(l, kza_str, kza_str_lit(s.ptr + start, n));
+            start += n;
+        }
+        return l;
+    }
+    while ((at = kza_find_bytes(s, separator, start)) >= 0) {
+        KZA_PUSH(l, kza_str, kza_str_lit(s.ptr + start, at - start));
+        start = at + separator.len;
+    }
+    KZA_PUSH(l, kza_str, kza_str_lit(s.ptr + start, s.len - start));
+    return l;
+}
+
+/* `м.бөл()`: the words between whitespace. */
+static kza_list *kza_str_split_whitespace(kza_str s) {
+    kza_list *l = kza_list_new(sizeof(kza_str), 4);
+    const unsigned char *p = (const unsigned char *)s.ptr;
+    int64_t i = 0, start = -1;
+    while (i < s.len) {
+        int64_t n = kza_utf8_len(p[i]);
+        int space = kza_is_space(kza_decode(p + i, n));
+        if (space && start >= 0) {
+            KZA_PUSH(l, kza_str, kza_str_lit(s.ptr + start, i - start));
+            start = -1;
+        } else if (!space && start < 0) {
+            start = i;
+        }
+        i += n;
+    }
+    if (start >= 0) KZA_PUSH(l, kza_str, kza_str_lit(s.ptr + start, s.len - start));
+    return l;
+}
+
+/* `м.ауыстыр(ескі, жаңа)`; an empty `ескі` changes nothing. */
+static kza_str kza_str_replace(kza_str s, kza_str old, kza_str replacement) {
+    kza_buf b;
+    int64_t start = 0, at;
+    if (old.len == 0) return s;
+    kza_buf_init(&b);
+    while ((at = kza_find_bytes(s, old, start)) >= 0) {
+        kza_buf_add_bytes(&b, s.ptr + start, (size_t)(at - start));
+        kza_buf_add(&b, replacement);
+        start = at + old.len;
+    }
+    kza_buf_add_bytes(&b, s.ptr + start, (size_t)(s.len - start));
+    return kza_buf_finish(&b);
+}
+
+/* Letter case, as `upper_char` and `lower_char` in src/stdlib.rs. */
+static uint32_t kza_upper_char(uint32_t u) {
+    if (u >= 0x61 && u <= 0x7A) return u - 32;
+    if (u >= 0xE0 && u <= 0xFE && u != 0xF7) return u - 32;
+    if (u == 0xFF) return 0x178;
+    if (u == 0x131) return 0x49;
+    if (u == 0x17F) return 0x53;
+    if (((u >= 0x101 && u <= 0x137) || (u >= 0x14B && u <= 0x177)) && u % 2 == 1) return u - 1;
+    if (((u >= 0x13A && u <= 0x148) || (u >= 0x17A && u <= 0x17E)) && u % 2 == 0) return u - 1;
+    if (u >= 0x430 && u <= 0x44F) return u - 32;
+    if (u >= 0x450 && u <= 0x45F) return u - 80;
+    if (((u >= 0x461 && u <= 0x481) || (u >= 0x48B && u <= 0x4BF) || (u >= 0x4D1 && u <= 0x52F)) &&
+        u % 2 == 1)
+        return u - 1;
+    if (u >= 0x4C2 && u <= 0x4CE && u % 2 == 0) return u - 1;
+    if (u == 0x4CF) return 0x4C0;
+    return u;
+}
+
+static uint32_t kza_lower_char(uint32_t u) {
+    if (u >= 0x41 && u <= 0x5A) return u + 32;
+    if (u >= 0xC0 && u <= 0xDE && u != 0xD7) return u + 32;
+    if (u == 0x178) return 0xFF;
+    if (u == 0x130) return 0x69;
+    if (((u >= 0x100 && u <= 0x136) || (u >= 0x14A && u <= 0x176)) && u % 2 == 0) return u + 1;
+    if (((u >= 0x139 && u <= 0x147) || (u >= 0x179 && u <= 0x17D)) && u % 2 == 1) return u + 1;
+    if (u >= 0x410 && u <= 0x42F) return u + 32;
+    if (u >= 0x400 && u <= 0x40F) return u + 80;
+    if (((u >= 0x460 && u <= 0x480) || (u >= 0x48A && u <= 0x4BE) || (u >= 0x4D0 && u <= 0x52E)) &&
+        u % 2 == 0)
+        return u + 1;
+    if (u >= 0x4C1 && u <= 0x4CD && u % 2 == 1) return u + 1;
+    if (u == 0x4C0) return 0x4CF;
+    return u;
+}
+
+static int kza_encode_utf8(uint32_t c, char *out) {
+    if (c < 0x80) {
+        out[0] = (char)c;
+        return 1;
+    }
+    if (c < 0x800) {
+        out[0] = (char)(0xC0 | (c >> 6));
+        out[1] = (char)(0x80 | (c & 0x3F));
+        return 2;
+    }
+    if (c < 0x10000) {
+        out[0] = (char)(0xE0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (c >> 18));
+    out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+/* `бас_әріп` (upper = 1) and `кіші_әріп` (upper = 0). */
+static kza_str kza_str_case(kza_str s, int upper) {
+    kza_buf b;
+    int64_t i = 0;
+    kza_buf_init(&b);
+    while (i < s.len) {
+        int64_t n = kza_utf8_len((unsigned char)s.ptr[i]);
+        uint32_t c, mapped;
+        char encoded[4];
+        if (i + n > s.len) n = s.len - i;
+        c = kza_decode((const unsigned char *)s.ptr + i, n);
+        mapped = upper ? kza_upper_char(c) : kza_lower_char(c);
+        if (mapped == c)
+            kza_buf_add_bytes(&b, s.ptr + i, (size_t)n);
+        else
+            kza_buf_add_bytes(&b, encoded, (size_t)kza_encode_utf8(mapped, encoded));
+        i += n;
+    }
+    return kza_buf_finish(&b);
+}
+
+/* `м.кесінді(басы, соңы)`: characters `басы` up to `соңы` (not included). */
+static kza_str kza_str_slice(kza_str s, int64_t start, int64_t end, int line, int col) {
+    int64_t count = kza_str_char_count(s), i, from = 0, to;
+    if (start < 0 || end < start || end > count) kza_range_error(start, end, count, line, col);
+    for (i = 0; i < start; i++) from += kza_utf8_len((unsigned char)s.ptr[from]);
+    to = from;
+    for (i = start; i < end; i++) to += kza_utf8_len((unsigned char)s.ptr[to]);
+    return kza_str_lit(s.ptr + from, to - from);
+}
+
+/* Lists */
+
+/* `т.жой(i)`: takes the element out into `out`. */
+static void kza_list_remove(kza_list *l, int64_t index, void *out, int line, int col) {
+    char *at = (char *)kza_list_at(l, index, line, col);
+    memcpy(out, at, l->size);
+    memmove(at, at + l->size, l->size * (size_t)(l->len - index - 1));
+    l->len--;
+}
+
+/* `т.кірістір(i, x)`: 0 <= i <= length. */
+static void kza_list_insert(kza_list *l, int64_t index, const void *elem, int line, int col) {
+    char *at;
+    if (index < 0 || index > l->len) kza_index_error(index, l->len, line, col);
+    kza_list_push(l, elem); /* makes room; the elements then move along */
+    at = l->data + l->size * (size_t)index;
+    memmove(at + l->size, at, l->size * (size_t)(l->len - 1 - index));
+    memcpy(at, elem, l->size);
+}
+
+static void kza_list_reverse(kza_list *l) {
+    int64_t i, j;
+    size_t k;
+    for (i = 0, j = l->len - 1; i < j; i++, j--) {
+        char *a = l->data + l->size * (size_t)i, *b = l->data + l->size * (size_t)j;
+        for (k = 0; k < l->size; k++) {
+            char t = a[k];
+            a[k] = b[k];
+            b[k] = t;
+        }
+    }
+}
+
+static kza_list *kza_list_slice(kza_list *l, int64_t start, int64_t end, int line, int col) {
+    kza_list *r;
+    if (start < 0 || end < start || end > l->len) kza_range_error(start, end, l->len, line, col);
+    r = kza_list_new(l->size, end - start);
+    memcpy(r->data, l->data + l->size * (size_t)start, l->size * (size_t)(end - start));
+    r->len = end - start;
+    return r;
+}
+
+static int kza_cmp_int(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* IEEE 754 total order, like Rust's `f64::total_cmp`. */
+static int64_t kza_float_order_key(double d) {
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    if (bits >> 63) bits ^= UINT64_C(0x7FFFFFFFFFFFFFFF);
+    return (int64_t)bits;
+}
+
+static int kza_cmp_float(const void *a, const void *b) {
+    int64_t x = kza_float_order_key(*(const double *)a);
+    int64_t y = kza_float_order_key(*(const double *)b);
+    return (x > y) - (x < y);
+}
+
+static int kza_cmp_str(const void *a, const void *b) {
+    return kza_str_cmp(*(const kza_str *)a, *(const kza_str *)b);
+}
+
+static void kza_list_sort(kza_list *l, int (*cmp)(const void *, const void *)) {
+    if (l->len > 1) qsort(l->data, (size_t)l->len, l->size, cmp);
+}
+
+/* `тізім<мәтін>.біріктір(бөлгіш)` */
+static kza_str kza_list_join(kza_list *l, kza_str separator) {
+    kza_buf b;
+    int64_t i;
+    kza_buf_init(&b);
+    for (i = 0; i < l->len; i++) {
+        if (i > 0) kza_buf_add(&b, separator);
+        kza_buf_add(&b, ((kza_str *)l->data)[i]);
+    }
+    return kza_buf_finish(&b);
 }
 
 /* ------------------------------------------------------------------- input */
+
+#ifdef _WIN32
+static int kza_stdin_console; /* standard input is a console window, not a file or pipe */
+
+/*
+ * Reads one line typed in the console. The console gives UTF-16 (any language, whatever the
+ * console's code page), which becomes UTF-8 here. Returns 0 at the end of input (Ctrl+Z).
+ */
+static int kza_console_read_line(kza_buf *b) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    wchar_t chunk[256], *line = NULL;
+    size_t len = 0, cap = 0;
+    int bytes;
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadConsoleW(in, chunk, (DWORD)(sizeof chunk / sizeof chunk[0]), &n, NULL) || n == 0)
+            break;
+        if (len + n > cap) {
+            cap = (len + n) * 2;
+            line = (wchar_t *)realloc(line, cap * sizeof(wchar_t));
+            if (!line) kza_out_of_memory();
+        }
+        memcpy(line + len, chunk, n * sizeof(wchar_t));
+        len += n;
+        if (chunk[n - 1] == L'\n') break;
+    }
+    if (len == 0 || line[0] == 0x1A /* Ctrl+Z */) {
+        free(line);
+        return 0;
+    }
+    while (len > 0 && (line[len - 1] == L'\n' || line[len - 1] == L'\r')) len--;
+    bytes = len ? WideCharToMultiByte(CP_UTF8, 0, line, (int)len, NULL, 0, NULL, NULL) : 0;
+    if (bytes > 0) {
+        char *text = kza_alloc_text((size_t)bytes);
+        WideCharToMultiByte(CP_UTF8, 0, line, (int)len, text, bytes, NULL, NULL);
+        kza_buf_add_bytes(b, text, (size_t)bytes);
+    }
+    free(line);
+    return 1;
+}
+#endif
 
 /* `оқы`: one line from standard input without its line ending ("" at end of input). */
 static kza_str kza_read_line(void) {
@@ -931,6 +1703,12 @@ static kza_str kza_read_line(void) {
     int c;
     fflush(stdout);
     kza_buf_init(&b);
+#ifdef _WIN32
+    if (kza_stdin_console) {
+        kza_console_read_line(&b);
+        return kza_buf_finish(&b);
+    }
+#endif
     while ((c = getchar()) != EOF) {
         char byte = (char)c;
         kza_buf_add_bytes(&b, &byte, 1);
@@ -969,21 +1747,98 @@ static void kza_leave(void) {
     kza_depth--;
 }
 
+/* ------------------------------------------------------------- caught errors */
+
+/* `байқа { ... } ұста (қате) { ... }` (try / catch).
+ * The generated code puts a kza_try on the stack and calls setjmp. An error (kza_fail)
+ * inside then jumps back to it with the message, instead of ending the program; the calls
+ * that were running are over, so the depth is restored. */
+typedef struct kza_try {
+    jmp_buf jump;
+    struct kza_try *outer;
+    int depth;
+} kza_try;
+
+/* The message of the error just caught (read at once by the handler). */
+static kza_str kza_caught;
+
+static void kza_try_enter(kza_try *t) {
+    t->outer = (kza_try *)kza_tries;
+    t->depth = kza_depth;
+    kza_tries = t;
+}
+
+static void kza_try_leave(kza_try *t) {
+    kza_tries = t->outer;
+}
+
+KZA_NORETURN static void kza_jump(const char *message) {
+    kza_try *t = (kza_try *)kza_tries;
+    kza_tries = t->outer;
+    kza_depth = t->depth;
+    kza_caught = kza_str_copy(message, strlen(message));
+    longjmp(t->jump, 1);
+}
+
+/* `лақтыр хабар;` */
+static KZA_NORETURN void kza_throw(kza_str message, int line, int col) {
+    kza_fail(KZA_TITLE_RUNTIME, kza_str_c(message), line, col);
+}
+
 /* --------------------------------------------------------------- lifecycle */
+
+#ifdef _WIN32
+static UINT kza_console_cp;   /* the console's code page before the program changed it */
+static int kza_own_console;   /* the console window is this program's alone */
+
+static int kza_is_console(DWORD which) {
+    HANDLE handle = GetStdHandle(which);
+    DWORD mode;
+    return handle != NULL && handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode);
+}
+
+/*
+ * At exit, even after an error. A program started from Explorer (double-click) got a console
+ * window of its own, which closes with it: wait for Enter so that its output and errors can
+ * be read. Then give the console its code page back.
+ */
+static void kza_at_exit(void) {
+    fflush(stdout);
+    fflush(stderr);
+    if (kza_own_console) {
+        HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+        wchar_t chunk[64];
+        DWORD n = 0;
+        fputs("\n", stdout);
+        fputs(KZA_MSG_PRESS_ENTER, stdout);
+        fflush(stdout);
+        while (ReadConsoleW(in, chunk, 64, &n, NULL) && n > 0 && chunk[n - 1] != L'\n') {
+        }
+    }
+    if (kza_console_cp) SetConsoleOutputCP(kza_console_cp);
+}
+#endif
 
 static void kza_init(void) {
     static char buffer[1 << 16];
 #ifdef _WIN32
     HANDLE handle;
-    DWORD mode;
+    DWORD mode, processes[2];
     /* Write "\n" as is (like the interpreter) and show UTF-8 text correctly in the console. */
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
+    kza_console_cp = GetConsoleOutputCP();
     SetConsoleOutputCP(CP_UTF8);
     handle = GetStdHandle(STD_ERROR_HANDLE);
     if (handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode))
         SetConsoleMode(handle, mode | 0x0004 /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */);
+    kza_stdin_console = kza_is_console(STD_INPUT_HANDLE);
+    /* Started from a terminal, the console also has the shell; started from Explorer, only us. */
+    kza_own_console = kza_stdin_console && kza_is_console(STD_OUTPUT_HANDLE) &&
+                      GetConsoleProcessList(processes, 2) == 1;
+    atexit(kza_at_exit);
 #endif
+    kza_rng_seed();
     kza_stdout_tty = kza_isatty(stdout) != 0;
     kza_color_stderr = kza_isatty(stderr) != 0 && getenv("NO_COLOR") == NULL;
     setvbuf(stdout, buffer, _IOFBF, sizeof buffer);

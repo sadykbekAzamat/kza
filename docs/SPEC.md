@@ -1,6 +1,7 @@
-# KZA Language Reference — v0.2
+# KZA Language Reference — v0.6
 
-This document describes the language as implemented by `kzrunb` 0.2. It is a working
+This document describes the language as implemented by `kzrunb` 0.6 (the language is the
+same as in 0.5; 0.6 adds tools). It is a working
 reference, not yet a formal specification; parts of it will change before 1.0.
 
 ## 1. Source files
@@ -30,8 +31,11 @@ Identifiers are case-sensitive.
 ```text
 айнымалы  тұрақты  функция  қайтар  егер  әйтпесе  әзірге  үшін  ішінде
 тоқта  жалғастыр  сынып  конструктор  бұл  жаңа  ақиқат  жалған  бос
-және  немесе  емес
+және  немесе  емес  байқа  ұста  лақтыр  жүкте  интерфейс  негіз
 ```
+
+`жеке` and `ортақ` are words with a meaning only before a member of a class (see Classes);
+elsewhere they are ordinary names.
 
 ### Literals
 
@@ -43,6 +47,7 @@ Identifiers are case-sensitive.
 | boolean   | `ақиқат`, `жалған`                |
 | null      | `бос`                             |
 | list      | `[1, 2, 3]`, `[[1], []]`          |
+| dictionary | `{"алма": 3, "нан": 1}`, `{}`    |
 
 String escapes: `\n` `\t` `\r` `\0` `\\` `\"`.
 
@@ -55,6 +60,7 @@ String escapes: `\n` `\t` `\r` `\0` `\\` `\"`.
 | `мәтін`      | immutable Unicode strings      | `""`          |
 | `логикалық`  | `ақиқат`, `жалған`             | `жалған`      |
 | `тізім<T>`   | mutable lists of `T` values    | `[]`          |
+| `сөздік<K, V>` | mutable dictionaries from `K` keys to `V` values; `K` is `бүтін`, `мәтін` or `логикалық` | `{}` |
 | `функция(T1, T2): R` | functions with these parameter and return types, or `бос` | `бос` |
 | `бос`        | only `бос`; "no value"         | `бос`         |
 | class name   | objects of that class, or `бос`| `бос`         |
@@ -82,6 +88,13 @@ Rules:
 - An empty list `[]` takes its type from where it is stored (a typed variable, parameter,
   field, return value or list element). `айнымалы т = [];` is an error; write
   `айнымалы т: тізім<бүтін> = [];`.
+
+### Dictionary literals
+
+- `{кілт: мән, ...}`: like list literals, all keys must have one type and all values one type;
+  `{}` takes its type from where it is stored (`айнымалы с: сөздік<мәтін, бүтін> = {};`).
+- Entries keep the order in which their keys were first added; printing and `үшін` follow
+  it. A key given twice keeps its first place and its last value.
 
 ## 4. Declarations
 
@@ -158,6 +171,51 @@ shadow outer names.
 - Inside methods and the constructor, `бұл` refers to the current object.
 - Objects are passed by reference. `==` on objects compares identity.
 
+### Inheritance, interfaces, static and private members
+
+```kza
+интерфейс Дыбысты {
+    дыбыс(): мәтін;                       // a method without a body
+}
+
+сынып Жануар: Дыбысты {                   // implements an interface
+    аты: мәтін;
+    жеке жасы: бүтін = 1;                 // private: only inside Жануар
+    конструктор(аты: мәтін) { бұл.аты = аты; }
+    дыбыс(): мәтін { қайтар "..."; }
+    ортақ жаса(аты: мәтін): Жануар {      // static: Жануар.жаса("Бобик")
+        қайтар жаңа Жануар(аты);
+    }
+}
+
+сынып Ит: Жануар {                        // inherits from Жануар
+    дыбыс(): мәтін { қайтар "Ау-ау"; }   // overrides
+}
+
+сынып Күшік: Ит {
+    конструктор(аты: мәтін) { негіз(аты + " (кіші)"); }   // the parent's constructor
+    дыбыс(): мәтін { қайтар негіз.дыбыс() + "!"; }        // the parent's method
+}
+```
+
+- `сынып Атауы: Ата, Интерфейс1, ...`: at most one parent class, any number of interfaces.
+  A class has every field and method of its parent; it may not declare a field again, and a
+  method it declares again (overrides) must have the same parameter and return types.
+- Methods are virtual: a call runs the method of the object's class when the program runs.
+  `түрі(x)` and printing show that class too.
+- An object of a class fits wherever its parent class or an interface it implements (or its
+  parent implements) is expected: `айнымалы ж: Жануар = жаңа Ит("Бобик");`. Lists stay
+  invariant: a `тізім<Ит>` is not a `тізім<Жануар>`; a literal of objects of different classes,
+  `[жаңа Ит(..), жаңа Мысық(..)]`, has the type of their nearest common parent class.
+- A class without a constructor runs its parent's (with the parent's arguments). Field
+  initial values run first, the parent's before the child's. `негіз(...)`, in a constructor,
+  calls the parent's constructor; `негіз.әдіс(...)` calls the parent's version of a method.
+- `интерфейс` declares method signatures only. A class that names it must have all of
+  them, with the same types. An interface is a type; objects of it cannot be created.
+- `ортақ` methods belong to the class: called as `Сынып.әдіс(...)`, without `бұл`; they are
+  inherited, and `Сынып.әдіс` without `(...)` is a function value.
+- `жеке` members can be used only inside the class that declares them (not in subclasses).
+
 ## 5. Statements
 
 ```kza
@@ -172,13 +230,44 @@ shadow outer names.
 тоқта;        // leave the innermost loop
 жалғастыр;    // go to the next iteration
 қайтар мән;   // return from the function
+
+байқа {                     // try
+    ...
+} ұста (қате) {             // catch: `қате` is the error message (мәтін)
+    ...
+}
+лақтыр "хабар";             // throw: a run-time error with this message
 ```
 
 - Conditions must be `логикалық`; there is no implicit truthiness.
 - Parentheses around conditions are optional: `егер (x > 0) { }` and `егер x > 0 { }` are
   the same.
 - The loop variable of `үшін` is a constant inside the loop body.
-- `үшін` over a list iterates over a snapshot taken when the loop starts.
+- `үшін` over a list iterates over a snapshot taken when the loop starts; over a dictionary,
+  over its keys as they were when the loop starts.
+- `байқа` catches every error that happens while its block runs, in functions it calls too:
+  run-time errors (`Орындау қатесі`, and the type errors found while running) and `лақтыр`.
+  The rest of the block is skipped and the `ұста` block runs, with the message in its
+  variable (`ұста { ... }` without a variable is allowed). An error in the `ұста` block
+  goes on to an outer `байқа`, or ends the program. `қайтар`, `тоқта` and `жалғастыр` work
+  inside `байқа` as anywhere else.
+- `лақтыр` takes a `мәтін`. Not caught, it ends the program like any run-time error, with
+  its message.
+- A function that must return a value may end with `лақтыр`, or with a `байқа` whose two
+  blocks both return.
+
+### Programs of several files
+
+```kza
+жүкте "көмекші.kza";          // at the top of the file
+```
+
+`жүкте` puts the statements of another file in its place: its functions, classes, variables
+and constants become part of the program. The file is found next to the file that names it
+(`жүкте "lib/есеп.kza";`). A file is loaded once, however many files load it; a file that
+loads itself, directly or through others, is an error. `жүкте` is written at the top level
+of a file only, and works when the program is run from a file (`kzrunb run`, `check`,
+`build`); errors are shown in the file they are in.
 
 ## 6. Expressions
 
@@ -211,7 +300,8 @@ shadow outer names.
 - `==` and `!=` only compare values of compatible types: numbers with numbers, strings with
   strings, lists of the same type, objects of the same class, functions of the same type, and
   an object or function with `бос`. Anything else (`1 == "а"`) is a type error.
-- Lists are equal when their elements are equal; objects only when they are the same object.
+- Lists are equal when their elements are equal; dictionaries when they have the same keys
+  with equal values (in any order); objects only when they are the same object.
 - Two function values are equal when they are the same function; for methods taken as values,
   also of the same object (`а.ф == а.ф`, but not `а.ф == б.ф`).
 
@@ -219,6 +309,10 @@ shadow outer names.
 
 `тізім[i]` and `мәтін[i]` use zero-based indexes. An index outside the range is an error.
 List elements can be assigned: `тізім[0] = 5;`. Strings are immutable.
+
+`сөздік[кілт]` is the value of that key; a key that is not there is an error
+(`"алма" кілті жоқ`). `сөздік[кілт] = мән;` adds the entry or changes its value;
+`сөздік[кілт] += 1;` needs the key to be there.
 
 ## 7. Built-in functions and methods
 
@@ -231,14 +325,76 @@ List elements can be assigned: `тізім[0] = 5;`. Strings are immutable.
 | `бүтінге(x)`       | Converts a `мәтін`, `бөлшек` (truncates) or `логикалық` to `бүтін` |
 | `бөлшекке(x)`      | Converts a `мәтін` or `бүтін` to `бөлшек`                    |
 | `түрі(x)`          | The type name of a value, e.g. `"бүтін"`, `"Адам"`           |
+| `бүтін_бе(м)`      | `ақиқат` if `бүтінге(м)` would succeed                       |
+| `бөлшек_пе(м)`     | `ақиқат` if `бөлшекке(м)` would succeed                      |
 
-| Method                 | Description                     |
-|------------------------|---------------------------------|
-| `тізім.қосу(x)`        | Appends `x` (must be of the element type) |
-| `тізім.ұзындық()`      | Number of elements              |
-| `мәтін.ұзындық()`      | Number of characters            |
+**Numbers.** Arguments may be `бүтін` or `бөлшек`; where both are `бүтін` the result is too.
 
-Built-in names can be shadowed by your own declarations.
+| Function            | Description                                                 |
+|---------------------|-------------------------------------------------------------|
+| `түбір(x)`          | Square root, a `бөлшек` (`NaN` for a negative number)       |
+| `дәреже(а, б)`      | `а` to the power `б`. For integers `б` must not be negative; overflow is an error |
+| `модуль(x)`         | Absolute value                                              |
+| `ең_кіші(а, б)`, `ең_үлкен(а, б)` | The smaller, the larger of two numbers (a `NaN` loses) |
+| `дөңгелекте(x)`     | The nearest `бүтін`, halves away from zero (`2.5` → `3`, `-2.5` → `-3`) |
+| `кездейсоқ(а, б)`   | A random `бүтін` from `а` to `б`, both included; an error if `а > б` |
+
+**Time and files.** File names are UTF-8; relative names start from the current directory.
+Files are read and written as UTF-8 text, byte for byte (no line-ending conversion).
+
+| Function                | Description                                             |
+|-------------------------|---------------------------------------------------------|
+| `уақыт()`               | Milliseconds since 1970-01-01 UTC                       |
+| `күт(мс)`               | Pauses for that many milliseconds (shows the output so far first) |
+| `файл_оқы(жол)`         | The file's contents; an error if it cannot be read or is not UTF-8 |
+| `файл_жаз(жол, мәтін)`  | Writes the text to the file, replacing what it held     |
+| `файл_қос(жол, мәтін)`  | Adds the text to the end of the file (creates it if needed) |
+| `файл_бар_ма(жол)`      | `ақиқат` if a file or directory of that name exists     |
+
+**Methods of `мәтін`.** Positions count characters, not bytes, and start at 0.
+
+| Method                      | Description                                            |
+|-----------------------------|--------------------------------------------------------|
+| `м.ұзындық()`               | Number of characters                                   |
+| `м.бөл(бөлгіш)`             | `тізім<мәтін>` of the pieces between separators, empty ones included; an empty separator gives the characters |
+| `м.бөл()`                   | The words between whitespace                           |
+| `м.ауыстыр(ескі, жаңа)`     | Every `ескі`, left to right, becomes `жаңа` (an empty `ескі` changes nothing) |
+| `м.бар_ма(бөлік)`           | `ақиқат` if `бөлік` appears in `м`                     |
+| `м.басталады(бөлік)`, `м.аяқталады(бөлік)` | Whether `м` starts, ends with `бөлік`   |
+| `м.орны(бөлік)`             | Position of the first `бөлік`, or `-1`                 |
+| `м.кесінді(басы, соңы)`     | The characters from `басы` up to `соңы` (not included); outside the string is an error |
+| `м.тазала()`                | Without whitespace at both ends                        |
+| `м.бас_әріп()`, `м.кіші_әріп()` | Upper case, lower case. Latin (ASCII, Latin-1, Latin Extended-A) and Cyrillic letters, Kazakh included, change; other characters stay |
+
+**Methods of `тізім<T>`.** Lists change in place, except `кесінді`.
+
+| Method                      | Description                                            |
+|-----------------------------|--------------------------------------------------------|
+| `т.қосу(x)`                 | Appends `x` (must be of the element type)              |
+| `т.ұзындық()`               | Number of elements                                     |
+| `т.кірістір(i, x)`          | Inserts `x` at position `i` (`0` to the length)        |
+| `т.жой(i)`                  | Removes the element at `i` and returns it              |
+| `т.бар_ма(x)`, `т.орны(x)`  | Whether `x` is in the list (as `==` compares), its first position or `-1` |
+| `т.кесінді(басы, соңы)`     | A new list of the elements from `басы` up to `соңы`    |
+| `т.кері()`                  | Reverses the order                                     |
+| `т.сұрыпта()`               | Sorts a list of numbers or strings (strings by code point; `NaN` last) |
+| `т.біріктір(бөлгіш)`        | For `тізім<мәтін>`: one string, the elements with `бөлгіш` between |
+
+**Methods of `сөздік<K, V>`.**
+
+| Method                      | Description                                            |
+|-----------------------------|--------------------------------------------------------|
+| `с.ұзындық()`, `ұзындық(с)` | Number of entries                                      |
+| `с.бар_ма(кілт)`            | Whether the key is there                               |
+| `с.алу(кілт, әдепкі)`       | The value of the key, or `әдепкі` when it is not there |
+| `с.жой(кілт)`               | Removes the entry and returns its value; an error if it is not there |
+| `с.кілттер()`, `с.мәндер()` | New lists of the keys, of the values, in order         |
+
+Built-in names can be shadowed by your own declarations, and built-in functions can be used
+as values: `тұрақты ф = түбір;`.
+
+`KZA_SEED=<number>` (an environment variable) makes `кездейсоқ` give the same numbers on
+every run, in `kzrunb run` and in compiled programs alike.
 
 ## 8. Errors
 

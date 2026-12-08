@@ -19,6 +19,8 @@ pub enum Type {
     Bool,
     /// `тізім<T>` — list of `T`
     List(Box<Type>),
+    /// `сөздік<K, V>` — dictionary from `K` to `V`
+    Dict(Box<Type>, Box<Type>),
     /// `функция(T1, T2): R` — a function; `ret` is `None` when it returns nothing
     Function {
         params: Vec<Type>,
@@ -33,6 +35,8 @@ pub enum Type {
 impl Type {
     /// Name of the list type; it must be followed by `<element type>`.
     pub const LIST_NAME: &'static str = "тізім";
+    /// Name of the dictionary type: `сөздік<K, V>`.
+    pub const DICT_NAME: &'static str = "сөздік";
 
     /// Resolves a simple (non-generic) type name.
     pub fn from_name(name: &str) -> Type {
@@ -54,6 +58,7 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "мәтін"),
             Type::Bool => write!(f, "логикалық"),
             Type::List(elem) => write!(f, "тізім<{elem}>"),
+            Type::Dict(key, value) => write!(f, "сөздік<{key}, {value}>"),
             Type::Function { params, ret } => {
                 write!(f, "функция(")?;
                 for (i, param) in params.iter().enumerate() {
@@ -111,6 +116,18 @@ pub enum StmtKind {
     Continue,
     Block(Vec<Stmt>),
     Expr(Expr),
+    /// `байқа { ... } ұста (қате) { ... }`: an error while running `body` runs `handler`,
+    /// with the error's message in `var` (a `мәтін`).
+    Try {
+        body: Vec<Stmt>,
+        var: Option<String>,
+        handler: Vec<Stmt>,
+    },
+    /// `лақтыр "хабар";`: a run-time error with this message.
+    Throw(Expr),
+    /// `жүкте "көмекші.kza";`: the statements of that file, loaded in its place (see
+    /// `kza::load`). Left in a program only where it is not allowed.
+    Use(String),
 }
 
 #[derive(Debug)]
@@ -133,9 +150,17 @@ pub struct Param {
 #[derive(Debug)]
 pub struct ClassDecl {
     pub name: String,
+    /// After `:`: the parent class and the interfaces it implements, in any order.
+    pub parents: Vec<(String, Span)>,
+    /// `интерфейс`: only method signatures (bodies are empty), no fields.
+    pub is_interface: bool,
     pub fields: Vec<Field>,
     pub constructor: Option<Rc<FnDecl>>,
     pub methods: Vec<Rc<FnDecl>>,
+    /// `ортақ` methods: called on the class, without `бұл`.
+    pub statics: Vec<Rc<FnDecl>>,
+    /// Names of the `жеке` fields and methods: used only inside this class.
+    pub private: Vec<String>,
     pub span: Span,
 }
 
@@ -163,7 +188,11 @@ pub enum ExprKind {
     Ident(String),
     /// `бұл`
     This,
+    /// `негіз`: the parent class, in `негіз(...)` (its constructor) and `негіз.әдіс(...)`.
+    Super,
     List(Vec<Expr>),
+    /// `{кілт: мән, ...}`
+    Dict(Vec<(Expr, Expr)>),
     Unary {
         op: UnaryOp,
         operand: Box<Expr>,

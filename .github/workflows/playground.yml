@@ -1,0 +1,47 @@
+name: Playground
+
+# Builds the playground (playground/: KZA compiled to WebAssembly, and its page) and
+# publishes it on GitHub Pages: https://sadykbekazamat.github.io/kza/
+#
+# Runs only when started by hand: Actions → Playground → Run workflow. Once, before the first
+# run: Settings → Pages → Build and deployment → Source: GitHub Actions.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: playground/build.sh
+      - run: cargo build --locked
+      - name: The playground behaves like kzrunb
+        run: node playground/test.mjs
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: playground/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -97,11 +97,19 @@ fn native(exe: &Path) -> Command {
 
 /// Runs the program at `path` both ways and compares the results.
 fn same_behaviour_at(path: &Path, name: &str, input: &str) {
-    let interpreted = outcome_with_input(kzrunb().arg("run").arg(path), input);
+    same_behaviour_in(path, name, input, &[]);
+}
+
+/// Like `same_behaviour_at`, with these environment variables for both runs.
+fn same_behaviour_in(path: &Path, name: &str, input: &str, env: &[(&str, &str)]) {
+    let interpreted = outcome_with_input(
+        kzrunb().arg("run").arg(path).envs(env.iter().copied()),
+        input,
+    );
     let Some(exe) = build(path, name) else {
         return;
     };
-    let native = outcome_with_input(&mut native(&exe), input);
+    let native = outcome_with_input(native(&exe).envs(env.iter().copied()), input);
     assert_eq!(
         native, interpreted,
         "{name}: native and interpreted runs differ"
@@ -121,8 +129,35 @@ fn same_behaviour_with_input(name: &str, source: &str, input: &str) {
 #[test]
 fn examples() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    for name in ["hello", "fibonacci", "tizim", "adam", "bank", "funksiyalar"] {
+    for name in [
+        "hello",
+        "fibonacci",
+        "tizim",
+        "adam",
+        "bank",
+        "funksiyalar",
+        "matin",
+    ] {
         same_behaviour_at(&dir.join(format!("{name}.kza")), name, "");
+    }
+}
+
+/// The tutorial's examples, with input for the lessons that read some.
+#[test]
+fn tutorial_examples() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/oqulyq/examples");
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kza"))
+        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(names.len() >= 12);
+    for name in names {
+        let path = dir.join(format!("{name}.kza"));
+        let exe_name = format!("oqulyq-{name}");
+        same_behaviour_in(&path, &exe_name, "Айгерім\n14\n", &[("KZA_SEED", "7")]);
     }
 }
 
@@ -626,6 +661,380 @@ fn closure_errors() {
     }
 }
 
+#[test]
+fn standard_library() {
+    let path = work_dir().join("stdlib.kza");
+    let source = r#"
+жаз(бүтін_бе(" 42 "), бүтін_бе("4.2"), бүтін_бе("99999999999999999999"), бөлшек_пе("4.2"));
+жаз(бөлшек_пе("inf"), бөлшек_пе("-NaN"), бөлшек_пе("1e5"), бөлшек_пе("1e"), бөлшек_пе(""));
+жаз(түбір(16), түбір(2), түбір(-1), дәреже(2, 10), дәреже(2, 0.5), дәреже(2.0, 3));
+жаз(дәреже(-1, 99999999999), дәреже(0, 0), дәреже(-2, 63), дәреже(1.5, -2));
+жаз(модуль(-5), модуль(-2.5), модуль(-0.0), ең_кіші(3, 7), ең_үлкен(3, 7));
+жаз(ең_кіші(1, 2.5), ең_үлкен(2.5, 1), ең_кіші(0.0 / 0, 1.0), ең_үлкен(1.0, 0.0 / 0));
+жаз(дөңгелекте(2.5), дөңгелекте(-2.5), дөңгелекте(2.4), дөңгелекте(7), дөңгелекте(-0.4));
+айнымалы зар: тізім<бүтін> = [];
+үшін i ішінде 0..20 { зар.қосу(кездейсоқ(1, 6)); }
+жаз(зар, кездейсоқ(-9223372036854775807 - 1, 9223372036854775807), кездейсоқ(5, 5));
+
+тұрақты м = "  Сәлем, Әлем! Қазақстан  ";
+жаз(м.тазала(), м.бас_әріп(), м.кіші_әріп());
+жаз("а,б,,в".бөл(","), "бір  екі\tүш ".бөл(), "әбв".бөл(""), "".бөл(","), "".бөл(""), "ааа".бөл("аа"));
+жаз("ааа".ауыстыр("а", "бб"), "сәлем".ауыстыр("", "x"), "ааа".ауыстыр("аа", "б"));
+жаз("сәлем".бар_ма("лем"), "сәлем".бар_ма(""), "сәлем".басталады("сә"), "сәлем".аяқталады("ем"));
+жаз("сәлем".басталады("сәлемдер"), "".аяқталады(""));
+жаз("сәлем".кесінді(1, 3), "сәлем".кесінді(5, 5), "сәлем".орны("лем"), "сәлем".орны("x"), "".орны(""));
+
+айнымалы т = [5, 3, 9, 1];
+т.сұрыпта();
+жаз(т);
+т.кері();
+жаз(т, т.кесінді(1, 3), т.кесінді(0, 0), т.бар_ма(3), т.орны(1), т.орны(42));
+т.кірістір(0, 100);
+т.кірістір(5, 200);
+жаз(т, т.жой(1), т);
+айнымалы б = [2.5, -0.0, 0.0, -1.0 / 0, 0.0 / 0, 1.0, -7.25];
+б.сұрыпта();
+жаз(б, б.бар_ма(0.0 / 0), б.орны(-0.0));
+айнымалы сөздер = ["алма", "Алма", "әже", "бала", ""];
+сөздер.сұрыпта();
+жаз(сөздер, сөздер.біріктір(", "), сөздер.кесінді(1, 3).біріктір(""));
+айнымалы бос_тізім: тізім<мәтін> = [];
+бос_тізім.сұрыпта();
+бос_тізім.кері();
+жаз(бос_тізім.біріктір("-"), бос_тізім.бар_ма("а"));
+айнымалы кесте = [[1], [2, 3]];
+жаз(кесте.бар_ма([2, 3]), кесте.орны([1]), кесте.жой(0), кесте);
+тұрақты ф = түбір;
+жаз(ф(9.0), ф, түрі(ф));
+"#;
+    fs::write(&path, source).unwrap();
+    same_behaviour_in(&path, "stdlib", "", &[("KZA_SEED", "2026")]);
+}
+
+/// `бас_әріп` and `кіші_әріп` follow one table in Rust and in C: every character up to
+/// U+0600 goes through both.
+#[test]
+fn letter_case_of_every_alphabet() {
+    let text: String = (0x20u32..0x600)
+        .filter_map(char::from_u32)
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .collect();
+    let source = format!(
+        "тұрақты м = \"{text}\";\nжаз(м.бас_әріп());\nжаз(м.кіші_әріп());\nжаз(м.бас_әріп().кіші_әріп() == м.кіші_әріп());"
+    );
+    same_behaviour("letter_case", &source);
+}
+
+#[test]
+fn library_errors() {
+    let dir = work_dir().join("library-errors");
+    fs::create_dir_all(&dir).unwrap();
+    let not_utf8 = dir.join("not-utf8.txt");
+    fs::write(&not_utf8, [b'a', 0xff, 0xfe]).unwrap();
+    let slashes = |p: &Path| p.display().to_string().replace('\\', "/");
+    let (dir, not_utf8) = (slashes(&dir), slashes(&not_utf8));
+    let cases = [
+        ("random_range", "кездейсоқ(5, 1);".to_string()),
+        ("pow_negative", "жаз(дәреже(2, -1));".to_string()),
+        ("pow_overflow", "жаз(дәреже(10, 19));".to_string()),
+        (
+            "abs_overflow",
+            "жаз(модуль(-9223372036854775807 - 1));".to_string(),
+        ),
+        ("round_nan", "жаз(дөңгелекте(0.0 / 0));".to_string()),
+        (
+            "round_huge",
+            "жаз(дөңгелекте(1e300 * 10.0));".replace("1e300 * 10.0", "1000000000000000000000.0"),
+        ),
+        ("str_slice", "жаз(\"сәлем\".кесінді(2, 9));".to_string()),
+        (
+            "str_slice_back",
+            "жаз(\"сәлем\".кесінді(3, 1));".to_string(),
+        ),
+        ("list_slice", "жаз([1, 2].кесінді(-1, 1));".to_string()),
+        (
+            "list_remove",
+            "айнымалы т = [1, 2];\nжаз(т.жой(2));".to_string(),
+        ),
+        (
+            "list_insert",
+            "айнымалы т = [1, 2];\nт.кірістір(3, 0);".to_string(),
+        ),
+        ("read_missing", format!("жаз(файл_оқы(\"{dir}/жоқ.txt\"));")),
+        ("read_not_utf8", format!("жаз(файл_оқы(\"{not_utf8}\"));")),
+        ("read_directory", format!("жаз(файл_оқы(\"{dir}\"));")),
+        ("write_directory", format!("файл_жаз(\"{dir}\", \"x\");")),
+    ];
+    for (name, source) in cases {
+        same_behaviour(name, &source);
+    }
+}
+
+#[test]
+fn files_and_time() {
+    let file = work_dir().join("файл-тест.txt");
+    let file = file.display().to_string().replace('\\', "/");
+    let source = format!(
+        r#"
+жаз(файл_бар_ма("{file}.жоқ"));
+файл_жаз("{file}", "бірінші жол\n");
+файл_қос("{file}", "екінші жол\n");
+жаз(файл_бар_ма("{file}"), файл_бар_ма(""), файл_оқы("{file}").бөл("\n"));
+файл_жаз("{file}", "");
+жаз(ұзындық(файл_оқы("{file}")));
+тұрақты басы = уақыт();
+күт(20);
+жаз(уақыт() - басы >= 20, басы > 1700000000000);
+"#
+    );
+    same_behaviour("files_time", &source);
+}
+
+#[test]
+fn dictionaries() {
+    same_behaviour(
+        "dictionaries",
+        r#"
+айнымалы бағалар = {"Айгерім": 5, "Арман": 4};
+бағалар["Дәулет"] = 3;
+бағалар["Арман"] += 1;
+жаз(бағалар, ұзындық(бағалар), бағалар["Арман"], бағалар.бар_ма("Әсем"));
+үшін аты ішінде бағалар {
+    жаз(аты, "—", бағалар[аты]);
+}
+жаз(бағалар.кілттер(), бағалар.мәндер(), бағалар.алу("Әсем", 0));
+жаз(бағалар.жой("Айгерім"), бағалар);
+айнымалы с: сөздік<бүтін, тізім<мәтін>> = {};
+с[1] = ["а"];
+с[1].қосу("б");
+жаз(с, с == {1: ["а", "б"]}, {1: 2, 3: 4} == {3: 4, 1: 2}, түрі(с));
+жаз(бағалар["жоқ"]);
+айнымалы бос_сөздік: сөздік<логикалық, бөлшек> = {};
+бос_сөздік[жалған] = 0.5;
+жаз(бос_сөздік, {1: {2: "екі"}}, [{1: 1}] == [{1: 1}], бос_сөздік.алу(ақиқат, -1.0));
+айнымалы үлкен: сөздік<бүтін, бүтін> = {};
+үшін i ішінде 0..2000 { үлкен[i * 7919 % 2003] = i; }
+үшін i ішінде 0..1000 { үлкен.жой(i * 3 % 2003); }
+айнымалы қосынды = 0;
+үшін к ішінде үлкен { қосынды += к * үлкен[к]; }
+жаз(ұзындық(үлкен), қосынды, үлкен.кілттер()[0], үлкен.мәндер()[5]);
+сынып Қойма { заттар: сөздік<мәтін, бүтін>; }
+тұрақты қ = жаңа Қойма();
+қ.заттар["алма"] = 3;
+жаз(қ.заттар, түрі(қ.заттар));
+"#,
+    );
+    let cases = [
+        ("dict_missing", "айнымалы с = {\"а\": 1};\nжаз(с[\"б\"]);"),
+        ("dict_missing_int", "айнымалы с = {1: 1};\nс[2] += 1;"),
+        (
+            "dict_remove_missing",
+            "айнымалы с = {ақиқат: 1};\nжаз(с.жой(жалған));",
+        ),
+    ];
+    for (name, source) in cases {
+        same_behaviour(name, source);
+    }
+}
+
+#[test]
+fn catching_errors() {
+    same_behaviour(
+        "catching",
+        r#"
+функция бөл(а: бүтін, б: бүтін): бүтін {
+    егер б == 0 {
+        лақтыр "нөлге бөлуге болмайды: " + а + " / 0";
+    }
+    қайтар а / б;
+}
+
+байқа {
+    жаз(бөл(10, 2));
+    жаз(бөл(1, 0));
+    жаз("бұл жол шықпайды");
+} ұста (қате) {
+    жаз("Ұсталды:", қате);
+}
+
+айнымалы санауыш = 0;
+байқа {
+    санауыш = 5;
+    жаз([1, 2][7]);
+} ұста (қ) {
+    жаз("Ұсталды:", қ, "| санауыш:", санауыш);
+}
+
+функция терең(n: бүтін): бүтін {
+    қайтар терең(n + 1) + 1;
+}
+байқа {
+    терең(0);
+} ұста (қ) {
+    жаз("Рекурсия:", қ);
+}
+жаз("Тағы шақыруға болады:", бөл(9, 3));
+
+функция табу(т: тізім<бүтін>, і: бүтін): бүтін {
+    байқа {
+        қайтар т[і];
+    } ұста {
+        қайтар -1;
+    }
+}
+жаз(табу([5, 6], 1), табу([5, 6], 9));
+
+үшін i ішінде 0..6 {
+    байқа {
+        егер i == 1 { жалғастыр; }
+        егер i == 4 { тоқта; }
+        егер i % 2 == 0 { лақтыр "жұп: " + i; }
+        жаз("тақ", i);
+    } ұста (қ) {
+        жаз(қ);
+    }
+}
+
+байқа {
+    байқа {
+        лақтыр "ішкі";
+    } ұста (қ) {
+        жаз("ішкі ұстады:", қ);
+        лақтыр "сыртқа: " + қ;
+    }
+} ұста (қ) {
+    жаз("сыртқы ұстады:", қ);
+}
+айнымалы с = {"а": 1};
+байқа { жаз(с["б"]); } ұста (қ) { жаз(қ); }
+байқа { бүтінге("он"); } ұста (қ) { жаз(қ); }
+лақтыр "соңғы қате";
+"#,
+    );
+}
+
+/// A program of several files: the native program shows an error in the file it is in.
+#[test]
+fn programs_of_several_files() {
+    let dir = work_dir().join("modules");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(
+        dir.join("lib/util.kza"),
+        "тұрақты ПИ = 3.0;\nфункция квадрат(x: бөлшек): бөлшек { қайтар x * x; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lib/geometry.kza"),
+        "жүкте \"util.kza\";\nфункция аудан(р: бөлшек): бөлшек {\n    қайтар ПИ * квадрат(р);\n}\nфункция тексер(т: тізім<бүтін>): бүтін {\n    қайтар т[5];\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("main.kza");
+    fs::write(
+        &main,
+        "жүкте \"lib/geometry.kza\";\nжүкте \"lib/util.kza\";\nжаз(аудан(2.0), квадрат(3.0));\nжаз(тексер([1, 2]));\n",
+    )
+    .unwrap();
+    same_behaviour_at(&main, "modules_program", "");
+}
+
+#[test]
+fn inheritance_and_interfaces() {
+    same_behaviour(
+        "inheritance",
+        r#"
+интерфейс Дыбысты {
+    дыбыс(): мәтін;
+}
+
+сынып Жануар: Дыбысты {
+    аты: мәтін;
+    жеке жасы: бүтін = 1;
+    конструктор(аты: мәтін) {
+        бұл.аты = аты;
+    }
+    дыбыс(): мәтін {
+        қайтар "...";
+    }
+    таныстыр(): мәтін {
+        қайтар бұл.аты + " дейді: " + бұл.дыбыс();
+    }
+    үлкейт() {
+        бұл.жасы += 1;
+    }
+    жас(): бүтін {
+        қайтар бұл.жасы;
+    }
+    ортақ жаса(аты: мәтін): Жануар {
+        қайтар жаңа Жануар(аты);
+    }
+}
+
+сынып Ит: Жануар {
+    тұқым: мәтін = "дала";
+    дыбыс(): мәтін {
+        қайтар "Ау-ау";
+    }
+}
+
+сынып Күшік: Ит {
+    конструктор(аты: мәтін) {
+        негіз(аты + " (кіші)");
+        бұл.тұқым = "тазы";
+    }
+    дыбыс(): мәтін {
+        қайтар негіз.дыбыс() + "!";
+    }
+}
+
+сынып Мысық: Жануар {
+    дыбыс(): мәтін {
+        қайтар "Мяу";
+    }
+}
+
+сынып Робот: Дыбысты {
+    дыбыс(): мәтін { қайтар "Бип"; }
+}
+
+тұрақты жануарлар = [жаңа Ит("Бобик"), жаңа Мысық("Мурка"), жаңа Күшік("Тобик"), Жануар.жаса("Бір нәрсе")];
+үшін ж ішінде жануарлар {
+    жаз(ж.таныстыр(), "|", түрі(ж), ж);
+}
+айнымалы дыбыстылар: тізім<Дыбысты> = [жаңа Робот(), жаңа Ит("Шарик")];
+дыбыстылар.қосу(жаңа Күшік("Ақтөс"));
+үшін д ішінде дыбыстылар {
+    жаз(д.дыбыс(), түрі(д));
+}
+тұрақты к = жаңа Күшік("Барс");
+к.үлкейт();
+жаз(к.тұқым, к.аты, к.жас(), к == жануарлар[2], к.дыбыс, түрі(к.дыбыс));
+тұрақты ф = к.дыбыс;
+жаз(ф());
+айнымалы ж: Жануар = к;
+жаз(ж.дыбыс(), ж == к);
+тұрақты жасау = Жануар.жаса;
+жаз(жасау("Тақ").таныстыр());
+"#,
+    );
+    let cases = [
+        (
+            "interface_null",
+            "интерфейс И { f(): бүтін; }\nсынып А: И { f(): бүтін { қайтар 1; } }\nайнымалы и: И = бос;\nжаз(и.f());",
+        ),
+        (
+            "parent_null_method_value",
+            "сынып А { f(): бүтін { қайтар 1; } }\nсынып Б: А { f(): бүтін { қайтар 2; } }\nайнымалы а: А = бос;\nтұрақты ф = а.f;",
+        ),
+        (
+            "inherited_field_error",
+            "сынып А { т: тізім<бүтін>; }\nсынып Б: А { }\nжаз(жаңа Б().т[3]);",
+        ),
+    ];
+    for (name, source) in cases {
+        same_behaviour(name, source);
+    }
+}
+
 /// How many iterations `garbage_is_collected` runs.
 const GC_LOOPS: u64 = 2_000_000;
 
@@ -779,6 +1188,95 @@ fn cross_compiled_for_this_machine_behaves_the_same() {
     }
     let interpreted = outcome(kzrunb().arg("run").arg(&source));
     assert_eq!(outcome(&mut native(&exe)), interpreted);
+}
+
+/// A 16×16 `.ico` of one colour (`rgba`): an uncompressed 32-bit bitmap and its mask.
+fn one_colour_icon(rgba: [u8; 4]) -> Vec<u8> {
+    let pixels = 16 * 16 * 4;
+    let mask = 16 * 4; // 1 bit per pixel, rows padded to 4 bytes
+    let size = (40 + pixels + mask) as u32;
+    let mut ico = vec![0, 0, 1, 0, 1, 0]; // an icon file with one image
+    ico.extend([16, 16, 0, 0, 1, 0, 32, 0]); // 16×16, planes 1, 32 bits per pixel
+    ico.extend(size.to_le_bytes());
+    ico.extend(22u32.to_le_bytes()); // where the image starts
+    ico.extend(40u32.to_le_bytes()); // BITMAPINFOHEADER; the height counts the mask too
+    ico.extend(16i32.to_le_bytes());
+    ico.extend(32i32.to_le_bytes());
+    ico.extend(1u16.to_le_bytes());
+    ico.extend(32u16.to_le_bytes());
+    ico.extend(0u32.to_le_bytes());
+    ico.extend(((pixels + mask) as u32).to_le_bytes());
+    ico.extend([0; 16]);
+    let [r, g, b, a] = rgba;
+    for _ in 0..16 * 16 {
+        ico.extend([b, g, r, a]);
+    }
+    ico.extend(vec![0; mask]);
+    ico
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn windows_programs_carry_an_icon_and_version_information() {
+    let source = work_dir().join("сәлем.kza");
+    fs::write(&source, "жаз(\"сәлем\");").unwrap();
+    let exe = work_dir().join("resources.exe");
+    if cross_build(&source, "windows", &exe).is_none() {
+        return;
+    }
+    let bytes = fs::read(&exe).unwrap();
+    // The version information names the program and the file, in UTF-16.
+    assert!(contains(&bytes, &utf16("сәлем")));
+    assert!(contains(&bytes, &utf16("resources.exe")));
+    assert!(contains(&bytes, &utf16("KZA тілінде жазылған")));
+    // The KZA icon: its largest image is the last part of the .ico file.
+    let icon = kza::native::KZA_ICON;
+    assert!(contains(&bytes, &icon[icon.len() - 512..]));
+
+    // --icon puts another icon in its place.
+    let custom = work_dir().join("custom.ico");
+    fs::write(&custom, one_colour_icon([0x12, 0x34, 0x56, 0xff])).unwrap();
+    let result = outcome(
+        kzrunb()
+            .arg("build")
+            .arg(&source)
+            .args(["--target", "windows", "--icon"])
+            .arg(&custom)
+            .arg("-o")
+            .arg(&exe),
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let bytes = fs::read(&exe).unwrap();
+    assert!(contains(&bytes, &[0x56, 0x34, 0x12, 0xff].repeat(16)));
+    assert!(!contains(&bytes, &icon[icon.len() - 512..]));
+}
+
+#[test]
+fn build_refuses_an_icon_that_is_not_an_ico_file() {
+    let source = work_dir().join("bad_icon.kza");
+    fs::write(&source, "жаз(1);").unwrap();
+    let not_icon = work_dir().join("not_icon.png");
+    fs::write(&not_icon, b"\x89PNG\r\n\x1a\n").unwrap();
+    let result = outcome(
+        kzrunb()
+            .arg("build")
+            .arg(&source)
+            .arg("--icon")
+            .arg(&not_icon),
+    );
+    assert_eq!(result.code, Some(2));
+    assert!(
+        result.stderr.contains("белгіше (.ico) файлы емес"),
+        "{}",
+        result.stderr
+    );
 }
 
 #[test]

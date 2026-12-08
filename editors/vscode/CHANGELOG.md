@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.0
+
+- Language features through the KZA language server (`kzrunb lsp`, KZA 0.6): errors while
+  typing with "did you mean" hints, completion, go to definition, hover and formatting.
+  Settings `kza.server.enable` and `kza.server.path`. The client is part of the extension
+  (no other packages); without `kzrunb` the extension works as before.
+
+## 0.5.0
+
+- KZA 0.5: highlighting for `интерфейс`, `негіз`, the parents after `сынып Атауы:` and the
+  member modifiers `жеке` (private) and `ортақ` (static)
+- New snippets: `мұрагер` / `extends` (a subclass) and `интерфейс` / `interface`
+
+## 0.4.0
+
+- KZA 0.4: highlighting for `байқа`, `ұста`, `лақтыр` (catching errors), `жүкте` (loading
+  another file) and the dictionary type `сөздік<K, V>`
+- New snippets: `байқа` / `try` (try … catch) and `сөздік` / `dict`
+
+## 0.3.0
+
+- Highlighting for the standard library's functions (KZA 0.3): `кездейсоқ`, `уақыт`, `күт`,
+  `түбір`, `дәреже`, `модуль`, `ең_кіші`, `ең_үлкен`, `дөңгелекте`, `бүтін_бе`, `бөлшек_пе`,
+  `файл_оқы`, `файл_жаз`, `файл_қос`, `файл_бар_ма`
+
 ## 0.2.0
 
 - Highlighting for typed lists `тізім<T>` and function types `функция(T): R` (KZA 0.2)

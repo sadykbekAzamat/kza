@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="kk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KZA — ойын алаңы</title>
+  <meta name="description" content="KZA — қазақ тіліндегі бағдарламалау тілі. Кодты браузерде жазып, бірден іске қосыңыз.">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="playground.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./">
+      <img src="icon.png" alt="" width="28" height="28">
+      <span><b>KZA</b> ойын алаңы</span>
+    </a>
+    <nav>
+      <a href="https://github.com/sadykbekAzamat/kza/tree/main/docs/oqulyq">Оқулық</a>
+      <a href="https://github.com/sadykbekAzamat/kza/blob/main/docs/SPEC.md">Тіл сипаттамасы</a>
+      <a href="https://github.com/sadykbekAzamat/kza#install">Орнату</a>
+      <a href="https://github.com/sadykbekAzamat/kza">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="toolbar">
+    <button id="run" class="primary" title="Ctrl+Enter">▶ Іске қосу</button>
+    <button id="stop" disabled>■ Тоқтату</button>
+    <label class="examples">
+      <span>Мысалдар:</span>
+      <select id="examples"><option value="">— таңдаңыз —</option></select>
+    </label>
+    <button id="share" title="Кодты сілтемемен бөлісу">Бөлісу</button>
+    <span id="status" class="status" role="status"></span>
+  </div>
+
+  <main>
+    <section class="editor-pane" aria-label="Код">
+      <div class="editor">
+        <div class="gutter" id="gutter" aria-hidden="true"></div>
+        <div class="code">
+          <pre class="highlight" id="highlight" aria-hidden="true"></pre>
+          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off"
+                    wrap="off" aria-label="KZA коды"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section class="side">
+      <div class="panel output-panel">
+        <div class="panel-title">Нәтиже</div>
+        <pre id="output" class="output" aria-live="polite"></pre>
+      </div>
+      <div class="panel input-panel">
+        <label class="panel-title" for="input">Енгізу <small>— <code>оқы()</code> әр жолды кезекпен оқиды</small></label>
+        <textarea id="input" spellcheck="false" placeholder="Мысалы:&#10;Айгерім&#10;14"></textarea>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>KZA <span id="version">…</span></span>
+    <span>Бағдарлама браузердің ішінде орындалады — код ешқайда жіберілмейді.</span>
+    <span>Компьютерде: <code>kzrunb run main.kza</code> · <code>.exe</code>: <code>kzrunb build</code></span>
+  </footer>
+</body>
+</html>

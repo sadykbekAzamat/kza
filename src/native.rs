@@ -219,7 +219,14 @@ fn find_in_path(name: &OsStr) -> Option<PathBuf> {
 }
 
 /// Compiles `c_file` into the executable `output`. On failure, returns the compiler's output.
-pub fn compile_c(compiler: &Compiler, c_file: &Path, output: &Path) -> Result<(), String> {
+/// Compiles `c_file` into `output`. `resources` is a Windows resource script (icon, version
+/// information) to build in; only Zig can, other compilers ignore it.
+pub fn compile_c(
+    compiler: &Compiler,
+    c_file: &Path,
+    resources: Option<&Path>,
+    output: &Path,
+) -> Result<(), String> {
     let mut command = Command::new(compiler.path());
     match compiler {
         Compiler::C { msvc: true, .. } => {
@@ -247,6 +254,9 @@ pub fn compile_c(compiler: &Compiler, c_file: &Path, output: &Path) -> Result<()
                 .args(["-O2", "-w", "-s", "-o"])
                 .arg(output)
                 .arg(c_file);
+            if let Some(resources) = resources {
+                command.arg(resources);
+            }
         }
     }
     let result = command
@@ -261,6 +271,65 @@ pub fn compile_c(compiler: &Compiler, c_file: &Path, output: &Path) -> Result<()
             String::from_utf8_lossy(&result.stderr)
         ))
     }
+}
+
+// ------------------------------------------------------------ Windows resources
+
+/// The KZA icon, built into Windows programs unless `--icon` gives another.
+pub const KZA_ICON: &[u8] = include_bytes!("../runtime/kza.ico");
+
+/// Whether `bytes` look like an `.ico` file (with at least one image).
+pub fn is_icon(bytes: &[u8]) -> bool {
+    bytes.len() >= 22 && bytes[..4] == [0, 0, 1, 0] && u16::from_le_bytes([bytes[4], bytes[5]]) > 0
+}
+
+/// The file name of the icon that a resource script from `windows_resources` uses: it must be
+/// in the script's directory (Zig refuses absolute paths there).
+pub const ICON_FILE: &str = "icon.ico";
+
+/// A Windows resource script: the icon `ICON_FILE` and version information that names the
+/// program (Explorer shows it in the file's properties).
+pub fn windows_resources(program: &str, exe_name: &str) -> String {
+    // Resource scripts escape like C, and write a quote inside a string as "".
+    let text = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('"', "\"\"")
+    };
+    let program = text(program);
+    let exe_name = text(exe_name);
+    let version = crate::VERSION;
+    format!(
+        r#"#pragma code_page(65001)
+1 ICON "{ICON_FILE}"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "043F04B0"
+    BEGIN
+      VALUE "FileDescription", "{program}"
+      VALUE "ProductName", "{program}"
+      VALUE "InternalName", "{program}"
+      VALUE "OriginalFilename", "{exe_name}"
+      VALUE "FileVersion", "1.0.0.0"
+      VALUE "ProductVersion", "1.0.0.0"
+      VALUE "Comments", "KZA тілінде жазылған (kzrunb {version})"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x043F, 1200
+  END
+END
+"#
+    )
 }
 
 // ------------------------------------------------------------ installing Zig
@@ -375,6 +444,20 @@ fn zig_platform() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kza_icon_is_an_icon() {
+        assert!(is_icon(KZA_ICON));
+        assert!(!is_icon(b"\x89PNG\r\n\x1a\n not an icon at all"));
+    }
+
+    #[test]
+    fn resource_scripts_escape_names() {
+        let rc = windows_resources("ой\"ын\\", "ой\"ын.exe");
+        assert!(rc.contains(r#"VALUE "FileDescription", "ой""ын\\""#));
+        assert!(rc.contains(r#"VALUE "OriginalFilename", "ой""ын.exe""#));
+        assert!(rc.contains(r#"1 ICON "icon.ico""#));
+    }
 
     #[test]
     fn target_names() {

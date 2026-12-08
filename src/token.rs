@@ -2,16 +2,24 @@
 
 use std::fmt;
 
-/// A position in the source file (1-based line and column, counted in characters).
+/// A position in a source file (1-based line and column, counted in characters). `file`
+/// tells which file of the program (0: the main one; see `Sources`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub line: usize,
     pub col: usize,
+    pub file: usize,
 }
 
 impl Span {
     pub fn new(line: usize, col: usize) -> Self {
-        Span { line, col }
+        Span { line, col, file: 0 }
+    }
+
+    /// The file and the line in one number, as compiled programs pass positions to the
+    /// runtime: the file in the bits from 24 up.
+    pub fn packed_line(self) -> usize {
+        (self.file << 24) | self.line
     }
 }
 
@@ -45,6 +53,12 @@ pub enum TokenKind {
     And,         // және
     Or,          // немесе
     Not,         // емес
+    Try,         // байқа
+    Catch,       // ұста
+    Throw,       // лақтыр
+    Use,         // жүкте
+    Interface,   // интерфейс
+    Super,       // негіз
 
     // Punctuation
     LParen,
@@ -106,6 +120,12 @@ pub const KEYWORDS: &[(&str, &str)] = &[
     ("және", "and"),
     ("немесе", "or"),
     ("емес", "not"),
+    ("байқа", "try"),
+    ("ұста", "catch"),
+    ("лақтыр", "throw"),
+    ("жүкте", "use (another file)"),
+    ("интерфейс", "interface"),
+    ("негіз", "base (the parent class)"),
 ];
 
 /// Returns the keyword token for `word`, if it is a keyword.
@@ -133,6 +153,12 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "және" => And,
         "немесе" => Or,
         "емес" => Not,
+        "байқа" => Try,
+        "ұста" => Catch,
+        "лақтыр" => Throw,
+        "жүкте" => Use,
+        "интерфейс" => Interface,
+        "негіз" => Super,
         _ => return None,
     })
 }
@@ -167,6 +193,12 @@ impl fmt::Display for TokenKind {
             And => "және",
             Or => "немесе",
             Not => "емес",
+            Try => "байқа",
+            Catch => "ұста",
+            Throw => "лақтыр",
+            Use => "жүкте",
+            Interface => "интерфейс",
+            Super => "негіз",
             LParen => "(",
             RParen => ")",
             LBrace => "{",

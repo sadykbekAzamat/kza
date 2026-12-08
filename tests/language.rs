@@ -379,6 +379,518 @@ fn runtime_errors() {
     }
 }
 
+// -------------------------------------------------------- standard library
+
+#[test]
+fn numbers_library() {
+    assert_eq!(
+        run("жаз(түбір(16), дәреже(2, 10), дәреже(2, 0.5) == түбір(2), дәреже(-1, 999999999999));"),
+        "4.0 1024 ақиқат -1\n"
+    );
+    assert_eq!(
+        run("жаз(модуль(-5), модуль(-2.5), ең_кіші(3, 7), ең_үлкен(3, 7), ең_кіші(1, 2.5));"),
+        "5 2.5 3 7 1.0\n"
+    );
+    assert_eq!(
+        run("жаз(дөңгелекте(2.5), дөңгелекте(-2.5), дөңгелекте(2.4), дөңгелекте(7));"),
+        "3 -3 2 7\n"
+    );
+    assert_eq!(
+        run(r#"жаз(бүтін_бе(" 42 "), бүтін_бе("4.2"), бөлшек_пе("4.2"), бөлшек_пе("x"));"#),
+        "ақиқат жалған ақиқат жалған\n"
+    );
+}
+
+#[test]
+fn random_numbers_stay_in_their_range() {
+    let out = run("айнымалы ішінде_ме = ақиқат;\n\
+         үшін i ішінде 0..1000 {\n\
+             тұрақты x = кездейсоқ(-2, 2);\n\
+             ішінде_ме = ішінде_ме және x >= -2 және x <= 2;\n\
+         }\n\
+         жаз(ішінде_ме, кездейсоқ(5, 5));");
+    assert_eq!(out, "ақиқат 5\n");
+}
+
+#[test]
+fn time_passes_while_waiting() {
+    let out = run("тұрақты а = уақыт();\nкүт(30);\nжаз(уақыт() - а >= 30, а > 1700000000000);");
+    assert_eq!(out, "ақиқат ақиқат\n");
+}
+
+#[test]
+fn string_methods() {
+    assert_eq!(
+        run(r#"жаз("а,б,,в".бөл(","), " бір  екі ".бөл(), "әб".бөл(""));"#),
+        "[\"а\", \"б\", \"\", \"в\"] [\"бір\", \"екі\"] [\"ә\", \"б\"]\n"
+    );
+    assert_eq!(
+        run(r#"жаз("Сәлем, Әлем".бас_әріп(), "ҚАЗАҚ ТІЛІ".кіші_әріп());"#),
+        "СӘЛЕМ, ӘЛЕМ қазақ тілі\n"
+    );
+    assert_eq!(
+        run(
+            r#"жаз("сәлем".кесінді(1, 3), "сәлем".орны("лем"), " а ".тазала(), "аа".ауыстыр("а", "ә"));"#
+        ),
+        "әл 2 а әә\n"
+    );
+    assert_eq!(
+        run(r#"жаз("сәлем".бар_ма("әл"), "сәлем".басталады("сә"), "сәлем".аяқталады("х"));"#),
+        "ақиқат ақиқат жалған\n"
+    );
+}
+
+#[test]
+fn list_methods() {
+    let out = run("айнымалы т = [5, 3, 9, 1];\n\
+         т.сұрыпта();\n\
+         жаз(т);\n\
+         т.кері();\n\
+         т.кірістір(0, 100);\n\
+         жаз(т, т.кесінді(1, 3), т.бар_ма(3), т.орны(1), т.орны(42));\n\
+         жаз(т.жой(0), т);\n\
+         айнымалы с = [\"в\", \"а\", \"б\"];\n\
+         с.сұрыпта();\n\
+         жаз(с.біріктір(\"-\"));");
+    assert_eq!(
+        out,
+        "[1, 3, 5, 9]\n[100, 9, 5, 3, 1] [9, 5] ақиқат 4 -1\n100 [9, 5, 3, 1]\nа-б-в\n"
+    );
+}
+
+#[test]
+fn files() {
+    let path = std::env::temp_dir().join("kza-language-files.txt");
+    let path = path.display().to_string().replace('\\', "/");
+    let out = run(&format!(
+        "файл_жаз(\"{path}\", \"бір\\n\");\n\
+         файл_қос(\"{path}\", \"екі\");\n\
+         жаз(файл_бар_ма(\"{path}\"), файл_оқы(\"{path}\").бөл(\"\\n\"));"
+    ));
+    assert_eq!(out, "ақиқат [\"бір\", \"екі\"]\n");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn library_type_errors() {
+    let cases = [
+        "түбір(\"тоғыз\");",
+        "кездейсоқ(1);",
+        "кездейсоқ(1, 2.5);",
+        "жаз(\"а\".бөл(1));",
+        "жаз([1, 2].біріктір(\",\"));",
+        "сынып А { } айнымалы т = [жаңа А()]; т.сұрыпта();",
+        "айнымалы т = [1]; т.кірістір(0, \"а\");",
+        "жаз([1.5].бар_ма(1));",
+        "жаз(\"а\".жоқ());",
+        "файл_жаз(\"а.txt\", 5);",
+    ];
+    for src in cases {
+        let errors = compile_errors(src);
+        assert_eq!(errors[0].kind, ErrorKind::Type, "{src}");
+    }
+}
+
+#[test]
+fn library_runtime_errors() {
+    let cases = [
+        (
+            "кездейсоқ(5, 1);",
+            "кездейсоқ(5, 1): бірінші сан екіншісінен үлкен",
+        ),
+        ("дәреже(2, -1);", "бүтін санның дәрежесі теріс"),
+        ("дәреже(10, 19);", "толып кетті"),
+        ("модуль(-9223372036854775807 - 1);", "толып кетті"),
+        (
+            "\"сәлем\".кесінді(2, 9);",
+            "2..9 аралығы шектен тыс (ұзындығы 5)",
+        ),
+        ("[1, 2].жой(2);", "2 индексі шектен тыс (ұзындығы 2)"),
+        (
+            "[1, 2].кірістір(3, 0);",
+            "3 индексі шектен тыс (ұзындығы 2)",
+        ),
+        (
+            "файл_оқы(\"жоқ-файл.txt\");",
+            "\"жоқ-файл.txt\" файлын оқу мүмкін болмады",
+        ),
+    ];
+    for (src, message) in cases {
+        assert!(kza::compile(src).is_ok(), "{src} should pass the checker");
+        let err = run_err(src);
+        assert_eq!(err.kind, ErrorKind::Runtime, "{src}");
+        assert!(err.message.contains(message), "{src}: {}", err.message);
+    }
+    // Rounding something that is not a number is a type error, as in `бүтінге`.
+    assert_eq!(run_err("дөңгелекте(0.0 / 0);").kind, ErrorKind::Type);
+}
+
+#[test]
+fn library_functions_can_be_shadowed_and_used_as_values() {
+    assert_eq!(
+        run("айнымалы ең_үлкен = 3;\nтұрақты ф = түбір;\nжаз(ең_үлкен, ф(4), ф);"),
+        "3 2.0 <кірістірілген функция түбір>\n"
+    );
+}
+
+// ------------------------------------------------------ dictionaries, errors, files
+
+#[test]
+fn dictionaries() {
+    let out = run("айнымалы с = {\"бір\": 1, \"екі\": 2};\n\
+         с[\"үш\"] = 3;\n\
+         с[\"бір\"] += 10;\n\
+         жаз(с, ұзындық(с), с.ұзындық(), с[\"бір\"], түрі(с));\n\
+         үшін к ішінде с { жаз(к, с[к]); }\n\
+         жаз(с.бар_ма(\"екі\"), с.бар_ма(\"он\"), с.алу(\"он\", 0), с.кілттер(), с.мәндер());\n\
+         жаз(с.жой(\"бір\"), с);\n\
+         с[\"бір\"] = 1;\n\
+         жаз(с, с == {\"бір\": 1, \"екі\": 2, \"үш\": 3}, {1: ақиқат} != {1: жалған});\n\
+         айнымалы топ: сөздік<бүтін, тізім<мәтін>> = {};\n\
+         топ[7] = [\"а\"];\n\
+         топ[7].қосу(\"б\");\n\
+         жаз(топ, {ақиқат: 1.5});");
+    assert_eq!(
+        out,
+        "{\"бір\": 11, \"екі\": 2, \"үш\": 3} 3 3 11 сөздік\n\
+         бір 11\nекі 2\nүш 3\n\
+         ақиқат жалған 0 [\"бір\", \"екі\", \"үш\"] [11, 2, 3]\n\
+         11 {\"екі\": 2, \"үш\": 3}\n\
+         {\"екі\": 2, \"үш\": 3, \"бір\": 1} ақиқат ақиқат\n\
+         {7: [\"а\", \"б\"]} {ақиқат: 1.5}\n"
+    );
+}
+
+#[test]
+fn dictionary_errors() {
+    for src in [
+        "айнымалы с: сөздік<бөлшек, бүтін> = {};",
+        "айнымалы с = {};",
+        "айнымалы с = {1: \"а\", \"б\": \"в\"};",
+        "айнымалы с = {1: 2}; жаз(с[\"а\"]);",
+        "айнымалы с = {1: 2}; с.жоқ();",
+        "айнымалы с = {1: 2}; с[1] = \"а\";",
+    ] {
+        assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type, "{src}");
+    }
+    let err = run_err("айнымалы с = {\"а\": 1};\nжаз(с[\"б\"]);");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Runtime, "\"б\" кілті жоқ")
+    );
+    assert_eq!(
+        run_err("айнымалы с = {1: 1};\nс[2] += 1;").message,
+        "2 кілті жоқ"
+    );
+    assert_eq!(run_err("жаз({1: 1}.жой(5));").message, "5 кілті жоқ");
+}
+
+#[test]
+fn catching_errors() {
+    let out = run(
+        "функция бөл(а: бүтін, б: бүтін): бүтін {\n\
+             егер б == 0 { лақтыр \"нөлге бөлінбейді\"; }\n\
+             қайтар а / б;\n\
+         }\n\
+         байқа { жаз(бөл(6, 3)); жаз(бөл(1, 0)); жаз(\"шықпайды\"); } ұста (қ) { жаз(\"қате:\", қ); }\n\
+         байқа { жаз([1][9]); } ұста (қ) { жаз(қ); }\n\
+         байқа { жаз(1 / 0); } ұста { жаз(\"бір нәрсе болды\"); }\n\
+         функция шексіз(n: бүтін): бүтін { қайтар шексіз(n + 1); }\n\
+         байқа { шексіз(0); } ұста (қ) { жаз(қ); }\n\
+         жаз(бөл(8, 2));\n\
+         функция таб(т: тізім<бүтін>, i: бүтін): бүтін {\n\
+             байқа { қайтар т[i]; } ұста { қайтар -1; }\n\
+         }\n\
+         жаз(таб([4], 0), таб([4], 3));\n\
+         үшін i ішінде 0..5 {\n\
+             байқа {\n\
+                 егер i == 1 { жалғастыр; }\n\
+                 егер i == 3 { тоқта; }\n\
+                 лақтыр \"i=\" + i;\n\
+             } ұста (қ) { жаз(қ); }\n\
+         }\n\
+         байқа {\n\
+             байқа { лақтыр \"ішкі\"; } ұста (қ) { лақтыр қ + \" → сыртқы\"; }\n\
+         } ұста (қ) { жаз(қ); }",
+    );
+    assert_eq!(
+        out,
+        "2\nқате: нөлге бөлінбейді\n9 индексі шектен тыс (ұзындығы 1)\nбір нәрсе болды\n\
+         шақырулар тым терең (3000-нан асты): шексіз рекурсия болуы мүмкін\n4\n4 -1\n\
+         i=0\ni=2\nішкі → сыртқы\n"
+    );
+    let err = run_err("лақтыр \"өз қатем\";");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Runtime, "өз қатем")
+    );
+    for src in [
+        "лақтыр 5;",
+        "байқа { } ұста (қ) { қ = \"а\"; }",
+        "функция f(): бүтін { байқа { қайтар 1; } ұста { } }",
+    ] {
+        assert!(!compile_errors(src).is_empty(), "{src}");
+    }
+    // A function may end with `лақтыр` or with a `байқа` whose two parts both return.
+    assert!(kza::compile("функция f(): бүтін { лақтыр \"жоқ\"; }").is_ok());
+    assert!(kza::compile("функция f(): бүтін { байқа { қайтар 1; } ұста { қайтар 2; } }").is_ok());
+}
+
+/// Writes `files` (name, text) into a new directory and loads its `main.kza`.
+fn load_files(
+    dir_name: &str,
+    files: &[(&str, &str)],
+) -> (kza::Sources, Result<kza::Compiled, Vec<KzaError>>) {
+    let dir = std::env::temp_dir().join(dir_name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, text) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let main = dir.join("main.kza");
+    let text = std::fs::read_to_string(&main).unwrap();
+    kza::compile_program(&main.display().to_string(), &text)
+}
+
+#[test]
+fn programs_of_several_files() {
+    let (sources, compiled) = load_files(
+        "kza-modules-ok",
+        &[
+            (
+                "main.kza",
+                "жүкте \"lib/geometry.kza\";\nжүкте \"lib/util.kza\";\nжаз(аудан(2.0), ЕСЕП);",
+            ),
+            (
+                "lib/geometry.kza",
+                "жүкте \"util.kza\";\nфункция аудан(р: бөлшек): бөлшек { қайтар ПИ * р * р; }",
+            ),
+            (
+                "lib/util.kza",
+                "тұрақты ПИ = 3.0;\nтұрақты ЕСЕП = \"util бір рет жүктелді\";",
+            ),
+        ],
+    );
+    let compiled = compiled.unwrap_or_else(|e| panic!("{}", sources.render(&e[0], false)));
+    assert_eq!(sources.files.len(), 3);
+    let mut out = Vec::new();
+    kza::interpreter::Interpreter::new(&mut out)
+        .run(&compiled.program)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "12.0 util бір рет жүктелді\n"
+    );
+
+    // An error is shown in the file it is in.
+    let (sources, compiled) = load_files(
+        "kza-modules-error",
+        &[
+            ("main.kza", "жүкте \"lib.kza\";\nf();"),
+            ("lib.kza", "функция f() {\n    жаз(1 / 0);\n}"),
+        ],
+    );
+    let mut out = Vec::new();
+    let err = kza::interpreter::Interpreter::new(&mut out)
+        .run(&compiled.ok().unwrap().program)
+        .unwrap_err();
+    let shown = sources.render(&err, false);
+    assert!(shown.contains("lib.kza:2:11"), "{shown}");
+    assert!(shown.contains("жаз(1 / 0);"), "{shown}");
+
+    let (_, cycle) = load_files(
+        "kza-modules-cycle",
+        &[
+            ("main.kza", "жүкте \"a.kza\";"),
+            ("a.kza", "жүкте \"b.kza\";"),
+            ("b.kza", "жүкте \"a.kza\";"),
+        ],
+    );
+    let errors = cycle.err().unwrap();
+    assert!(errors[0].message.contains("тұйық"), "{}", errors[0].message);
+    let (_, missing) = load_files("kza-modules-missing", &[("main.kza", "жүкте \"жоқ.kza\";")]);
+    assert!(missing.err().unwrap()[0].message.contains("табылмады"));
+    let (_, nested) = load_files(
+        "kza-modules-nested",
+        &[
+            ("main.kza", "функция f() { жүкте \"a.kza\"; }"),
+            ("a.kza", ""),
+        ],
+    );
+    assert_eq!(nested.err().unwrap()[0].kind, ErrorKind::Name);
+    // Text that is not a file cannot load others.
+    assert_eq!(compile_errors("жүкте \"a.kza\";")[0].kind, ErrorKind::Name);
+}
+
+// ------------------------------------------------------------ inheritance
+
+#[test]
+fn inheritance_interfaces_and_static_methods() {
+    let out = run(r#"
+интерфейс Дыбысты {
+    дыбыс(): мәтін;
+}
+
+сынып Жануар: Дыбысты {
+    аты: мәтін;
+    жеке жасы: бүтін = 1;
+    конструктор(аты: мәтін) {
+        бұл.аты = аты;
+    }
+    дыбыс(): мәтін {
+        қайтар "...";
+    }
+    таныстыр(): мәтін {
+        қайтар бұл.аты + " дейді: " + бұл.дыбыс();
+    }
+    үлкейт() {
+        бұл.жасы += 1;
+    }
+    жас(): бүтін {
+        қайтар бұл.жасы;
+    }
+    ортақ жаса(аты: мәтін): Жануар {
+        қайтар жаңа Жануар(аты);
+    }
+}
+
+сынып Ит: Жануар {
+    тұқым: мәтін = "дала";
+    дыбыс(): мәтін {
+        қайтар "Ау-ау";
+    }
+}
+
+сынып Күшік: Ит {
+    конструктор(аты: мәтін) {
+        негіз(аты + " (кіші)");
+        бұл.тұқым = "тазы";
+    }
+    дыбыс(): мәтін {
+        қайтар негіз.дыбыс() + "!";
+    }
+}
+
+сынып Мысық: Жануар {
+    дыбыс(): мәтін {
+        қайтар "Мяу";
+    }
+}
+
+сынып Робот: Дыбысты {
+    дыбыс(): мәтін { қайтар "Бип"; }
+}
+
+тұрақты жануарлар = [жаңа Ит("Бобик"), жаңа Мысық("Мурка"), жаңа Күшік("Тобик"), Жануар.жаса("Бір нәрсе")];
+үшін ж ішінде жануарлар {
+    жаз(ж.таныстыр(), "|", түрі(ж), ж);
+}
+айнымалы дыбыстылар: тізім<Дыбысты> = [жаңа Робот(), жаңа Ит("Шарик")];
+дыбыстылар.қосу(жаңа Күшік("Ақтөс"));
+үшін д ішінде дыбыстылар {
+    жаз(д.дыбыс(), түрі(д));
+}
+тұрақты к = жаңа Күшік("Барс");
+к.үлкейт();
+жаз(к.тұқым, к.аты, к.жас(), к == жануарлар[2], к.дыбыс, түрі(к.дыбыс));
+тұрақты ф = к.дыбыс;
+жаз(ф());
+айнымалы ж: Жануар = к;
+жаз(ж.дыбыс(), ж == к);
+тұрақты жасау = Жануар.жаса;
+жаз(жасау("Тақ").таныстыр());
+"#);
+    assert_eq!(out, "Бобик дейді: Ау-ау | Ит <Ит нысаны>\nМурка дейді: Мяу | Мысық <Мысық нысаны>\nТобик (кіші) дейді: Ау-ау! | Күшік <Күшік нысаны>\nБір нәрсе дейді: ... | Жануар <Жануар нысаны>\nБип Робот\nАу-ау Ит\nАу-ау! Күшік\nтазы Барс (кіші) 2 жалған <функция дыбыс> функция\nАу-ау!\nАу-ау! ақиқат\nТақ дейді: ...\n");
+}
+
+#[test]
+fn inheritance_errors() {
+    let type_errors = [
+        "сынып А { ортақ f(): бүтін { қайтар бұл.x; } x: бүтін; }",
+        "сынып А { жеке x: бүтін; } жаз(жаңа А().x);",
+        "сынып А { жеке x: бүтін = 1; } сынып Б: А { f(): бүтін { қайтар бұл.x; } }",
+        "сынып А { жеке f() { } } жаңа А().f();",
+        "сынып А { f(): бүтін { қайтар 1; } } сынып Б: А { f(): мәтін { қайтар \"а\"; } }",
+        "интерфейс И { f(): бүтін; } сынып А: И { }",
+        "интерфейс И { f(): бүтін; } жаңа И();",
+        "сынып А: Б { } сынып Б: А { }",
+        "сынып А { } сынып Б { } сынып В: А, Б { }",
+        "сынып А { f() { негіз(); } }",
+        "сынып А { } сынып Б: А { f() { негіз(); } }",
+        "сынып А { } сынып Б: А { } айнымалы б: Б = жаңа А();",
+        "сынып А { } сынып Б: А { } жаз(жаңа Б().жоқ());",
+    ];
+    for src in type_errors {
+        assert_eq!(compile_errors(src)[0].kind, ErrorKind::Type, "{src}");
+    }
+    for src in [
+        "сынып А: Жоқ { }",
+        "сынып А { x: бүтін; } сынып Б: А { x: бүтін; }",
+    ] {
+        assert_eq!(compile_errors(src)[0].kind, ErrorKind::Name, "{src}");
+    }
+    // Inside its own class, a `жеке` member is fine; a subclass object fits a parent variable.
+    assert!(kza::compile(
+        "сынып А { жеке x: бүтін = 1; f(): бүтін { қайтар бұл.x + бұл.g(); } жеке g(): бүтін { қайтар 2; } }\n\
+         сынып Б: А { }\nайнымалы а: А = жаңа Б();\nжаз(а.f(), [жаңа Б(), жаңа А()]);"
+    )
+    .is_ok());
+}
+
+// ------------------------------------------------------------ tools
+
+/// `kzrunb fmt`: every example is in the standard layout already, and with all its
+/// indentation taken away and trailing spaces added, it comes back exactly; the program
+/// (its tokens) never changes.
+#[test]
+fn formatting_restores_the_layout_of_every_example() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut count = 0;
+    for dir in ["examples", "docs/oqulyq/examples"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.extension().is_some_and(|e| e == "kza") {
+                continue;
+            }
+            count += 1;
+            let source = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(kza::format::format(&source), source, "{}", path.display());
+            let messy: String = source
+                .lines()
+                .map(|line| format!("{}  \n\n", line.trim_start()))
+                .collect();
+            let formatted = kza::format::format(&messy);
+            let tokens = |text: &str| -> Vec<kza::token::TokenKind> {
+                kza::lexer::tokenize(text)
+                    .unwrap()
+                    .into_iter()
+                    .map(|t| t.kind)
+                    .collect()
+            };
+            assert_eq!(tokens(&formatted), tokens(&source), "{}", path.display());
+            assert_eq!(
+                kza::format::format(&formatted),
+                formatted,
+                "{}",
+                path.display()
+            );
+        }
+    }
+    assert!(count >= 20);
+}
+
+#[test]
+fn typos_get_a_hint() {
+    let message = |src: &str| compile_errors(src)[0].message.clone();
+    assert!(message("айнымалы санау = 0;\nжаз(санаy);").contains("'санау' деп жазғыңыз келді ме?"));
+    assert!(message("жас(1);").contains("'жаз' деп"));
+    assert!(message("айнымалы т = [1];\nт.косу(2);").contains("'қосу' деп"));
+    assert!(message("сынып А { аты: мәтін; }\nжаз(жаңа А().атй);").contains("'аты' деп"));
+    assert!(message("айнымалы x: бүтн = 1;").contains("'бүтін' деп"));
+    assert!(!message("жаз(мүлдембасқа);").contains("деп жазғыңыз"));
+}
+
 // ------------------------------------------------------------ static checks
 
 #[test]
@@ -545,6 +1057,47 @@ fn render_shows_source_line_and_caret() {
 }
 
 // ---------------------------------------------------------------- examples
+
+/// The tutorial (`docs/oqulyq`): every lesson's example runs, every code block passes the
+/// checks, and the example shown in a lesson is the example file itself.
+#[test]
+fn tutorial_examples_and_code_blocks() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/oqulyq");
+    let mut lessons = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if !path.extension().is_some_and(|e| e == "md") || name == "README" {
+            continue;
+        }
+        lessons += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        let blocks: Vec<&str> = text
+            .split("```kza\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap())
+            .collect();
+        assert!(!blocks.is_empty(), "{name}: no code");
+        for block in &blocks {
+            if let Err(errors) = kza::compile(block) {
+                panic!("{name}:\n{}", errors[0].render(block, &name, false));
+            }
+        }
+        let example = std::fs::read_to_string(dir.join("examples").join(format!("{name}.kza")))
+            .unwrap_or_else(|_| panic!("{name}: no example file"));
+        assert_eq!(
+            blocks[0], example,
+            "{name}: the lesson shows another program"
+        );
+        // `оқы` gets the end of input at once, not this process's standard input.
+        let mut out = Vec::new();
+        let mut input: &[u8] = b"";
+        if let Err(e) = kza::run_source_with_input(&example, &mut out, &mut input) {
+            panic!("{}", e.render(&example, &name, false));
+        }
+    }
+    assert!(lessons >= 12, "expected the lessons in {}", dir.display());
+}
 
 #[test]
 fn all_examples_run() {

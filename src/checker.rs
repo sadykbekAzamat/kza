@@ -14,15 +14,17 @@
 //! variable, parameter, field or return value it is stored into).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{self, ExprKind as A, LogicalOp, Program, StmtKind};
 use crate::error::{ErrorKind, KzaError};
 use crate::ir::{
     self, BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FieldId,
-    FnId, FnKind, FnType, GlobalId, LocalId, Module, Place, Stmt, Type, UnaryOp, VarRef, MAIN,
+    FnId, FnKind, FnType, GlobalId, LibOp, LocalId, Module, Place, Stmt, Type, UnaryOp, VarRef,
+    MAIN,
 };
+use crate::suggest::did_you_mean;
 use crate::token::Span;
 use crate::value::Builtin;
 
@@ -65,7 +67,9 @@ pub fn check(program: &Program) -> Result<Module, Vec<KzaError>> {
     if checker.errors.is_empty() {
         Ok(checker.module)
     } else {
-        checker.errors.sort_by_key(|e| (e.span.line, e.span.col));
+        checker
+            .errors
+            .sort_by_key(|e| (e.span.file, e.span.line, e.span.col));
         Err(checker.errors)
     }
 }
@@ -77,6 +81,7 @@ fn same(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Error, _) | (_, Type::Error) => true,
         (Type::List(x), Type::List(y)) => same(x, y),
+        (Type::Dict(k1, v1), Type::Dict(k2, v2)) => same(k1, k2) && same(v1, v2),
         (Type::Function(f), Type::Function(g)) => {
             f.params.len() == g.params.len()
                 && f.params.iter().zip(&g.params).all(|(x, y)| same(x, y))
@@ -188,9 +193,15 @@ fn default_value(ty: &Type, span: Span) -> Expr {
         Type::Bool => ExprKind::Bool(false),
         Type::Str => ExprKind::Str(Rc::from("")),
         Type::List(_) => ExprKind::List(Vec::new()),
+        Type::Dict(..) => ExprKind::Dict(Vec::new()),
         _ => ExprKind::Null,
     };
     mk(kind, ty.clone(), span)
+}
+
+/// "'дәреже' 2-аргументі": names an argument of a built-in function or method.
+fn arg_label(name: &str, index: usize) -> String {
+    format!("'{name}' {}-аргументі", index + 1)
 }
 
 fn param_label(index: usize, name: &str) -> String {
@@ -243,8 +254,23 @@ impl Sig {
 
 #[derive(Default)]
 struct Members {
+    /// Its own fields and the inherited ones.
     fields: HashMap<String, FieldId>,
+    /// The class that declares each field, by [`FieldId`].
+    field_owner: Vec<ClassId>,
+    /// Its own methods and the inherited ones: the function that runs for its objects.
     methods: HashMap<String, FnId>,
+    /// For an interface: its methods' signatures.
+    abstract_methods: HashMap<String, Sig>,
+    /// Its own `ортақ` methods (a lookup also tries the parent's).
+    statics: HashMap<String, FnId>,
+    /// Names of its own `жеке` members.
+    private: HashSet<String>,
+    /// The constructor a new object runs: its own or the nearest ancestor's.
+    constructor: Option<FnId>,
+    parent: Option<ClassId>,
+    interfaces: Vec<ClassId>,
+    is_interface: bool,
 }
 
 /// Where an assignment stores its value.
@@ -308,7 +334,70 @@ impl Scope {
             None => data.parent.as_ref()?.lookup(name),
         }
     }
+
+    /// Every name visible here, for "did you mean" hints.
+    fn names(&self) -> Vec<String> {
+        let data = self.0.borrow();
+        let mut names: Vec<String> = data.vars.keys().cloned().collect();
+        if let Some(parent) = &data.parent {
+            names.extend(parent.names());
+        }
+        names
+    }
+
+    /// The names of the classes visible here.
+    fn class_names(&self) -> Vec<String> {
+        let data = self.0.borrow();
+        let mut names: Vec<String> = data
+            .vars
+            .iter()
+            .filter(|(_, b)| matches!(b.kind, BindingKind::Class(_)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if let Some(parent) = &data.parent {
+            names.extend(parent.class_names());
+        }
+        names
+    }
 }
+
+/// " ('X' деп жазғыңыз келді ме?)" when `name` looks like a typo of a visible name or a
+/// keyword.
+fn hint_for_name(name: &str, scope: &Scope) -> String {
+    let names = scope.names();
+    let keywords = crate::token::KEYWORDS.iter().map(|(k, _)| *k);
+    did_you_mean(name, names.iter().map(String::as_str).chain(keywords))
+}
+
+const TYPE_NAMES: [&str; 6] = ["бүтін", "бөлшек", "мәтін", "логикалық", "тізім", "сөздік"];
+
+/// Method names of the built-in types, for hints.
+const LIST_METHODS: [&str; 10] = [
+    "қосу",
+    "ұзындық",
+    "жой",
+    "кірістір",
+    "сұрыпта",
+    "кері",
+    "кесінді",
+    "бар_ма",
+    "орны",
+    "біріктір",
+];
+const STR_METHODS: [&str; 11] = [
+    "ұзындық",
+    "бөл",
+    "ауыстыр",
+    "бар_ма",
+    "басталады",
+    "аяқталады",
+    "бас_әріп",
+    "кіші_әріп",
+    "кесінді",
+    "тазала",
+    "орны",
+];
+const DICT_METHODS: [&str; 6] = ["ұзындық", "бар_ма", "жой", "кілттер", "мәндер", "алу"];
 
 // ------------------------------------------------------------------ checker
 
@@ -322,6 +411,8 @@ struct Checker {
     members: Vec<Members>,
     /// The functions being checked, innermost last.
     fn_stack: Vec<FnId>,
+    /// The class of each `ортақ` method (others know theirs from their kind).
+    static_class: HashMap<FnId, ClassId>,
 }
 
 impl Checker {
@@ -347,6 +438,7 @@ impl Checker {
             Type::Str => "мәтін".into(),
             Type::Bool => "логикалық".into(),
             Type::List(elem) => format!("тізім<{}>", self.show(elem)),
+            Type::Dict(key, value) => format!("сөздік<{}, {}>", self.show(key), self.show(value)),
             Type::Null => "бос".into(),
             Type::Error => "белгісіз".into(),
             Type::Object(class) => self.module.classes[class.0].name.clone(),
@@ -370,7 +462,7 @@ impl Checker {
         widen: bool,
         what: impl FnOnce() -> String,
     ) -> Expr {
-        if !assignable(&expr.ty, target, widen) {
+        if !self.fits(&expr.ty, target, widen) {
             let message = format!(
                 "{}: {} күтілді, бірақ {} берілді",
                 what(),
@@ -499,6 +591,12 @@ impl Checker {
             ast::Type::Bool => Type::Bool,
             ast::Type::Void => Type::Null,
             ast::Type::List(elem) => Type::List(Box::new(self.resolve_type(elem, scope, span))),
+            ast::Type::Dict(key, value) => {
+                let key = self.resolve_type(key, scope, span);
+                self.check_dict_key(&key, span);
+                let value = self.resolve_type(value, scope, span);
+                Type::Dict(Box::new(key), Box::new(value))
+            }
             ast::Type::Function { params, ret } => {
                 let params = params
                     .iter()
@@ -510,7 +608,14 @@ impl Checker {
             ast::Type::Class(name) => match scope.lookup(name).map(|b| b.kind) {
                 Some(BindingKind::Class(class)) => Type::Object(class),
                 _ => {
-                    self.report(ErrorKind::Name, format!("белгісіз түр '{name}'"), span);
+                    let names = scope.class_names();
+                    let candidates = names.iter().map(String::as_str).chain(TYPE_NAMES);
+                    let hint = did_you_mean(name, candidates);
+                    self.report(
+                        ErrorKind::Name,
+                        format!("белгісіз түр '{name}'{hint}"),
+                        span,
+                    );
                     Type::Error
                 }
             },
@@ -558,8 +663,16 @@ impl Checker {
                     methods: Vec::new(),
                     constructor: None,
                     field_init: MAIN, // set by resolve_class_members
+                    parent: None,
+                    interfaces: Vec::new(),
+                    is_interface: decl.is_interface,
+                    dispatch: Default::default(),
+                    statics: Vec::new(),
                 });
-                self.members.push(Members::default());
+                self.members.push(Members {
+                    is_interface: decl.is_interface,
+                    ..Members::default()
+                });
                 let binding = Binding {
                     kind: BindingKind::Class(id),
                     ty: Type::Class(id),
@@ -569,9 +682,26 @@ impl Checker {
                 classes.push((decl.clone(), id));
             }
         }
-        // 2. Class members and function signatures (hoisted).
+        // 2. Parents, then class members (a parent's before its children's) and function
+        //    signatures (hoisted).
         for (decl, id) in &classes {
+            self.resolve_parents(decl, *id, scope);
+        }
+        let mut pending: Vec<&(Rc<ast::ClassDecl>, ClassId)> = classes.iter().collect();
+        while !pending.is_empty() {
+            let waiting = |c: ClassId| pending.iter().any(|(_, id)| *id == c);
+            let ready = pending
+                .iter()
+                .position(|(_, id)| match self.members[id.0].parent {
+                    Some(parent) => !waiting(parent),
+                    None => true,
+                })
+                .unwrap_or(0);
+            let (decl, id) = pending.remove(ready);
             self.resolve_class_members(decl, *id, scope);
+        }
+        for (decl, id) in &classes {
+            self.check_interfaces(decl, *id);
         }
         let mut functions = Vec::new();
         for stmt in stmts {
@@ -592,9 +722,13 @@ impl Checker {
         let mut declared = Vec::new();
         for (_, id) in &classes {
             let class = &self.module.classes[id.0];
+            if class.is_interface {
+                continue;
+            }
             declared.push(class.field_init);
             declared.extend(class.constructor);
             declared.extend(class.methods.iter().copied());
+            declared.extend(class.statics.iter().copied());
         }
         declared.extend(functions.iter().map(|(_, id)| *id));
         let mut body = Vec::new();
@@ -616,18 +750,153 @@ impl Checker {
         body
     }
 
+    /// The parent class and the interfaces after `:`.
+    fn resolve_parents(&mut self, decl: &ast::ClassDecl, id: ClassId, scope: &Scope) {
+        for (name, span) in &decl.parents {
+            let Some(BindingKind::Class(parent)) = scope.lookup(name).map(|b| b.kind) else {
+                let message = format!("белгісіз сынып не интерфейс '{name}'");
+                self.report(ErrorKind::Name, message, *span);
+                continue;
+            };
+            if decl.is_interface {
+                let message = "интерфейс басқа түрден мұраланбайды".to_string();
+                self.report(ErrorKind::Type, message, *span);
+            } else if self.members[parent.0].is_interface {
+                self.members[id.0].interfaces.push(parent);
+                self.module.classes[id.0].interfaces.push(parent);
+            } else if self.members[id.0].parent.is_some() {
+                let message = format!("'{}' сыныбының тек бір ата сыныбы болады", decl.name);
+                self.report(ErrorKind::Type, message, *span);
+            } else if parent == id || self.is_subclass(parent, id) {
+                let message = format!(
+                    "'{}' сыныбы өзінен мұраланады (тұйық мұрагерлік)",
+                    decl.name
+                );
+                self.report(ErrorKind::Type, message, *span);
+            } else {
+                self.members[id.0].parent = Some(parent);
+                self.module.classes[id.0].parent = Some(parent);
+            }
+        }
+    }
+
+    /// `a` is `b` or one of its descendants (classes only).
+    fn is_subclass(&self, a: ClassId, b: ClassId) -> bool {
+        let mut current = Some(a);
+        while let Some(class) = current {
+            if class == b {
+                return true;
+            }
+            current = self.members[class.0].parent;
+        }
+        false
+    }
+
+    /// Objects of `a` can be used where `b` is expected: `a` is `b`, a descendant of it, or
+    /// implements the interface `b` (itself or through an ancestor).
+    fn is_subtype(&self, a: ClassId, b: ClassId) -> bool {
+        let mut current = Some(a);
+        while let Some(class) = current {
+            if class == b || self.members[class.0].interfaces.contains(&b) {
+                return true;
+            }
+            current = self.members[class.0].parent;
+        }
+        false
+    }
+
+    /// The class a function belongs to, for `жеке` members and `негіз`: the nearest method,
+    /// constructor, field initializer or `ортақ` method that the code is in.
+    fn class_context(&self) -> Option<ClassId> {
+        self.fn_stack
+            .iter()
+            .rev()
+            .find_map(|f| match self.module.functions[f.0].kind {
+                FnKind::Method(c) | FnKind::Constructor(c) | FnKind::FieldInit(c) => Some(c),
+                _ => self.static_class.get(f).copied(),
+            })
+    }
+
+    /// Reports the use of a `жеке` member of `owner` outside of `owner`.
+    fn check_private(&mut self, owner: ClassId, name: &str, span: Span) {
+        if self.members[owner.0].private.contains(name) && self.class_context() != Some(owner) {
+            let message = format!(
+                "'{name}' — '{}' сыныбының жеке мүшесі: оны тек сол сыныптың ішінде қолдануға болады",
+                self.module.classes[owner.0].name
+            );
+            self.report(ErrorKind::Type, message, span);
+        }
+    }
+
+    fn same_signature(&self, a: &Sig, b: &Sig) -> bool {
+        a.params.len() == b.params.len()
+            && a.params
+                .iter()
+                .zip(&b.params)
+                .all(|((_, x), (_, y))| same(x, y))
+            && match (&a.ret, &b.ret) {
+                (None, None) => true,
+                (Some(x), Some(y)) => same(x, y),
+                _ => false,
+            }
+    }
+
     fn resolve_class_members(&mut self, decl: &ast::ClassDecl, id: ClassId, scope: &Scope) {
+        if decl.is_interface {
+            for method in &decl.methods {
+                let sig = self.signature(method, scope);
+                self.members[id.0]
+                    .abstract_methods
+                    .insert(method.name.clone(), sig);
+            }
+            return;
+        }
+        // What the parent has, this class has too.
+        if let Some(parent) = self.members[id.0].parent {
+            let inherited = self.module.classes[parent.0]
+                .fields
+                .iter()
+                .map(|f| ir::Field {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                });
+            let inherited: Vec<ir::Field> = inherited.collect();
+            self.module.classes[id.0].fields = inherited;
+            let (fields, owners, methods, constructor) = {
+                let p = &self.members[parent.0];
+                (
+                    p.fields.clone(),
+                    p.field_owner.clone(),
+                    p.methods.clone(),
+                    p.constructor,
+                )
+            };
+            let members = &mut self.members[id.0];
+            members.fields = fields;
+            members.field_owner = owners;
+            members.methods = methods;
+            members.constructor = constructor;
+        }
+        self.members[id.0].private = decl.private.iter().cloned().collect();
+
         for field in &decl.fields {
             let ty = self.resolve_type(&field.ty, scope, field.span);
+            if self.members[id.0].fields.contains_key(&field.name)
+                || self.members[id.0].methods.contains_key(&field.name)
+            {
+                let message = format!("'{}' мүшесі ата сыныпта бар", field.name);
+                self.report(ErrorKind::Name, message, field.span);
+                continue;
+            }
             let class = &mut self.module.classes[id.0];
             let field_id = FieldId(class.fields.len());
             class.fields.push(ir::Field {
                 name: field.name.clone(),
                 ty,
             });
-            self.members[id.0]
-                .fields
-                .insert(field.name.clone(), field_id);
+            let members = &mut self.members[id.0];
+            members.fields.insert(field.name.clone(), field_id);
+            members.field_owner.push(id);
         }
 
         let init = self.new_function("init", FnKind::FieldInit(id), decl.span);
@@ -637,20 +906,76 @@ impl Checker {
         for method in &decl.methods {
             let func = self.new_function(&method.name, FnKind::Method(id), method.span);
             let sig = self.signature(method, scope);
+            // A method of the parent may be given again (overridden), with the same types.
+            if let Some(&inherited) = self.members[id.0].methods.get(&method.name) {
+                let parent_sig = self.sigs[inherited.0].clone();
+                if !self.same_signature(&sig, &parent_sig) {
+                    let message = format!(
+                        "қайта анықталған '{}' әдісінің параметрлері мен қайтару түрі ата сыныптағыдай болуы керек",
+                        method.name
+                    );
+                    self.report(ErrorKind::Type, message, method.span);
+                }
+            } else if self.members[id.0].fields.contains_key(&method.name) {
+                let message = format!("'{}' мүшесі ата сыныпта бар", method.name);
+                self.report(ErrorKind::Name, message, method.span);
+            }
             self.sigs[func.0] = sig;
             self.module.classes[id.0].methods.push(func);
             self.members[id.0].methods.insert(method.name.clone(), func);
+        }
+        for method in &decl.statics {
+            let func = self.new_function(&method.name, FnKind::Function, method.span);
+            let sig = self.signature(method, scope);
+            self.sigs[func.0] = sig;
+            self.static_class.insert(func, id);
+            self.module.classes[id.0].statics.push(func);
+            self.members[id.0].statics.insert(method.name.clone(), func);
         }
         if let Some(ctor) = &decl.constructor {
             let func = self.new_function(&ctor.name, FnKind::Constructor(id), ctor.span);
             let sig = self.signature(ctor, scope);
             self.sigs[func.0] = sig;
             self.module.classes[id.0].constructor = Some(func);
+            self.members[id.0].constructor = Some(func);
+        }
+        let dispatch = self.members[id.0]
+            .methods
+            .iter()
+            .map(|(name, f)| (name.clone(), *f))
+            .collect();
+        self.module.classes[id.0].dispatch = dispatch;
+    }
+
+    /// A class has every method of the interfaces it names, with the same types.
+    fn check_interfaces(&mut self, decl: &ast::ClassDecl, id: ClassId) {
+        for interface in self.members[id.0].interfaces.clone() {
+            let mut wanted: Vec<(String, Sig)> = self.members[interface.0]
+                .abstract_methods
+                .iter()
+                .map(|(name, sig)| (name.clone(), sig.clone()))
+                .collect();
+            wanted.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, sig) in wanted {
+                let found = self.members[id.0].methods.get(&name).copied();
+                let ok = found.is_some_and(|f| self.same_signature(&self.sigs[f.0], &sig));
+                if !ok {
+                    let message = format!(
+                        "'{}' сыныбында '{}' интерфейсінің '{name}' әдісі жоқ не оның түрі басқа",
+                        decl.name, self.module.classes[interface.0].name
+                    );
+                    self.report(ErrorKind::Type, message, decl.span);
+                }
+            }
         }
     }
 
     fn check_class_bodies(&mut self, decl: &ast::ClassDecl, id: ClassId, scope: &Scope) {
-        // The field initializer: a function of `бұл` that gives every field its first value.
+        if decl.is_interface {
+            return;
+        }
+        // The field initializer: a function of `бұл` that gives every field its first value,
+        // the parent's first (by calling the parent's initializer).
         let init = self.module.classes[id.0].field_init;
         self.fn_stack.push(init);
         let this = self.new_local(THIS, Type::Object(id), false);
@@ -662,8 +987,25 @@ impl Checker {
         };
         field_scope.insert(THIS, this_binding);
         let mut body = Vec::new();
+        let parent = self.members[id.0].parent;
+        if let Some(parent) = parent {
+            let parent_init = self.module.classes[parent.0].field_init;
+            let this_expr = mk(ExprKind::Var(this), Type::Object(id), decl.span);
+            let call = ExprKind::Call {
+                func: parent_init,
+                args: vec![this_expr],
+            };
+            body.push(Stmt::Expr(mk(call, Type::Null, decl.span)));
+        }
+        let offset = parent.map_or(0, |p| self.module.classes[p.0].fields.len());
         for (i, field) in decl.fields.iter().enumerate() {
-            let ty = self.module.classes[id.0].fields[i].ty.clone();
+            let Some(field_id) = self.members[id.0].fields.get(&field.name).copied() else {
+                continue;
+            };
+            if field_id.0 != offset + i {
+                continue; // a name the parent already had: reported
+            }
+            let ty = self.module.classes[id.0].fields[field_id.0].ty.clone();
             let value = match &field.default {
                 Some(expr) => self.check_into(expr, &field_scope, &ty, true, || {
                     format!("'{}' өрісі", field.name)
@@ -672,7 +1014,7 @@ impl Checker {
             };
             let place = Place::Field {
                 object: mk(ExprKind::Var(this), Type::Object(id), field.span),
-                field: FieldId(i),
+                field: field_id,
                 span: field.span,
             };
             let assign = ExprKind::Assign {
@@ -694,6 +1036,10 @@ impl Checker {
         let methods = self.module.classes[id.0].methods.clone();
         for (method, func) in decl.methods.iter().zip(methods) {
             self.check_function_body(method, func, scope, Some(id));
+        }
+        let statics = self.module.classes[id.0].statics.clone();
+        for (method, func) in decl.statics.iter().zip(statics) {
+            self.check_function_body(method, func, scope, None);
         }
     }
 
@@ -856,6 +1202,36 @@ impl Checker {
             StmtKind::Continue => Stmt::Continue,
             StmtKind::Block(stmts) => Stmt::Block(self.check_block(stmts, &scope.child(), false)),
             StmtKind::Expr(expr) => Stmt::Expr(self.check_expr(expr, scope)),
+            StmtKind::Try { body, var, handler } => {
+                let body = self.check_block(body, &scope.child(), false);
+                let handler_scope = scope.child();
+                let var = var.as_ref().map(|name| {
+                    let var_ref = self.new_local(name, Type::Str, false);
+                    let binding = Binding {
+                        kind: BindingKind::Var(var_ref),
+                        ty: Type::Str,
+                        mutable: false,
+                    };
+                    handler_scope.insert(name, binding);
+                    var_ref
+                });
+                let handler = self.check_block(handler, &handler_scope, false);
+                Stmt::Try { body, var, handler }
+            }
+            StmtKind::Use(_) => {
+                self.report(
+                    ErrorKind::Name,
+                    "'жүкте' файлдың жоғарғы деңгейінде ғана жазылады (және бағдарлама файлдан іске қосылғанда)",
+                    stmt.span,
+                );
+                Stmt::Block(Vec::new())
+            }
+            StmtKind::Throw(value) => {
+                let value = self.check_into(value, scope, &Type::Str, false, || {
+                    "лақтыратын хабар".into()
+                });
+                Stmt::Throw(value)
+            }
         })
     }
 
@@ -880,6 +1256,19 @@ impl Checker {
                 let iterable_ir = self.check_expr(iterable, scope);
                 match iterable_ir.ty.clone() {
                     Type::List(elem) => (Iteration::List(iterable_ir), *elem),
+                    // Over a dictionary: its keys, as they were when the loop started.
+                    Type::Dict(key, _) => {
+                        let span = iterable_ir.span;
+                        let keys = mk(
+                            ExprKind::Lib {
+                                op: LibOp::DictKeys,
+                                args: vec![iterable_ir],
+                            },
+                            Type::List(key.clone()),
+                            span,
+                        );
+                        (Iteration::List(keys), *key)
+                    }
                     Type::Str => (Iteration::Str(iterable_ir), Type::Str),
                     Type::Error => (Iteration::List(iterable_ir), Type::Error),
                     other => {
@@ -978,13 +1367,31 @@ impl Checker {
             A::Null => mk(ExprKind::Null, Type::Null, span),
             A::Ident(name) => match scope.lookup(name) {
                 Some(binding) => self.binding_expr(binding, span),
-                None => self.fail(ErrorKind::Name, format!("белгісіз атау '{name}'"), span),
+                None => {
+                    let hint = hint_for_name(name, scope);
+                    self.fail(
+                        ErrorKind::Name,
+                        format!("белгісіз атау '{name}'{hint}"),
+                        span,
+                    )
+                }
             },
             A::This => match scope.lookup(THIS) {
                 Some(binding) => self.binding_expr(binding, span),
-                None => error_expr(span), // the parser rejects `бұл` outside classes
+                // The parser rejects `бұл` outside classes; an `ортақ` method has none.
+                None => self.fail(
+                    ErrorKind::Type,
+                    "'бұл' ортақ әдісте жоқ: ортақ әдіс нысансыз шақырылады",
+                    span,
+                ),
             },
+            A::Super => self.fail(
+                ErrorKind::Type,
+                "'негіз' тек шақыру үшін: негіз(...) не негіз.әдіс(...)",
+                span,
+            ),
             A::List(items) => self.check_list(items, scope, expected, span),
+            A::Dict(entries) => self.check_dict(entries, scope, expected, span),
             A::Unary { op, operand } => {
                 let operand = self.check_expr(operand, scope);
                 self.unary(*op, operand, span)
@@ -1015,6 +1422,15 @@ impl Checker {
             }
             A::Assign { target, op, value } => self.check_assign(target, *op, value, scope, span),
             A::Call { callee, args } => {
+                // `негіз(...)` and `негіз.әдіс(...)`: the parent class's, for `бұл`.
+                if matches!(callee.kind, A::Super) {
+                    return self.super_call(None, args, scope, callee.span);
+                }
+                if let A::Get { object, name } = &callee.kind {
+                    if matches!(object.kind, A::Super) {
+                        return self.super_call(Some(name), args, scope, callee.span);
+                    }
+                }
                 // `obj.method(...)` is a method call, as in the interpreter.
                 if let A::Get { object, name } = &callee.kind {
                     let object = self.check_expr(object, scope);
@@ -1029,6 +1445,14 @@ impl Checker {
             }
             A::Index { object, index } => {
                 let object = self.check_expr(object, scope);
+                if let Type::Dict(key_ty, value_ty) = object.ty.clone() {
+                    let key = self.check_into(index, scope, &key_ty, false, || "кілт".into());
+                    let kind = ExprKind::DictGet {
+                        dict: Box::new(object),
+                        key: Box::new(key),
+                    };
+                    return mk(kind, *value_ty, span);
+                }
                 let index = self.check_index(index, scope);
                 let ty = match &object.ty {
                     Type::List(elem) => (**elem).clone(),
@@ -1082,7 +1506,7 @@ impl Checker {
             // Later elements are checked against the type found so far, so `[[1], []]` works.
             let hint = (i > 0).then(|| elem.clone());
             let item = self.check_expr_with(item, scope, hint.as_ref());
-            elem = match join(&elem, &item.ty) {
+            elem = match self.join_types(&elem, &item.ty) {
                 Some(joined) => joined,
                 None => {
                     let message = format!(
@@ -1108,6 +1532,92 @@ impl Checker {
             .map(|item| convert(item, &elem, false))
             .collect();
         mk(ExprKind::List(items), Type::List(Box::new(elem)), span)
+    }
+
+    /// Dictionary keys are compared by value: integers, strings or booleans.
+    fn check_dict_key(&mut self, key: &Type, span: Span) {
+        if !matches!(key, Type::Int | Type::Str | Type::Bool | Type::Error) {
+            let message = format!(
+                "сөздік кілті бүтін, мәтін немесе логикалық болуы керек, бірақ {} берілді",
+                self.show(key)
+            );
+            self.report(ErrorKind::Type, message, span);
+        }
+    }
+
+    /// A dictionary literal; like a list literal, every key and every value must have the
+    /// same type, and `{}` needs a type from its context.
+    fn check_dict(
+        &mut self,
+        entries: &[(ast::Expr, ast::Expr)],
+        scope: &Scope,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        if let Some(Type::Dict(key_ty, value_ty)) = expected {
+            let (key_ty, value_ty) = ((**key_ty).clone(), (**value_ty).clone());
+            let entries = entries
+                .iter()
+                .map(|(key, value)| {
+                    let key = self.check_into(key, scope, &key_ty, false, || "сөздік кілті".into());
+                    let value =
+                        self.check_into(value, scope, &value_ty, false, || "сөздік мәні".into());
+                    (key, value)
+                })
+                .collect();
+            let ty = Type::Dict(Box::new(key_ty), Box::new(value_ty));
+            return mk(ExprKind::Dict(entries), ty, span);
+        }
+        if entries.is_empty() {
+            return self.fail(
+                ErrorKind::Type,
+                "бос сөздіктің түрін көрсетіңіз, мысалы: айнымалы с: сөздік<мәтін, бүтін> = {};",
+                span,
+            );
+        }
+        let (mut key_ty, mut value_ty) = (Type::Error, Type::Error);
+        let mut checked = Vec::new();
+        for (i, (key, value)) in entries.iter().enumerate() {
+            let key_hint = (i > 0).then(|| key_ty.clone());
+            let key = self.check_expr_with(key, scope, key_hint.as_ref());
+            key_ty = match self.join_types(&key_ty, &key.ty) {
+                Some(joined) => joined,
+                None => {
+                    let message = format!(
+                        "сөздік кілттерінің түрлері әртүрлі: {} және {}",
+                        self.show(&key_ty),
+                        self.show(&key.ty)
+                    );
+                    self.report(ErrorKind::Type, message, key.span);
+                    key_ty
+                }
+            };
+            let value_hint = (i > 0).then(|| value_ty.clone());
+            let value = self.check_expr_with(value, scope, value_hint.as_ref());
+            value_ty = match self.join_types(&value_ty, &value.ty) {
+                Some(joined) => joined,
+                None => {
+                    let message = format!(
+                        "сөздік мәндерінің түрлері әртүрлі: {} және {}",
+                        self.show(&value_ty),
+                        self.show(&value.ty)
+                    );
+                    self.report(ErrorKind::Type, message, value.span);
+                    value_ty
+                }
+            };
+            checked.push((key, value));
+        }
+        self.check_dict_key(&key_ty, span);
+        if matches!(value_ty, Type::Null) {
+            return self.fail(
+                ErrorKind::Type,
+                "сөздік мәндерінің түрін көрсетіңіз: бос мәнінен түрді анықтау мүмкін емес",
+                span,
+            );
+        }
+        let ty = Type::Dict(Box::new(key_ty), Box::new(value_ty));
+        mk(ExprKind::Dict(checked), ty, span)
     }
 
     fn check_index(&mut self, index: &ast::Expr, scope: &Scope) -> Expr {
@@ -1140,8 +1650,13 @@ impl Checker {
 
     fn check_new(&mut self, class: &str, args: &[ast::Expr], scope: &Scope, span: Span) -> Expr {
         match scope.lookup(class).map(|b| b.kind) {
+            Some(BindingKind::Class(id)) if self.members[id.0].is_interface => {
+                self.check_all(args, scope);
+                let message = format!("'{class}' — интерфейс: одан нысан жасауға болмайды");
+                self.fail(ErrorKind::Type, message, span)
+            }
             Some(BindingKind::Class(id)) => {
-                let args = match self.module.classes[id.0].constructor {
+                let args = match self.members[id.0].constructor {
                     Some(ctor) => {
                         let sig = self.sigs[ctor.0].clone();
                         self.check_args(&sig, args, scope, span)
@@ -1166,7 +1681,13 @@ impl Checker {
             }
             None => {
                 self.check_all(args, scope);
-                self.fail(ErrorKind::Name, format!("белгісіз сынып '{class}'"), span)
+                let names = scope.class_names();
+                let hint = did_you_mean(class, names.iter().map(String::as_str));
+                self.fail(
+                    ErrorKind::Name,
+                    format!("белгісіз сынып '{class}'{hint}"),
+                    span,
+                )
             }
         }
     }
@@ -1185,9 +1706,10 @@ impl Checker {
             A::Ident(name) => {
                 let Some(binding) = scope.lookup(name) else {
                     self.check_expr(value, scope);
+                    let hint = hint_for_name(name, scope);
                     return self.fail(
                         ErrorKind::Name,
-                        format!("белгісіз айнымалы '{name}'"),
+                        format!("белгісіз айнымалы '{name}'{hint}"),
                         target.span,
                     );
                 };
@@ -1248,6 +1770,16 @@ impl Checker {
             }
             A::Index { object, index } => {
                 let object = self.check_expr(object, scope);
+                if let Type::Dict(key_ty, value_ty) = object.ty.clone() {
+                    let key = self.check_into(index, scope, &key_ty, false, || "кілт".into());
+                    let target = Target {
+                        place: Place::DictEntry { dict: object, key },
+                        ty: *value_ty,
+                        widen: false,
+                        what: "сөздік мәні".to_string(),
+                    };
+                    return self.store(target, op, value, scope, span);
+                }
                 let index = self.check_index(index, scope);
                 match object.ty.clone() {
                     Type::List(elem) => {
@@ -1302,7 +1834,7 @@ impl Checker {
                 let rhs = self.check_expr(value, scope);
                 let current = mk(ExprKind::Null, ty.clone(), span);
                 let combined = self.binary(op, current, rhs, span);
-                if !assignable(&combined.ty, &ty, widen) {
+                if !self.fits(&combined.ty, &ty, widen) {
                     let message = format!(
                         "{what}: {} күтілді, бірақ {} берілді",
                         self.show(&ty),
@@ -1418,11 +1950,11 @@ impl Checker {
     ) -> Expr {
         match object.ty.clone() {
             Type::Object(class) => {
-                if let Some(method) = self.members[class.0].methods.get(name).copied() {
-                    let sig = self.sigs[method.0].clone();
+                if let Some((sig, method)) = self.find_method(class, name, span) {
                     let args = self.check_args(&sig, args, scope, span);
                     let kind = ExprKind::CallMethod {
                         object: Box::new(object),
+                        name: name.to_string(),
                         method,
                         args,
                     };
@@ -1430,6 +1962,8 @@ impl Checker {
                 }
                 // A field holding a function can be called like a method.
                 if let Some(field) = self.members[class.0].fields.get(name).copied() {
+                    let owner = self.members[class.0].field_owner[field.0];
+                    self.check_private(owner, name, span);
                     let field_ty = self.module.classes[class.0].fields[field.0].ty.clone();
                     return match field_ty {
                         Type::Function(ft) => {
@@ -1454,12 +1988,30 @@ impl Checker {
                     };
                 }
                 self.check_all(args, scope);
+                let hint = self.member_hint(class, name);
                 let message = format!(
-                    "'{}' сыныбында '{name}' әдісі жоқ",
+                    "'{}' сыныбында '{name}' әдісі жоқ{hint}",
                     self.module.classes[class.0].name
                 );
                 self.fail(ErrorKind::Type, message, span)
             }
+            // `Сынып.әдіс(...)`: an `ортақ` method.
+            Type::Class(class) => match self.find_static(class, name, span) {
+                Some(func) => {
+                    let sig = self.sigs[func.0].clone();
+                    let args = self.check_args(&sig, args, scope, span);
+                    let kind = ExprKind::Call { func, args };
+                    mk(kind, sig.ret.unwrap_or(Type::Null), span)
+                }
+                None => {
+                    self.check_all(args, scope);
+                    let message = format!(
+                        "'{}' сыныбында '{name}' ортақ әдісі жоқ",
+                        self.module.classes[class.0].name
+                    );
+                    self.fail(ErrorKind::Type, message, span)
+                }
+            },
             Type::List(elem) => match name {
                 "қосу" => {
                     if !self.expect_arg_count(name, args.len(), 1, span) {
@@ -1481,19 +2033,97 @@ impl Checker {
                     mk(ExprKind::Len(Box::new(object)), Type::Int, span)
                 }
                 _ => {
-                    self.check_all(args, scope);
-                    self.fail(ErrorKind::Type, format!("тізімде '{name}' әдісі жоқ"), span)
+                    let elem = *elem;
+                    let list = Type::List(Box::new(elem.clone()));
+                    let (op, params, ret) = match name {
+                        "жой" => (LibOp::ListRemove, vec![Type::Int], elem.clone()),
+                        "кірістір" => {
+                            (LibOp::ListInsert, vec![Type::Int, elem.clone()], Type::Null)
+                        }
+                        "сұрыпта" => (LibOp::ListSort, vec![], Type::Null),
+                        "кері" => (LibOp::ListReverse, vec![], Type::Null),
+                        "кесінді" => (LibOp::ListSlice, vec![Type::Int, Type::Int], list),
+                        "бар_ма" => (LibOp::ListContains, vec![elem.clone()], Type::Bool),
+                        "орны" => (LibOp::ListFind, vec![elem.clone()], Type::Int),
+                        "біріктір" => (LibOp::ListJoin, vec![Type::Str], Type::Str),
+                        _ => {
+                            self.check_all(args, scope);
+                            let hint = did_you_mean(name, LIST_METHODS);
+                            let message = format!("тізімде '{name}' әдісі жоқ{hint}");
+                            return self.fail(ErrorKind::Type, message, span);
+                        }
+                    };
+                    let sortable =
+                        matches!(elem, Type::Int | Type::Float | Type::Str | Type::Error);
+                    if op == LibOp::ListSort && !sortable {
+                        let message = format!(
+                            "{} сұрыпталмайды: тек сандар мен мәтіндер тізімін сұрыптауға болады",
+                            self.show(&object.ty)
+                        );
+                        self.report(ErrorKind::Type, message, span);
+                    }
+                    if op == LibOp::ListJoin && !matches!(elem, Type::Str | Type::Error) {
+                        let message = format!(
+                            "{} біріктірілмейді: тек мәтіндер тізімін біріктіруге болады",
+                            self.show(&object.ty)
+                        );
+                        self.report(ErrorKind::Type, message, span);
+                    }
+                    self.lib_method(object, name, op, params, ret, args, scope, span)
                 }
             },
-            Type::Str => {
-                self.check_all(args, scope);
-                match name {
+            Type::Dict(key, value) => {
+                let (key, value) = (*key, *value);
+                let (op, params, ret) = match name {
                     "ұзындық" => {
+                        self.check_all(args, scope);
                         self.expect_arg_count(name, args.len(), 0, span);
-                        mk(ExprKind::Len(Box::new(object)), Type::Int, span)
+                        return mk(ExprKind::Len(Box::new(object)), Type::Int, span);
                     }
-                    _ => self.fail(ErrorKind::Type, format!("мәтінде '{name}' әдісі жоқ"), span),
-                }
+                    "бар_ма" => (LibOp::DictContains, vec![key], Type::Bool),
+                    "жой" => (LibOp::DictRemove, vec![key], value),
+                    "кілттер" => (LibOp::DictKeys, vec![], Type::List(Box::new(key))),
+                    "мәндер" => (LibOp::DictValues, vec![], Type::List(Box::new(value))),
+                    "алу" => (LibOp::DictGetOr, vec![key, value.clone()], value),
+                    _ => {
+                        self.check_all(args, scope);
+                        let hint = did_you_mean(name, DICT_METHODS);
+                        let message = format!("сөздікте '{name}' әдісі жоқ{hint}");
+                        return self.fail(ErrorKind::Type, message, span);
+                    }
+                };
+                self.lib_method(object, name, op, params, ret, args, scope, span)
+            }
+            Type::Str => {
+                let str_list = Type::List(Box::new(Type::Str));
+                let (op, params, ret) = match name {
+                    "ұзындық" => {
+                        self.check_all(args, scope);
+                        self.expect_arg_count(name, args.len(), 0, span);
+                        return mk(ExprKind::Len(Box::new(object)), Type::Int, span);
+                    }
+                    "бөл" if args.is_empty() => (LibOp::StrSplitWhitespace, vec![], str_list),
+                    "бөл" => (LibOp::StrSplit, vec![Type::Str], str_list),
+                    "ауыстыр" => (LibOp::StrReplace, vec![Type::Str, Type::Str], Type::Str),
+                    "бар_ма" => (LibOp::StrContains, vec![Type::Str], Type::Bool),
+                    "басталады" => (LibOp::StrStartsWith, vec![Type::Str], Type::Bool),
+                    "аяқталады" => (LibOp::StrEndsWith, vec![Type::Str], Type::Bool),
+                    "бас_әріп" => (LibOp::StrUpper, vec![], Type::Str),
+                    "кіші_әріп" => (LibOp::StrLower, vec![], Type::Str),
+                    "кесінді" => (LibOp::StrSlice, vec![Type::Int, Type::Int], Type::Str),
+                    "тазала" => (LibOp::StrTrim, vec![], Type::Str),
+                    "орны" => (LibOp::StrFind, vec![Type::Str], Type::Int),
+                    _ => {
+                        self.check_all(args, scope);
+                        let hint = did_you_mean(name, STR_METHODS);
+                        return self.fail(
+                            ErrorKind::Type,
+                            format!("мәтінде '{name}' әдісі жоқ{hint}"),
+                            span,
+                        );
+                    }
+                };
+                self.lib_method(object, name, op, params, ret, args, scope, span)
             }
             Type::Error => {
                 self.check_all(args, scope);
@@ -1511,6 +2141,8 @@ impl Checker {
         match object.ty.clone() {
             Type::Object(class) => {
                 if let Some(field) = self.members[class.0].fields.get(name).copied() {
+                    let owner = self.members[class.0].field_owner[field.0];
+                    self.check_private(owner, name, span);
                     let ty = self.module.classes[class.0].fields[field.0].ty.clone();
                     let kind = ExprKind::Field {
                         object: Box::new(object),
@@ -1518,26 +2150,205 @@ impl Checker {
                     };
                     return mk(kind, ty, span);
                 }
-                if let Some(method) = self.members[class.0].methods.get(name).copied() {
-                    let ty = Type::Function(self.sigs[method.0].fn_type());
+                if let Some((sig, method)) = self.find_method(class, name, span) {
+                    let ty = Type::Function(sig.fn_type());
                     let kind = ExprKind::Method {
                         object: Box::new(object),
+                        name: name.to_string(),
                         method,
                     };
                     return mk(kind, ty, span);
                 }
+                let hint = self.member_hint(class, name);
                 let message = format!(
-                    "'{}' сыныбында '{name}' мүшесі жоқ",
+                    "'{}' сыныбында '{name}' мүшесі жоқ{hint}",
                     self.module.classes[class.0].name
                 );
                 self.fail(ErrorKind::Type, message, span)
             }
+            // `Сынып.әдіс` of an `ортақ` method: a function value.
+            Type::Class(class) => match self.find_static(class, name, span) {
+                Some(func) => {
+                    let ty = Type::Function(self.sigs[func.0].fn_type());
+                    mk(ExprKind::Function(func), ty, span)
+                }
+                None => {
+                    let message = format!(
+                        "'{}' сыныбында '{name}' ортақ әдісі жоқ",
+                        self.module.classes[class.0].name
+                    );
+                    self.fail(ErrorKind::Type, message, span)
+                }
+            },
             Type::Error => error_expr(span),
             other => {
                 let message = format!("{} түрінде '{name}' мүшесі жоқ", self.show(&other));
                 self.fail(ErrorKind::Type, message, span)
             }
         }
+    }
+
+    /// `value` fits where `target` is expected (see `assignable`), objects of a subclass or
+    /// of a class implementing an interface included.
+    fn fits(&self, value: &Type, target: &Type, widen: bool) -> bool {
+        match (value, target) {
+            (Type::Object(a), Type::Object(b)) => self.is_subtype(*a, *b),
+            _ => assignable(value, target, widen),
+        }
+    }
+
+    /// The common type of two list (or dictionary) elements: for objects of different
+    /// classes, their nearest common ancestor.
+    fn join_types(&self, a: &Type, b: &Type) -> Option<Type> {
+        if let (Type::Object(x), Type::Object(y)) = (a, b) {
+            let mut current = Some(*x);
+            while let Some(class) = current {
+                if self.is_subtype(*y, class) {
+                    return Some(Type::Object(class));
+                }
+                current = self.members[class.0].parent;
+            }
+            return None;
+        }
+        join(a, b)
+    }
+
+    /// Two object types where one is a subtype of the other (they can be compared).
+    fn related(&self, a: &Type, b: &Type) -> bool {
+        match (a, b) {
+            (Type::Object(x), Type::Object(y)) => {
+                self.is_subtype(*x, *y) || self.is_subtype(*y, *x)
+            }
+            _ => false,
+        }
+    }
+
+    /// `негіз(...)` (in a constructor) or `негіз.method(...)` (in a method or constructor).
+    fn super_call(
+        &mut self,
+        method: Option<&str>,
+        args: &[ast::Expr],
+        scope: &Scope,
+        span: Span,
+    ) -> Expr {
+        let class = self.class_context();
+        let parent = class.and_then(|c| self.members[c.0].parent);
+        let (Some(class), Some(parent), Some(this)) = (class, parent, scope.lookup(THIS)) else {
+            self.check_all(args, scope);
+            return self.fail(ErrorKind::Type, "бұл сыныпта ата сынып жоқ", span);
+        };
+        let in_constructor = self
+            .fn_stack
+            .last()
+            .is_some_and(|f| self.module.functions[f.0].kind == FnKind::Constructor(class));
+        let func = match method {
+            None if !in_constructor => {
+                self.check_all(args, scope);
+                return self.fail(
+                    ErrorKind::Type,
+                    "негіз(...) тек конструктордың ішінде шақырылады",
+                    span,
+                );
+            }
+            None => self.members[parent.0].constructor,
+            Some(name) => self.members[parent.0].methods.get(name).copied(),
+        };
+        let Some(func) = func else {
+            self.check_all(args, scope);
+            let what = method.unwrap_or("конструктор");
+            let message = format!(
+                "'{}' сыныбында '{what}' жоқ",
+                self.module.classes[parent.0].name
+            );
+            return self.fail(ErrorKind::Type, message, span);
+        };
+        let sig = self.sigs[func.0].clone();
+        let mut values = vec![self.binding_expr(this, span)];
+        values.extend(self.check_args(&sig, args, scope, span));
+        let kind = ExprKind::Call { func, args: values };
+        mk(kind, sig.ret.unwrap_or(Type::Null), span)
+    }
+
+    /// A hint for a member name that a class does not have.
+    fn member_hint(&self, class: ClassId, name: &str) -> String {
+        let members = &self.members[class.0];
+        let names = members
+            .fields
+            .keys()
+            .chain(members.methods.keys())
+            .chain(members.abstract_methods.keys())
+            .map(String::as_str);
+        did_you_mean(name, names)
+    }
+
+    /// A method of a class or interface: its signature and, for a class, the function its
+    /// objects run unless a subclass overrides it.
+    fn find_method(
+        &mut self,
+        class: ClassId,
+        name: &str,
+        span: Span,
+    ) -> Option<(Sig, Option<FnId>)> {
+        if let Some(sig) = self.members[class.0].abstract_methods.get(name) {
+            return Some((sig.clone(), None));
+        }
+        let method = self.members[class.0].methods.get(name).copied()?;
+        if let FnKind::Method(owner) = self.module.functions[method.0].kind {
+            self.check_private(owner, name, span);
+        }
+        Some((self.sigs[method.0].clone(), Some(method)))
+    }
+
+    /// An `ортақ` method of the class or of its nearest ancestor that has one.
+    fn find_static(&mut self, class: ClassId, name: &str, span: Span) -> Option<FnId> {
+        let mut current = Some(class);
+        while let Some(c) = current {
+            if let Some(func) = self.members[c.0].statics.get(name).copied() {
+                self.check_private(c, name, span);
+                return Some(func);
+            }
+            current = self.members[c.0].parent;
+        }
+        None
+    }
+
+    /// A method of the standard library: `object.name(args)` with arguments of these types.
+    #[allow(clippy::too_many_arguments)]
+    fn lib_method(
+        &mut self,
+        object: Expr,
+        name: &str,
+        op: LibOp,
+        params: Vec<Type>,
+        ret: Type,
+        args: &[ast::Expr],
+        scope: &Scope,
+        span: Span,
+    ) -> Expr {
+        if !self.expect_arg_count(name, args.len(), params.len(), span) {
+            self.check_all(args, scope);
+            return error_expr(span);
+        }
+        let mut values = vec![object];
+        for (i, (arg, ty)) in args.iter().zip(&params).enumerate() {
+            let value = self.check_into(arg, scope, ty, false, || arg_label(name, i));
+            values.push(value);
+        }
+        mk(ExprKind::Lib { op, args: values }, ret, span)
+    }
+
+    /// Checks that a built-in function's argument is a number (`бүтін` or `бөлшек`).
+    fn expect_number(&mut self, name: &str, index: usize, arg: &Expr) -> bool {
+        if matches!(arg.ty, Type::Int | Type::Float | Type::Error) {
+            return true;
+        }
+        let message = format!(
+            "{}: сан күтілді, бірақ {} берілді",
+            arg_label(name, index),
+            self.show(&arg.ty)
+        );
+        self.report(ErrorKind::Type, message, arg.span);
+        false
     }
 
     fn builtin_call(
@@ -1551,19 +2362,95 @@ impl Checker {
         let mut args = self.check_all(args, scope);
         let count = args.len();
         match builtin {
-            Builtin::Print => mk(ExprKind::Print(args), Type::Null, span),
+            Builtin::Print => return mk(ExprKind::Print(args), Type::Null, span),
             Builtin::Read => {
                 if count > 1 {
                     let message =
                         format!("'{name}' ең көбі 1 аргумент күтеді, бірақ {count} берілді");
                     return self.fail(ErrorKind::Type, message, span);
                 }
-                mk(ExprKind::Read(args.pop().map(Box::new)), Type::Str, span)
+                return mk(ExprKind::Read(args.pop().map(Box::new)), Type::Str, span);
             }
-            _ if !self.expect_arg_count(name, count, 1, span) => error_expr(span),
+            _ => {}
+        }
+        let arity = builtin
+            .arity()
+            .expect("only жаз and оқы take any number of arguments");
+        if !self.expect_arg_count(name, count, arity, span) {
+            return error_expr(span);
+        }
+        // Built-ins with fixed argument types.
+        let typed = match builtin {
+            Builtin::IsInt => Some((LibOp::IsInt, vec![Type::Str], Type::Bool)),
+            Builtin::IsFloat => Some((LibOp::IsFloat, vec![Type::Str], Type::Bool)),
+            Builtin::Random => Some((LibOp::Random, vec![Type::Int, Type::Int], Type::Int)),
+            Builtin::Time => Some((LibOp::Time, vec![], Type::Int)),
+            Builtin::Sleep => Some((LibOp::Sleep, vec![Type::Int], Type::Null)),
+            Builtin::ReadFile => Some((LibOp::ReadFile, vec![Type::Str], Type::Str)),
+            Builtin::WriteFile => Some((LibOp::WriteFile, vec![Type::Str, Type::Str], Type::Null)),
+            Builtin::AppendFile => {
+                Some((LibOp::AppendFile, vec![Type::Str, Type::Str], Type::Null))
+            }
+            Builtin::FileExists => Some((LibOp::FileExists, vec![Type::Str], Type::Bool)),
+            _ => None,
+        };
+        if let Some((op, params, ret)) = typed {
+            let values = args
+                .into_iter()
+                .zip(&params)
+                .enumerate()
+                .map(|(i, (arg, ty))| self.coerce(arg, ty, false, || arg_label(name, i)))
+                .collect();
+            return mk(ExprKind::Lib { op, args: values }, ret, span);
+        }
+        // Numbers: integers in, an integer out where that makes sense.
+        let numeric = matches!(
+            builtin,
+            Builtin::Sqrt
+                | Builtin::Pow
+                | Builtin::Abs
+                | Builtin::Min
+                | Builtin::Max
+                | Builtin::Round
+        );
+        if numeric {
+            let mut ok = true;
+            for (i, arg) in args.iter().enumerate() {
+                ok &= self.expect_number(name, i, arg);
+            }
+            if !ok || args.iter().any(|a| matches!(a.ty, Type::Error)) {
+                return error_expr(span);
+            }
+            let all_int = args.iter().all(|a| matches!(a.ty, Type::Int));
+            let (op, ret) = match (builtin, all_int) {
+                (Builtin::Sqrt, _) => (LibOp::Sqrt, Type::Float),
+                (Builtin::Pow, true) => (LibOp::PowInt, Type::Int),
+                (Builtin::Pow, false) => (LibOp::PowFloat, Type::Float),
+                (Builtin::Abs, true) => (LibOp::AbsInt, Type::Int),
+                (Builtin::Abs, false) => (LibOp::AbsFloat, Type::Float),
+                (Builtin::Min, true) => (LibOp::MinInt, Type::Int),
+                (Builtin::Min, false) => (LibOp::MinFloat, Type::Float),
+                (Builtin::Max, true) => (LibOp::MaxInt, Type::Int),
+                (Builtin::Max, false) => (LibOp::MaxFloat, Type::Float),
+                // `дөңгелекте` of an integer is the integer itself.
+                (Builtin::Round, true) => return args.remove(0),
+                (Builtin::Round, false) => (LibOp::Round, Type::Int),
+                _ => unreachable!("numeric built-ins only"),
+            };
+            let values = if ret == Type::Float {
+                args.into_iter().map(int_to_float).collect()
+            } else {
+                args
+            };
+            return mk(ExprKind::Lib { op, args: values }, ret, span);
+        }
+        match builtin {
             Builtin::Len => {
                 let arg = args.remove(0);
-                if !matches!(arg.ty, Type::Str | Type::List(_) | Type::Error) {
+                if !matches!(
+                    arg.ty,
+                    Type::Str | Type::List(_) | Type::Dict(..) | Type::Error
+                ) {
                     let message = format!("{} түрінің ұзындығы жоқ", self.show(&arg.ty));
                     self.report(ErrorKind::Type, message, arg.span);
                 }
@@ -1626,6 +2513,7 @@ impl Checker {
                     span,
                 )
             }
+            _ => unreachable!("handled above"),
         }
     }
 
@@ -1668,12 +2556,14 @@ impl Checker {
                     (Type::Bool, Type::Bool) => Some(EqKind::Bool),
                     (Type::Str, Type::Str) => Some(EqKind::Str),
                     (Type::List(_), Type::List(_)) if same(&lt, &rt) => Some(EqKind::List),
+                    (Type::Dict(..), Type::Dict(..)) if same(&lt, &rt) => Some(EqKind::Dict),
                     (a, b)
                         if is_reference(a)
                             && is_reference(b)
                             && (same(a, b)
                                 || matches!(a, Type::Null)
-                                || matches!(b, Type::Null)) =>
+                                || matches!(b, Type::Null)
+                                || self.related(a, b)) =>
                     {
                         Some(EqKind::Ref)
                     }
@@ -1783,8 +2673,10 @@ fn local_id(var: VarRef) -> LocalId {
 /// Whether every path through `stmts` ends in `қайтар` (or never finishes).
 fn always_returns(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
-        StmtKind::Return(_) => true,
+        // An error leaves the function too (unless something catches it).
+        StmtKind::Return(_) | StmtKind::Throw(_) => true,
         StmtKind::Block(body) => always_returns(body),
+        StmtKind::Try { body, handler, .. } => always_returns(body) && always_returns(handler),
         StmtKind::If {
             then_branch,
             else_branch: Some(else_branch),
@@ -1801,6 +2693,7 @@ fn breaks(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
         StmtKind::Break => true,
         StmtKind::Block(body) => breaks(body),
+        StmtKind::Try { body, handler, .. } => breaks(body) || breaks(handler),
         StmtKind::If {
             then_branch,
             else_branch,

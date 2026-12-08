@@ -3,23 +3,31 @@
 //! An open-source programming language with Kazakh syntax.
 //!
 //! Pipeline: source → [`lexer`] → tokens → [`parser`] → [`ast`] → [`checker`] → [`ir`].
-//! The [`interpreter`] runs the AST of a checked program; native backends work from [`ir`].
-//! A native backend through LLVM is planned (see the roadmap in `README.md`).
+//! The [`interpreter`] runs the AST of a checked program; [`codegen_c`] turns [`ir`] into C
+//! for native executables. [`load`] reads a program of several files (`жүкте`).
 
 pub mod ast;
 pub mod checker;
 pub mod codegen_c;
 pub mod error;
+pub mod format;
 pub mod interpreter;
 pub mod ir;
+pub mod json;
 pub mod lexer;
+pub mod lsp;
 pub mod native;
 pub mod parser;
+pub mod repl;
 pub mod sha256;
+pub mod stdlib;
+pub mod suggest;
 pub mod token;
 pub mod value;
 
+use std::fs;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 pub use error::{ErrorKind, KzaError};
 
@@ -55,4 +63,163 @@ pub fn run_source(source: &str, out: &mut dyn Write) -> Result<(), KzaError> {
     let compiled =
         compile(source).map_err(|errors| errors.into_iter().next().expect("not empty"))?;
     interpreter::Interpreter::new(out).run(&compiled.program)
+}
+
+/// Like [`run_source`], with `оқы` reading lines from `input`.
+pub fn run_source_with_input(
+    source: &str,
+    out: &mut dyn Write,
+    input: &mut dyn std::io::BufRead,
+) -> Result<(), KzaError> {
+    let compiled =
+        compile(source).map_err(|errors| errors.into_iter().next().expect("not empty"))?;
+    interpreter::Interpreter::with_input(out, input).run(&compiled.program)
+}
+
+// ------------------------------------------------------------------ programs of several files
+
+/// One file of a program.
+pub struct SourceFile {
+    /// As error messages show it: the main file's path as given, the others joined to the
+    /// directory of the file that uses them.
+    pub path: String,
+    pub text: String,
+}
+
+/// The files of a program: the main file first, then every file it uses (`жүкте`), in
+/// the order they were loaded. A span's `file` is an index into `files`.
+pub struct Sources {
+    pub files: Vec<SourceFile>,
+}
+
+impl Sources {
+    pub fn single(path: &str, text: &str) -> Sources {
+        Sources {
+            files: vec![SourceFile {
+                path: path.to_string(),
+                text: text.to_string(),
+            }],
+        }
+    }
+
+    /// The error as `kzrunb` prints it, with the line of the file it is in.
+    pub fn render(&self, error: &KzaError, color: bool) -> String {
+        let file = self.files.get(error.span.file).unwrap_or(&self.files[0]);
+        error.render(&file.text, &file.path, color)
+    }
+}
+
+/// Reads a program: `text` is the file at `path`. Each `жүкте "файл.kza";` at its top
+/// level (and at the top level of the files it uses) is replaced by the statements of that
+/// file, found next to the file that names it. A file is loaded once, however many files
+/// use it; a file that uses itself, directly or not, is an error.
+pub fn load(path: &str, text: &str) -> (Sources, Result<ast::Program, Vec<KzaError>>) {
+    let mut loader = Loader {
+        sources: Sources::single(path, text),
+        loaded: Vec::new(),
+        loading: Vec::new(),
+        errors: Vec::new(),
+    };
+    let program = match parse_file(text, 0) {
+        Ok(program) => program,
+        Err(error) => return (loader.sources, Err(vec![error])),
+    };
+    if let Ok(canonical) = fs::canonicalize(path) {
+        loader.loaded.push(canonical.clone());
+        loader.loading.push(canonical);
+    }
+    let dir = Path::new(path)
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let program = loader.expand(program, &dir);
+    let result = if loader.errors.is_empty() {
+        Ok(program)
+    } else {
+        Err(loader.errors)
+    };
+    (loader.sources, result)
+}
+
+/// [`load`], then the checks: what running or building a program file needs.
+pub fn compile_program(path: &str, text: &str) -> (Sources, Result<Compiled, Vec<KzaError>>) {
+    let (sources, program) = load(path, text);
+    let result = program.and_then(|program| {
+        let module = checker::check(&program)?;
+        Ok(Compiled { program, module })
+    });
+    (sources, result)
+}
+
+fn parse_file(text: &str, file: usize) -> Result<ast::Program, KzaError> {
+    let in_file = |mut error: KzaError| {
+        error.span.file = file;
+        error
+    };
+    let mut tokens = lexer::tokenize(text).map_err(in_file)?;
+    for token in &mut tokens {
+        token.span.file = file;
+        token.end.file = file;
+    }
+    parser::Parser::new(tokens).parse_program().map_err(in_file)
+}
+
+struct Loader {
+    sources: Sources,
+    /// Every file loaded so far (canonical paths).
+    loaded: Vec<PathBuf>,
+    /// The files whose `жүкте` lines are being followed now.
+    loading: Vec<PathBuf>,
+    errors: Vec<KzaError>,
+}
+
+impl Loader {
+    fn expand(&mut self, program: ast::Program, dir: &Path) -> ast::Program {
+        let mut statements = Vec::new();
+        for stmt in program {
+            let ast::StmtKind::Use(name) = &stmt.kind else {
+                statements.push(stmt);
+                continue;
+            };
+            let path = dir.join(name);
+            let fail = |message: String| KzaError::new(ErrorKind::Name, message, stmt.span);
+            let Ok(canonical) = fs::canonicalize(&path) else {
+                self.errors.push(fail(format!("'{name}' файлы табылмады")));
+                continue;
+            };
+            if self.loading.contains(&canonical) {
+                let message = format!("'{name}' файлы өзін-өзі қолданады (тұйық қолдану)");
+                self.errors.push(fail(message));
+                continue;
+            }
+            if self.loaded.contains(&canonical) {
+                continue;
+            }
+            self.loaded.push(canonical.clone());
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(_) => {
+                    let message = format!("'{name}' файлын оқу мүмкін болмады");
+                    self.errors.push(fail(message));
+                    continue;
+                }
+            };
+            let file = self.sources.files.len();
+            self.sources.files.push(SourceFile {
+                path: path.display().to_string(),
+                text: text.clone(),
+            });
+            match parse_file(&text, file) {
+                Ok(program) => {
+                    self.loading.push(canonical);
+                    let sub_dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+                    let expanded = self.expand(program, &sub_dir);
+                    self.loading.pop();
+                    statements.extend(expanded);
+                }
+                Err(error) => self.errors.push(error),
+            }
+        }
+        statements
+    }
 }
