@@ -7,3 +7,4 @@
 *.png binary
 *.vsix binary
 *.wasm binary
+*.bin binary

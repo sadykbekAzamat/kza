@@ -1331,3 +1331,152 @@ fn emit_c_writes_the_c_program() {
         .clone()
         .all(|l| l.is_ascii() || l.contains("/*")));
 }
+
+/// The font has two readers, `src/ui/font.rs` and `runtime/kza_font.c`: every glyph's outline
+/// and width, the map of characters and the width of text must come out the same.
+#[test]
+fn the_font_reads_the_same_in_rust_and_c() {
+    use kza::ui::font::{self, font};
+
+    const FNV: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(PRIME);
+    let texts = [
+        "Сәлем, әлем!",
+        "ӘәҒғҚқҢңӨөҰұҮүҺһІі",
+        "KZA 0.7 — «тіл»\tжәне\nекінші жол",
+        "",
+        "→ жоқ таңба",
+    ];
+    let sizes = [13.0, 16.5, 32.0, 0.1];
+
+    let mut expected = String::new();
+    for bold in [false, true] {
+        let f = font().face(bold);
+        expected += &format!(
+            "face {} {} {} {} {} {}\n",
+            f.units_per_em,
+            f.ascender,
+            f.descender,
+            f.line_gap,
+            f.glyph_count(),
+            bold as u8
+        );
+        for g in 0..f.glyph_count() as u16 {
+            let outline = f.outline(g);
+            let mut h = FNV;
+            let mut end = 0;
+            for p in outline.iter().flatten() {
+                h = mix(
+                    mix(mix(h, p.x as u32 as u64), p.y as u32 as u64),
+                    p.on as u64,
+                );
+            }
+            for c in &outline {
+                end += c.len();
+                h = mix(h, (end - 1) as u64);
+            }
+            let points: usize = outline.iter().map(Vec::len).sum();
+            expected += &format!("{g} {} {} {points} {h:016x}\n", f.advance(g), outline.len());
+        }
+        let mut map = FNV;
+        for c in 0..0x2200u32 {
+            map = mix(map, char::from_u32(c).map_or(0, |c| f.glyph(c)) as u64);
+        }
+        expected += &format!("map {map:016x}\n");
+        expected += &format!("line {:.17e}\n", f.line_height(16.5));
+    }
+    for text in texts {
+        for size in sizes {
+            expected += &format!(
+                "{:.17e} {:.17e}\n",
+                font::text_width(text, size, false),
+                font::text_width(text, size, true)
+            );
+        }
+    }
+    expected += &format!("notice {}\n", font().notice.len());
+
+    let c_string = |text: &str| -> String {
+        let escaped: String = text.bytes().map(|b| format!("\\{b:03o}")).collect();
+        format!("\"{escaped}\", {}", text.len())
+    };
+    let mut main = String::from(
+        "int main(void) {\n  int b, g, i;\n  for (b = 0; b < 2; b++) {\n\
+         const kza_face *f = kza_font_face(b);\n  uint64_t map = FNV;\n  uint32_t c;\n\
+         printf(\"face %d %d %d %d %d %d\\n\", f->units_per_em, f->ascender, f->descender,\n\
+           f->line_gap, f->glyph_count, b);\n\
+         for (g = 0; g < f->glyph_count; g++) {\n\
+           int nc, np;\n    uint64_t h = FNV;\n\
+           kza_glyph_point *pts;\n    int *ends;\n\
+           kza_font_outline_size(f, g, &nc, &np);\n\
+           pts = malloc(sizeof *pts * (size_t)(np ? np : 1));\n\
+           ends = malloc(sizeof *ends * (size_t)(nc ? nc : 1));\n\
+           kza_font_outline(f, g, pts, ends);\n\
+           for (i = 0; i < np; i++) h = MIX(MIX(MIX(h, (uint32_t)pts[i].x), (uint32_t)pts[i].y), (uint64_t)pts[i].on);\n\
+           for (i = 0; i < nc; i++) h = MIX(h, (uint64_t)ends[i]);\n\
+           printf(\"%d %d %d %d %016llx\\n\", g, kza_font_advance(f, g), nc, np, (unsigned long long)h);\n\
+           free(pts);\n    free(ends);\n  }\n\
+         for (c = 0; c < 0x2200; c++) map = MIX(map, (uint64_t)((c >= 0xD800 && c < 0xE000) ? 0 : kza_font_glyph(f, c)));\n\
+         printf(\"map %016llx\\n\", (unsigned long long)map);\n\
+         printf(\"line %.17e\\n\", kza_font_line_height(f, 16.5));\n  }\n",
+    );
+    for text in texts {
+        for size in sizes {
+            main += &format!(
+                "  printf(\"%.17e %.17e\\n\", kza_text_width({t}, {size:?}, 0), kza_text_width({t}, {size:?}, 1));\n",
+                t = c_string(text)
+            );
+        }
+    }
+    main += "  kza_font_init();\n  printf(\"notice %lld\\n\", (long long)kza_font_notice_len);\n  return 0;\n}\n";
+    let program = format!(
+        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+         #define FNV UINT64_C(0xcbf29ce484222325)\n\
+         #define MIX(h, v) (((h) ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))\n{}{}{}",
+        font::c_array(),
+        font::C_SOURCE,
+        main
+    );
+
+    let Some(compiler) = kza::native::find_c_compiler() else {
+        assert!(
+            env::var_os("KZA_REQUIRE_CC").is_none(),
+            "no C compiler found"
+        );
+        eprintln!("skipped: no C compiler");
+        return;
+    };
+    let dir = work_dir().join("font");
+    fs::create_dir_all(&dir).unwrap();
+    let c_file = dir.join("font.c");
+    fs::write(&c_file, program).unwrap();
+    let exe = dir.join(if cfg!(windows) { "font.exe" } else { "font" });
+    kza::native::compile_c(&compiler, &c_file, None, &exe).unwrap();
+    let result = outcome(&mut Command::new(&exe));
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    // C writes `2.2e+01` (`2.2e+001` on Windows), Rust `2.2e1`: compare the numbers as Rust
+    // writes them, digit for digit.
+    let normalise = |s: &str| -> String {
+        s.lines()
+            .map(|line| {
+                line.split(' ')
+                    .map(|word| match word.parse::<f64>() {
+                        Ok(v) if word.contains('e') => format!("{v:.17e}"),
+                        _ => word.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for (n, (c_line, rust_line)) in normalise(&result.stdout)
+        .lines()
+        .zip(normalise(&expected).lines())
+        .enumerate()
+    {
+        assert_eq!(c_line, rust_line, "line {}", n + 1);
+    }
+    assert_eq!(result.stdout.lines().count(), expected.lines().count());
+}

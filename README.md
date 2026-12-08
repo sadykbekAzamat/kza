@@ -181,6 +181,7 @@ standard input and output); point your editor's LSP client at it for `.kza` file
 | `kzrunb repl` (or `kzrunb` alone in a terminal) | Type KZA a line at a time; values are shown |
 | `kzrunb fmt file.kza`    | Put a program in the standard layout (`--check` only checks) |
 | `kzrunb lsp`             | Language server for editors                           |
+| `kzrunb licenses`        | The licences of KZA and of its font (Noto Sans, SIL Open Font License) |
 | `kzrunb --version`       | Show the version                                      |
 
 ## A tour of the language

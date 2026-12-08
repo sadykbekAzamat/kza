@@ -30,6 +30,7 @@ COMMANDS:
     setup              Download Zig (~50 MB, once): builds for every system, no C compiler needed
     ast <file.kza>     Print the syntax tree (for compiler development)
     ir <file.kza>      Print the typed intermediate representation (for compiler development)
+    licenses           Show the licences of KZA and of the font programs draw text with
     help               Show this message
     --version, -V      Show the version
 
@@ -57,6 +58,14 @@ fn main() -> ExitCode {
         Some("ir") => with_file(arg(1), "ir", cmd_ir),
         Some("build") => cmd_build(&args[1..]),
         Some("setup") => cmd_setup(),
+        Some("licenses" | "licences") => {
+            println!(
+                "{}\n----------------------------------------------------------------------\n\n{}",
+                include_str!("../LICENSE").trim_end(),
+                kza::ui::font::font().notice.trim_end()
+            );
+            0
+        }
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("lsp") => match kza::lsp::serve(io::stdin().lock(), io::stdout().lock()) {
             Ok(()) => 0,

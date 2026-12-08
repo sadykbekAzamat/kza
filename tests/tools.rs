@@ -67,3 +67,18 @@ fn fmt_rewrites_and_checks_files() {
     let (out, _, code) = kzrunb(&["fmt", "--check", path], "");
     assert_eq!((out.as_str(), code), ("", 0));
 }
+
+/// The font programs draw text with is under the SIL Open Font License, which must travel
+/// with it: `kzrunb licenses` prints it after KZA's own licence.
+#[test]
+fn licenses_include_the_font() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_kzrunb"))
+        .arg("licenses")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("MIT License"), "{text}");
+    assert!(text.contains("The Noto Project Authors"));
+    assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+}

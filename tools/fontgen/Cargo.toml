@@ -1,0 +1,12 @@
+[package]
+name = "kza-fontgen"
+version = "0.1.0"
+edition = "2021"
+description = "Makes runtime/kza_font.bin, KZA's font, from Noto Sans"
+license = "MIT"
+publish = false
+
+# Its own workspace: a tool run by hand, not part of the kza package.
+[workspace]
+
+[dependencies]

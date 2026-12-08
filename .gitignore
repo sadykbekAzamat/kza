@@ -10,3 +10,6 @@ node_modules/
 # Playground build output
 /playground/target
 /playground/dist
+
+# Tools with their own Cargo workspace
+/tools/fontgen/target

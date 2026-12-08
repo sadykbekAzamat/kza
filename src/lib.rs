@@ -23,6 +23,7 @@ pub mod sha256;
 pub mod stdlib;
 pub mod suggest;
 pub mod token;
+pub mod ui;
 pub mod value;
 
 use std::fs;

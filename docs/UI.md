@@ -1,0 +1,220 @@
+# KZA graphics and UI — design (KZA 0.7)
+
+Status: design, December 2026. Names in Kazakh are preliminary until 0.7.0 is released.
+
+KZA programs today write text to a console. 0.7 lets them open a window, draw, read the mouse
+and the keyboard, and build real applications from buttons, labels and text fields: a
+calculator, a form, a drawing program, a game. The same program must run, and look the same,
+in `kzrunb run`, as a native executable on Windows and macOS, and in the playground.
+
+## Principles
+
+1. **Two levels.**
+   - **Drawing** (*сурет*): a window, shapes, text, the mouse, the keyboard and a frame loop.
+     These are built-in functions, like `жаз` and `түбір`: the checker, the interpreter and the
+     C runtime each implement them.
+   - **Widgets** (*басқару элементтері*): buttons, labels, text fields, check boxes, sliders,
+     lists, rows, columns and grids. They are written **in KZA**, on top of the drawing level,
+     in a library built into `kzrunb`: one implementation for all three ways of running a
+     program, and one that students can read.
+2. **One picture everywhere.** KZA draws every pixel itself into a framebuffer, with the same
+   integer algorithms written twice (Rust for the interpreter and the playground, C for
+   executables). The system only shows the buffer and reports input. So a frame is the same
+   bytes in `kzrunb run`, in a `.exe` and in the browser, and tests compare hashes of frames.
+3. **No dependencies.** `kzrunb` stays a Rust program without crates, and executables need no
+   libraries that the system does not have. System libraries are loaded at run time
+   (`dlopen`/`GetProcAddress`), so Zig can still cross-compile a Windows `.exe` on a Mac and a
+   macOS program on Windows.
+4. **Console programs do not change.** The UI runtime and the font are compiled into an
+   executable only when the program calls a drawing function.
+
+## Level 1: drawing
+
+### Window and frames
+
+| Function | Meaning |
+|---|---|
+| `терезе(ені, биіктігі, атауы)` | Opens the window: width and height in points, title. A second call is an error. |
+| `терезе_ашық_па(): логикалық` | `ақиқат` until the user closes the window (or `терезе_жап()`). |
+| `кадр()` | Shows what was drawn, waits for the next frame (60 per second), reads the input. For animation and games. |
+| `оқиға_күт()` | Shows what was drawn and sleeps until something happens (a click, a key, a resize). For applications: no CPU while idle. |
+| `терезе_жап()` | Closes the window. |
+| `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | The current size in points; the user may resize the window. |
+
+A program draws a frame, then calls `кадр()` or `оқиға_күт()`:
+
+```kza
+терезе(400, 300, "Шар");
+айнымалы х = 0.0;
+әзірге терезе_ашық_па() {
+    фон("ақ");
+    шеңбер(х, 150, 30, "#e53935");
+    х = х + 2;
+    егер х > 430 { х = -30.0; }
+    кадр();
+}
+```
+
+Drawing happens on the next frame's buffer; nothing is shown until `кадр()`/`оқиға_күт()`.
+When the program ends with the window open, the window stays until the user closes it (like
+a console program that waits for Enter when double-clicked).
+
+### Shapes and text
+
+Coordinates and sizes are numbers in **points** (`бөлшек`; integers are widened), with
+(0, 0) at the top left. On a Retina or high-DPI screen one point is several pixels; KZA scales.
+
+| Function | Draws |
+|---|---|
+| `фон(түс)` | Fills the whole window. |
+| `тіктөртбұрыш(х, у, ені, биіктігі, түс)` | A filled rectangle; with a 6th argument `радиус`, rounded corners. |
+| `жиек(х, у, ені, биіктігі, қалыңдық, түс)` | A rectangle's outline; with `радиус`, rounded. |
+| `шеңбер(х, у, радиус, түс)` | A filled circle centred at (х, у). |
+| `сызық(х1, у1, х2, у2, қалыңдық, түс)` | A line with round ends. |
+| `мәтін_сал(мәтін, х, у, өлшем, түс)` | Text, its top left corner at (х, у), `өлшем` points high; a 6th argument `ақиқат` makes it bold. |
+| `мәтін_ені(мәтін, өлшем): бөлшек` | The width the text would take (bold: a 3rd argument `ақиқат`). |
+
+Edges are anti-aliased. Colours (`түс`) are text:
+- `"#rrggbb"`, or `"#rrggbbaa"` with transparency;
+- a name: `қара`, `ақ`, `сұр`, `қызыл`, `қызғылт сары` (orange), `сары`, `жасыл`, `көгілдір`
+  (sky blue), `көк` (blue), `күлгін` (purple), `қызғылт` (pink), `қоңыр` (brown);
+- `түс(қызыл, жасыл, көк)` and `түс(қызыл, жасыл, көк, мөлдірлік)`: numbers 0–255 →
+  `"#rrggbb"` / `"#rrggbbaa"`.
+
+An invalid colour is a run-time error.
+
+### Input
+
+Input is read once per frame, by `кадр()`/`оқиға_күт()`; between two of them the answers do
+not change.
+
+| Function | Answer |
+|---|---|
+| `тінтуір_х(): бөлшек`, `тінтуір_у(): бөлшек` | Where the mouse is, in points. |
+| `тінтуір_басулы(): логикалық` | The left button is held down. |
+| `тінтуір_басылды(): логикалық` | It was pressed during the last frame. |
+| `тінтуір_жіберілді(): логикалық` | It was released during the last frame (a click ends here). |
+| `айналдыру(): бөлшек` | How far the wheel or the touchpad scrolled during the last frame. |
+| `перне_басулы(перне: мәтін): логикалық` | The key is held down. |
+| `перне_басылды(перне: мәтін): логикалық` | It was pressed during the last frame. |
+| `енгізілген_мәтін(): мәтін` | Text typed during the last frame, in any keyboard layout (Kazakh too). |
+
+Keys are named in Kazakh or English: `"сол"`/`"left"`, `"оң"`/`"right"`, `"жоғары"`/`"up"`,
+`"төмен"`/`"down"`, `"бос орын"`/`"space"`, `"енгізу"`/`"enter"`, `"шығу"`/`"escape"`,
+`"өшіру"`/`"backspace"`, `"жою"`/`"delete"`, `"tab"`, `"shift"`, `"ctrl"`, letters `"a"`–`"z"`
+(the key's place on a Latin keyboard) and digits `"0"`–`"9"`. An unknown name is an error.
+
+On a touch screen (the playground on a phone) a finger is the mouse.
+
+## Level 2: widgets
+
+A library written in KZA, loaded with `жүкте "@терезе";` (the `@` marks a library built into
+`kzrunb`). It builds on level 1 and adds classes:
+
+| Class | What it is |
+|---|---|
+| `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme and main loop (`.іске_қос()`). |
+| `Жазу(мәтін)` | A label. |
+| `Батырма(мәтін, басқанда)` | A button; `басқанда` is a function called on a click. |
+| `Өріс(кеңес)` | A one-line text field: a cursor, selection, typing in any layout, Backspace, arrows. |
+| `Құсбелгі(мәтін, мәні)` | A check box. |
+| `Жүгірткі(ең_кіші, ең_үлкен, мәні)` | A slider. |
+| `ТаңдауТізімі(тізім)` | A list to choose from. |
+| `Қатар`, `Баған`, `Тор(бағандар)` | Layout: a row, a column, a grid, with spacing and padding. |
+
+Focus moves with Tab, Enter presses the focused button, the theme is light or dark. The
+library redraws only after an event (it uses `оқиға_күт()`), so an application costs no CPU
+while nobody touches it.
+
+```kza
+жүкте "@терезе";
+
+тұрақты қосымша = жаңа Қосымша("Калькулятор", 320, 440);
+тұрақты экран = жаңа Жазу("0");
+тұрақты тор = жаңа Тор(4);
+үшін белгі ішінде ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
+    тор.қос(жаңа Батырма(белгі, функция() { басу(белгі); }));
+}
+қосымша.қос(жаңа Баған([экран, тор]));
+қосымша.іске_қос();
+```
+
+**Language change for widgets:** anonymous functions — `функция(параметрлер): R { ... }`
+as an expression, a closure like a nested named function. KZA has only named functions
+today. They come with the widget library (subtask 21.8), in the checker, the interpreter and
+the C generator.
+
+## Text
+
+- **Font:** Noto Sans 2.015 (SIL Open Font License 1.1, © The Noto Project Authors), Regular
+  and Bold. It has every Kazakh letter (Ә Ғ Қ Ң Ө Ұ Ү Һ І), the rest of Cyrillic, Latin and
+  punctuation. The licence travels inside the font file and `kzrunb licenses` prints it.
+- **Subset and format:** `tools/fontgen` keeps 597 glyphs in each face (ASCII, Latin-1,
+  Latin Extended-A for the Kazakh Latin alphabet, all of Cyrillic, punctuation such as
+  « » — … № ₸), flattens composite glyphs and writes outlines (TrueType quadratic curves),
+  advance widths and the character map into `runtime/kza_font.bin` (129 KB with the
+  licence). `src/ui/font.rs` reads it in `kzrunb` and the playground, `runtime/kza_font.c`
+  in executables, which carry it only when they draw text. No TrueType parsing at run time.
+- **Width:** `мәтін_ені` adds the glyphs' advance widths in font units (a tab is four spaces,
+  `\n` starts a new line: the widest line counts) and scales once:
+  `units × size / units_per_em`. There is no kerning.
+- **Rasterizing:** at run time, for any size: outlines → line segments → signed-area
+  coverage accumulation in integers, the same algorithm in Rust and C. Glyphs are cached
+  per size. Characters outside the subset are drawn as a box.
+
+## Renderer
+
+- The framebuffer is 32-bit `0xAARRGGBB`, opaque, `ені × масштаб` by `биіктігі × масштаб`
+  pixels (scale 1, 1.5, 2, … from the screen).
+- Coordinates become fixed-point integers once: `floor(х × масштаб × 16 + 0.5)` (1/16 pixel).
+  After that every step is integer arithmetic. C is compiled with `-ffp-contract=off` so
+  that the one floating-point step is the same as in Rust (no fused multiply-add).
+- Anti-aliasing: shapes by exact coverage in 1/16-pixel units, text by area coverage;
+  blending `(src × a + dst × (255 − a) + 127) / 255` per channel.
+- Rust and C implementations are compared by the tests pixel for pixel (frame hashes).
+
+## Platforms
+
+| Where | Window | Checked in 21.1 |
+|---|---|---|
+| macOS | Cocoa through the Objective-C runtime (`objc_msgSend`), AppKit and CoreGraphics opened with `dlopen`; the frame is a `CGImage` set as the view layer's contents; Retina scale from `backingScaleFactor`. | A window with an animated framebuffer: C built with clang and with `zig cc` for arm64 and x86_64 (no `-framework` flags; links only `libSystem`), and Rust with the program on a worker thread and the window on the main thread. |
+| Windows | Win32 + GDI: `StretchDIBits`; per-monitor DPI (v2); text input from `WM_CHAR` (UTF-16 → UTF-8). A program that draws is built for the GUI subsystem: no console window. | Built with `zig cc` for x64 and arm64, console and GUI subsystem, `-Wall -Wextra` clean. Runs in CI (21.6). |
+| Playground | The page gives the worker an `OffscreenCanvas`; the interpreter (WebAssembly) puts each frame on it. Input reaches the running program through a `SharedArrayBuffer`, which needs cross-origin isolation: GitHub Pages cannot send the COOP/COEP headers, so a small service worker adds them. Without isolation, programs draw but get no input, and the page says so. | — (21.7) |
+| Linux | X11, spoken over the X socket directly (the Linux `kzrunb` is a static musl program and cannot load `libX11`). Until 21.10, drawing on Linux is a clear error. | — (21.10) |
+
+### The interpreter's threads
+
+`kzrunb run` already runs the program on its own thread with a large stack. With a window,
+the main thread becomes the window's: macOS allows windows only there. The program thread
+asks for a window, sends each frame and gets the input back over channels; it waits while the
+main thread shows the frame. The REPL does not open windows (an error says so).
+
+## Testing
+
+- **Without a window:** `KZA_UI_HEADLESS=<file>` runs a program with an invisible window of
+  the requested size and scale 1. The file is a script of input, one event per line, by
+  frame number, for example:
+
+  ```text
+  3 тінтуір 120 40
+  3 басу
+  4 жіберу
+  6 мәтін Сәлем
+  7 перне енгізу
+  20 жабу
+  ```
+
+  `KZA_UI_TRACE=1` prints `кадр <n> <hash>` (FNV-1a of the frame) to standard error after
+  each frame; `KZA_UI_DUMP=<dir>` writes frames as `.ppm`.
+- **Interpreter = executable:** `tests/native.rs` runs UI programs both ways headless and
+  compares the output, the frame hashes and the exit code, as for console programs.
+- **Real windows:** `KZA_UI_FRAMES=<n>` closes the window after `n` frames; checks with real
+  windows on a developer's Mac or in CI use it, and test windows do not take the focus.
+- **Speed:** an idle application (`оқиға_күт()`) must use no CPU; a 60-frame animation of a
+  640×480 window must keep up on CI machines.
+
+## Subtasks
+
+See `PLAN.md`, stage 21: 21.2 font, 21.3 renderer, 21.4 language, 21.5 macOS, 21.6
+Windows, 21.7 playground, 21.8 widgets (and anonymous functions), 21.9 examples and
+lessons, 21.10 Linux, 21.11 release 0.7.0.
