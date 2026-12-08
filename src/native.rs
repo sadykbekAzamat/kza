@@ -239,7 +239,12 @@ pub fn compile_c(
                 .arg(format!("/Fe{}", output.display()));
         }
         Compiler::C { msvc: false, .. } => {
-            command.args(["-O2", "-w", "-o"]).arg(output).arg(c_file);
+            // -ffp-contract=off: no fused multiply-add, so that floating-point results are the
+            // interpreter's (the renderer depends on it, docs/UI.md).
+            command
+                .args(["-O2", "-w", "-ffp-contract=off", "-o"])
+                .arg(output)
+                .arg(c_file);
             if !cfg!(windows) {
                 command.arg("-lm");
             }
@@ -251,7 +256,7 @@ pub fn compile_c(
             }
             // -s: no debug symbols (a Linux program shrinks from 1.4 MB to 30 KB).
             command
-                .args(["-O2", "-w", "-s", "-o"])
+                .args(["-O2", "-w", "-s", "-ffp-contract=off", "-o"])
                 .arg(output)
                 .arg(c_file);
             if let Some(resources) = resources {

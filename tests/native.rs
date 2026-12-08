@@ -1480,3 +1480,220 @@ fn the_font_reads_the_same_in_rust_and_c() {
     }
     assert_eq!(result.stdout.lines().count(), expected.lines().count());
 }
+
+/// The renderer has two implementations, `src/ui/render.rs` and `runtime/kza_render.c`:
+/// after every drawing command, in every scene, the two pictures must be the same bytes.
+#[test]
+fn the_renderer_draws_the_same_in_rust_and_c() {
+    use kza::ui::font;
+    use kza::ui::render::{self, Canvas};
+
+    enum Cmd {
+        Clear(u32),
+        Rect(f64, f64, f64, f64, f64, u32),
+        Frame(f64, f64, f64, f64, f64, f64, u32),
+        Circle(f64, f64, f64, u32),
+        Line(f64, f64, f64, f64, f64, u32),
+        Text(String, f64, f64, f64, u32, bool),
+    }
+    use Cmd::*;
+    let col = |s: &str| render::parse_color(s).unwrap();
+    let demo = || {
+        vec![
+            Clear(col("#f5f6f8")),
+            Rect(20.0, 20.0, 380.0, 60.0, 12.0, col("#0b5370")),
+            Text(
+                "KZA — Қазақ тіліндегі UI".into(),
+                36.0,
+                36.0,
+                24.0,
+                col("ақ"),
+                true,
+            ),
+            Rect(20.0, 100.0, 120.0, 44.0, 8.0, col("көк")),
+            Frame(160.0, 100.0, 120.0, 44.0, 2.0, 8.0, col("#30363d")),
+            Text(
+                "Өріс: Әә Ғғ Ққ".into(),
+                170.0,
+                112.0,
+                14.0,
+                col("қара"),
+                false,
+            ),
+            Circle(340.0, 122.0, 22.0, col("қызыл")),
+            Circle(355.0, 135.0, 14.0, col("#43a04799")),
+            Line(20.0, 170.0, 200.0, 230.0, 6.0, col("күлгін")),
+            Line(220.0, 230.0, 400.0, 170.0, 1.0, col("қара")),
+            Text(
+                "Сәлем, әлем! №1 ₸500 «тырнақша»\tтаб\nекінші → жол".into(),
+                20.0,
+                250.0,
+                13.0,
+                col("#1f2328"),
+                false,
+            ),
+        ]
+    };
+    let edges = vec![
+        Clear(col("#ff000080")),
+        Rect(-10.0, -10.0, 30.0, 30.0, 5.0, col("көк")),
+        Rect(50.0, 5.0, -20.0, 10.0, 0.0, col("қара")),
+        Rect(-100.0, 40.0, 1e9, 3.3, 99.0, col("#20202040")),
+        Rect(60.25, 10.125, 0.5, 30.0, 0.0, col("қара")),
+        Frame(10.0, 60.0, 40.0, 20.0, 30.0, 4.0, col("жасыл")),
+        Frame(60.0, 60.0, 40.0, 20.0, 0.0, 0.0, col("қара")),
+        Frame(110.0, 55.5, 41.3, 22.7, 1.5, 50.0, col("қызғылт")),
+        Circle(20.0, 110.0, 0.0, col("қара")),
+        Circle(30.0, 110.0, -4.0, col("қара")),
+        Circle(-5.0, 120.0, 12.0, col("сары")),
+        Circle(50.0, 110.0, 0.3, col("қара")),
+        Line(70.0, 110.0, 70.0, 110.0, 8.0, col("қоңыр")),
+        Line(90.0, 100.0, 90.0, 140.0, 3.0, col("көгілдір")),
+        Line(100.0, 120.0, 180.0, 120.0, 0.0, col("қара")),
+        Line(100.0, 130.0, 180.0, 133.0, 40.0, col("#8e24aa80")),
+        Text("".into(), 5.0, 5.0, 12.0, col("қара"), false),
+        Text("тым кіші".into(), 5.0, 150.0, 0.0, col("қара"), false),
+        Text("5pt Ққ".into(), 5.0, 150.0, 5.0, col("қара"), false),
+        Text("Үлкен Ә".into(), -20.0, 120.0, 72.5, col("#1e88e580"), true),
+        Text("алыс".into(), 1e9, -1e9, 12.0, col("қара"), false),
+    ];
+    let mut every_char = String::new();
+    for (i, c) in (0x20u32..0x7F)
+        .chain(0xA0..0x180)
+        .chain(0x400..0x500)
+        .chain([0x2013, 0x2014, 0x2026, 0x20B8, 0x2116])
+        .filter_map(char::from_u32)
+        .enumerate()
+    {
+        every_char.push(c);
+        if i % 48 == 47 {
+            every_char.push('\n');
+        }
+    }
+    let glyphs = vec![
+        Clear(col("ақ")),
+        Text(every_char.clone(), 4.0, 4.0, 11.0, col("қара"), false),
+        Text(every_char.clone(), 4.0, 180.0, 13.5, col("қара"), true),
+    ];
+    let scenes: Vec<(f64, f64, f64, Vec<Cmd>)> = vec![
+        (420.0, 300.0, 1.0, demo()),
+        (420.0, 300.0, 1.5, demo()),
+        (420.0, 300.0, 2.0, demo()),
+        (200.0, 160.0, 1.25, edges),
+        (480.0, 400.0, 1.0, glyphs),
+    ];
+
+    let c_text = |text: &str| -> String {
+        let escaped: String = text.bytes().map(|b| format!("\\{b:03o}")).collect();
+        format!("\"{escaped}\", {}", text.len())
+    };
+    let mut expected = String::new();
+    let mut main = String::from("int main(void) {\n  kza_canvas c;\n  kza_color parsed;\n");
+    for (w, h, scale, cmds) in &scenes {
+        let mut canvas = Canvas::new(*w, *h, *scale);
+        expected += &format!(
+            "{}x{} {:016x}\n",
+            canvas.width,
+            canvas.height,
+            canvas.hash()
+        );
+        main += &format!(
+            "  kza_canvas_init(&c, {w:?}, {h:?}, {scale:?});\n\
+             printf(\"%lldx%lld %016llx\\n\", (long long)c.width, (long long)c.height, (unsigned long long)kza_canvas_hash(&c));\n"
+        );
+        for cmd in cmds {
+            let call = match cmd {
+                Clear(k) => {
+                    canvas.clear(*k);
+                    format!("kza_canvas_clear(&c, {k}u)")
+                }
+                Rect(x, y, w, h, r, k) => {
+                    canvas.rect(*x, *y, *w, *h, *r, *k);
+                    format!("kza_canvas_rect(&c, {x:?}, {y:?}, {w:?}, {h:?}, {r:?}, {k}u)")
+                }
+                Frame(x, y, w, h, t, r, k) => {
+                    canvas.frame(*x, *y, *w, *h, *t, *r, *k);
+                    format!("kza_canvas_frame(&c, {x:?}, {y:?}, {w:?}, {h:?}, {t:?}, {r:?}, {k}u)")
+                }
+                Circle(x, y, r, k) => {
+                    canvas.circle(*x, *y, *r, *k);
+                    format!("kza_canvas_circle(&c, {x:?}, {y:?}, {r:?}, {k}u)")
+                }
+                Line(a, b, c2, d, t, k) => {
+                    canvas.line(*a, *b, *c2, *d, *t, *k);
+                    format!("kza_canvas_line(&c, {a:?}, {b:?}, {c2:?}, {d:?}, {t:?}, {k}u)")
+                }
+                Text(s, x, y, size, k, bold) => {
+                    canvas.text(s, *x, *y, *size, *k, *bold);
+                    format!(
+                        "kza_canvas_text(&c, {}, {x:?}, {y:?}, {size:?}, {k}u, {})",
+                        c_text(s),
+                        *bold as u8
+                    )
+                }
+            };
+            expected += &format!("{:016x}\n", canvas.hash());
+            main += &format!(
+                "  {call};\n  printf(\"%016llx\\n\", (unsigned long long)kza_canvas_hash(&c));\n"
+            );
+        }
+        main += "  free(c.pixels);\n";
+    }
+    for text in [
+        "#12ab9F",
+        "#12ab9F80",
+        "қызғылт сары",
+        "мөлдір",
+        "red",
+        "#12345",
+        "#xyzxyz",
+        "",
+    ] {
+        match render::parse_color(text) {
+            Some(v) => expected += &format!("color {v:08x}\n"),
+            None => expected += "color none\n",
+        }
+        main += &format!(
+            "  if (kza_parse_color({}, &parsed)) printf(\"color %08x\\n\", (unsigned)parsed); else printf(\"color none\\n\");\n",
+            c_text(text)
+        );
+    }
+    main += "  return 0;\n}\n";
+    let program = format!(
+        "#include <math.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n{}{}{}{}",
+        font::c_array(),
+        font::C_SOURCE,
+        render::C_SOURCE,
+        main
+    );
+
+    let Some(compiler) = kza::native::find_c_compiler() else {
+        assert!(
+            env::var_os("KZA_REQUIRE_CC").is_none(),
+            "no C compiler found"
+        );
+        eprintln!("skipped: no C compiler");
+        return;
+    };
+    let dir = work_dir().join("render");
+    fs::create_dir_all(&dir).unwrap();
+    let c_file = dir.join("render.c");
+    fs::write(&c_file, program).unwrap();
+    let exe = dir.join(if cfg!(windows) {
+        "render.exe"
+    } else {
+        "render"
+    });
+    kza::native::compile_c(&compiler, &c_file, None, &exe).unwrap();
+    let result = outcome(&mut Command::new(&exe));
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    for (n, (c_line, rust_line)) in result.stdout.lines().zip(expected.lines()).enumerate() {
+        assert_eq!(
+            c_line,
+            rust_line,
+            "line {} of the output (a scene's size, then one hash per command)",
+            n + 1
+        );
+    }
+    assert_eq!(result.stdout.lines().count(), expected.lines().count());
+}

@@ -164,14 +164,28 @@ the C generator.
 
 ## Renderer
 
-- The framebuffer is 32-bit `0xAARRGGBB`, opaque, `ені × масштаб` by `биіктігі × масштаб`
-  pixels (scale 1, 1.5, 2, … from the screen).
-- Coordinates become fixed-point integers once: `floor(х × масштаб × 16 + 0.5)` (1/16 pixel).
-  After that every step is integer arithmetic. C is compiled with `-ffp-contract=off` so
-  that the one floating-point step is the same as in Rust (no fused multiply-add).
-- Anti-aliasing: shapes by exact coverage in 1/16-pixel units, text by area coverage;
-  blending `(src × a + dst × (255 − a) + 127) / 255` per channel.
-- Rust and C implementations are compared by the tests pixel for pixel (frame hashes).
+`src/ui/render.rs` (Rust) and `runtime/kza_render.c` (C) are the same code; a test draws the
+same scenes with both and compares the picture after every command.
+
+- The framebuffer is 32-bit `0xFFRRGGBB`, `ені × масштаб` by `биіктігі × масштаб` pixels
+  (scale 1, 1.25, 1.5, 2, … from the screen), white at first.
+- A coordinate becomes an integer once: `floor(v × scale × 256 + 0.5)`, in 1/256 of a pixel,
+  clamped to ±2²⁶. Everything after that is integer arithmetic; `-ffp-contract=off` keeps the
+  C compiler from fusing that one multiply-add.
+- **Coverage:** each pixel row is sampled at 16 heights; at each, a shape covers intervals of
+  x, counted exactly in 1/256 pixel (whole pixels through a running sum, so a wide shape
+  costs one pass per row). The sum, 0–4096, becomes 0–255.
+- **Shapes** give their intervals directly: rectangles, rounded rectangles and circles by an
+  integer square root (no `sin`/`cos`, whose last bits differ between C libraries), outlines
+  as an outer minus an inner rounded rectangle, lines as a band with two round ends.
+- **Text:** glyph outlines in font units → 1/256 pixel at the size (`size × scale` in 1/64
+  pixel), quadratic curves cut into 1–64 lines (off by at most about 1/10 pixel), filled by
+  the non-zero rule. A glyph is drawn once per (face, glyph, size) and kept; glyphs land on
+  whole pixels, the pen advances in 1/256 pixel.
+- **Blending:** `a = (alpha × coverage + 127) / 255`, each channel
+  `(src × a + dst × (255 − a) + 127) / 255`.
+- **Tests:** frame hash = FNV-1a of the pixels (`Canvas::hash`, `kza_canvas_hash`);
+  `Canvas::ppm` writes a frame as a picture.
 
 ## Platforms
 
