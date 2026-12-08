@@ -126,7 +126,12 @@ fn every_example_lowers_to_ir() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "kza") {
             let source = std::fs::read_to_string(&path).unwrap();
-            let printed = ir(&source);
+            // Programs that use a library (`жүкте "@терезе"`) are loaded first.
+            let (sources, compiled) = kza::compile_program(&path.display().to_string(), &source);
+            let printed = match compiled {
+                Ok(compiled) => compiled.module.to_string(),
+                Err(errors) => panic!("{}", sources.render(&errors[0], false)),
+            };
             assert!(printed.contains("main f0 main()"), "{}", path.display());
         }
     }

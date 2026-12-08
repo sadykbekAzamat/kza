@@ -126,38 +126,112 @@ fn same_behaviour_with_input(name: &str, source: &str, input: &str) {
     same_behaviour_at(&path, name, input);
 }
 
+/// The `.kza` files in a directory of this repository, by name.
+fn programs_in(dir: &str) -> Vec<(String, PathBuf)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+    let mut programs: Vec<(String, PathBuf)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "kza"))
+        .map(|p| (p.file_stem().unwrap().to_string_lossy().into_owned(), p))
+        .collect();
+    programs.sort();
+    programs
+}
+
+/// A script with no events: a program that draws gets an invisible window that closes after
+/// the first frame, instead of a real one that waits for the user.
+fn no_window() -> String {
+    let path = work_dir().join("no-window.txt");
+    fs::write(&path, "").unwrap();
+    path.to_str().unwrap().to_string()
+}
+
 #[test]
 fn examples() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    for name in [
-        "hello",
-        "fibonacci",
-        "tizim",
-        "adam",
-        "bank",
-        "funksiyalar",
-        "matin",
-    ] {
-        same_behaviour_at(&dir.join(format!("{name}.kza")), name, "");
+    let programs = programs_in("examples");
+    assert!(programs.len() >= 10);
+    let no_window = no_window();
+    for (name, path) in programs {
+        same_behaviour_in(&path, &name, "", &[("KZA_UI_HEADLESS", &no_window)]);
     }
 }
 
 /// The tutorial's examples, with input for the lessons that read some.
 #[test]
 fn tutorial_examples() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/oqulyq/examples");
-    let mut names: Vec<String> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "kza"))
-        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert!(names.len() >= 12);
-    for name in names {
-        let path = dir.join(format!("{name}.kza"));
+    let programs = programs_in("docs/oqulyq/examples");
+    assert!(programs.len() >= 17);
+    let no_window = no_window();
+    for (name, path) in programs {
         let exe_name = format!("oqulyq-{name}");
-        same_behaviour_in(&path, &exe_name, "Айгерім\n14\n", &[("KZA_SEED", "7")]);
+        same_behaviour_in(
+            &path,
+            &exe_name,
+            "Айгерім\n14\n",
+            &[("KZA_SEED", "7"), ("KZA_UI_HEADLESS", &no_window)],
+        );
+    }
+}
+
+/// The examples and lessons that draw, driven by scripts: the same output and frames both
+/// ways, and what the user did arrives.
+#[test]
+fn drawing_examples_behave_the_same_without_a_window() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = work_dir().join("drawing-examples");
+    fs::create_dir_all(&dir).unwrap();
+    for (file, script, expected) in [
+        (
+            "examples/suret.kza",
+            "# қызыл түс, бір із, қалыңырақ екінші із, болдырмау\n\
+             2 тінтуір 70 28\n2 басу\n3 жіберу\n\
+             4 тінтуір 100 200\n4 басу\n5 тінтуір 150 220\n6 тінтуір 300 260\n7 жіберу\n\
+             8 айналдыру 10\n9 тінтуір 400 300\n9 басу\n10 тінтуір 500 400\n11 жіберу\n\
+             12 перне z\n",
+            "Іздер саны: 1\n",
+        ),
+        (
+            "examples/zhylan.kza",
+            "# жоғары, оңға — жемді жейді; қабырғаға соғылады; қайта бастау\n\
+             2 перне жоғары\n18 перне оң\n300 перне бос орын\n302 перне төмен\n310 перне оң\n",
+            "Ұпай: 0 рекорд: 1\n",
+        ),
+        (
+            "docs/oqulyq/examples/15-tereze.kza",
+            "300 тінтуір 0 0\n",
+            "Доп 4 рет соқтықты\n",
+        ),
+        (
+            "docs/oqulyq/examples/16-oqigalar.kza",
+            "2 перне_басу оң\n12 перне_жіберу оң\n13 перне_басу төмен\n18 перне_жіберу төмен\n\
+             20 тінтуір 100 100\n20 басу\n21 жіберу\n22 тінтуір 400 300\n22 басу\n23 жіберу\n\
+             24 мәтін Сәлем!\n25 перне өшіру\n",
+            "Нүктелер: 2 жазу: Сәлем\n",
+        ),
+        (
+            "docs/oqulyq/examples/17-qosymsha.kza",
+            "# өріс, Enter; тағы біреуі «Қосу» батырмасымен; «Сүт» таңдап, өшіру\n\
+             2 тінтуір 100 78\n2 басу\n3 жіберу\n4 мәтін Қант\n5 перне енгізу\n\
+             6 мәтін Ет\n7 тінтуір 310 78\n7 басу\n8 жіберу\n\
+             9 тінтуір 60 157\n9 басу\n10 жіберу\n11 тінтуір 300 405\n11 басу\n12 жіберу\n",
+            "Нан, Алма, Қант, Ет\n",
+        ),
+    ] {
+        let path = root.join(file);
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let script_path = dir.join(format!("{name}.txt"));
+        fs::write(&script_path, script).unwrap();
+        let script_path = script_path.to_str().unwrap();
+        let env = [
+            ("KZA_UI_HEADLESS", script_path),
+            ("KZA_UI_TRACE", "1"),
+            ("KZA_SEED", "7"),
+        ];
+        same_behaviour_in(&path, &format!("drawing-{name}"), "", &env);
+        let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert_eq!(out.stdout, expected, "{file}");
     }
 }
 
@@ -1879,8 +1953,8 @@ fn drawing_errors_are_the_same() {
 /// wait in a test window.
 #[test]
 fn real_windows() {
-    if !cfg!(any(target_os = "macos", windows)) || env::var_os("KZA_UI_REAL").is_none() {
-        eprintln!("skipped: real windows need macOS or Windows and KZA_UI_REAL=1");
+    if !cfg!(any(unix, windows)) || env::var_os("KZA_UI_REAL").is_none() {
+        eprintln!("skipped: real windows need KZA_UI_REAL=1 (and on Linux an X server)");
         return;
     }
     let dir = work_dir().join("ui");
@@ -1972,80 +2046,7 @@ fn widget_programs_behave_the_same_without_a_window() {
     for (name, source, script, expected) in [
         (
             "widget_calc",
-            r##"// Калькулятор: батырмалар, экран, анонимді функциялар.
-жүкте "@терезе";
-
-тұрақты экран = жаңа Жазу("0");
-экран.өлшемі = 32;
-экран.оңға = ақиқат;
-экран.қалың = ақиқат;
-
-айнымалы бірінші = 0.0;
-айнымалы амал = "";
-айнымалы жаңадан = ақиқат;
-
-функция көрсет(сан: бөлшек) {
-    егер сан == дөңгелекте(сан) {
-        экран.мәтіні = мәтінге(дөңгелекте(сан));
-    } әйтпесе {
-        экран.мәтіні = мәтінге(сан);
-    }
-}
-
-функция есепте(а: бөлшек, амал: мәтін, б: бөлшек): бөлшек {
-    егер амал == "+" { қайтар а + б; }
-    егер амал == "-" { қайтар а - б; }
-    егер амал == "*" { қайтар а * б; }
-    егер б == 0.0 { лақтыр "нөлге бөлуге болмайды"; }
-    қайтар а / б;
-}
-
-функция басу(белгі: мәтін) {
-    егер "0123456789.".бар_ма(белгі) {
-        егер жаңадан {
-            экран.мәтіні = "0";
-            жаңадан = жалған;
-        }
-        егер белгі == "." {
-            егер емес экран.мәтіні.бар_ма(".") { экран.мәтіні = экран.мәтіні + "."; }
-        } әйтпесе егер экран.мәтіні == "0" {
-            экран.мәтіні = белгі;
-        } әйтпесе {
-            экран.мәтіні = экран.мәтіні + белгі;
-        }
-        қайтар;
-    }
-    тұрақты сан = бөлшекке(экран.мәтіні);
-    байқа {
-        егер амал != "" және емес жаңадан {
-            бірінші = есепте(бірінші, амал, сан);
-            көрсет(бірінші);
-        } әйтпесе егер амал == "" {
-            бірінші = сан;
-        }
-        амал = белгі;
-        егер белгі == "=" { амал = ""; }
-    } ұста (қате) {
-        экран.мәтіні = "Қате";
-        амал = "";
-    }
-    жаңадан = ақиқат;
-}
-
-тұрақты тор = жаңа Тор(4);
-тор.созылу = 1;
-үшін белгі ішінде ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"] {
-    тұрақты батырма = жаңа Батырма(белгі, функция() { басу(белгі); });
-    батырма.өлшемі = 20;
-    батырма.негізгі = "/*-+=".бар_ма(белгі);
-    тор.қос(батырма);
-}
-
-тұрақты қосымша = жаңа Қосымша("Калькулятор", 320, 440);
-қосымша.қос(экран).қос(тор);
-қосымша.іске_қос();
-жаз("экранда:", экран.мәтіні);
-"##,
+            include_str!("../examples/kalkulyator.kza"),
             r##"2 тінтуір 48 113
 2 басу
 3 жіберу

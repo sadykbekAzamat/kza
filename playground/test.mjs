@@ -30,19 +30,26 @@ for (const [name, code] of [
   programs.push(join(scratch, name));
 }
 
+// A program that draws gets a window that closes after the first frame: here a fake page
+// window, for kzrunb an invisible one with an empty script.
+const noWindow = join(scratch, 'no-window.txt');
+writeFileSync(noWindow, '');
+const closeAtOnce = { open: () => 1, frame: () => 'жабу', close() {} };
+
 let failed = 0;
 for (const path of programs) {
   const source = readFileSync(path, 'utf8');
   const expected = spawnSync(kzrunb, ['run', path], {
     input,
     encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1' },
+    env: { ...process.env, NO_COLOR: '1', KZA_UI_HEADLESS: noWindow },
   });
   let out = '';
   let err = '';
   const code = run(module, source, input, {
     write: (stream, text) => (stream === 0 ? (out += text) : (err += text)),
     sleep: busySleep,
+    ui: closeAtOnce,
   });
   // Random numbers and time differ from run to run: only the outcome must agree.
   const random = /кездейсоқ|уақыт/.test(source);

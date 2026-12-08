@@ -45,9 +45,10 @@ package manager, editor support and a standard library.
 The [**playground**](https://sadykbekazamat.github.io/kza/) runs KZA in a web browser — write
 a program and press **Іске қосу** (Ctrl+Enter); nothing to install.
 
-**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 14 short
-lessons, from the first `жаз` to classes, a game, dictionaries, catching errors and
-inheritance, each with an example that opens in the playground.
+**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 17 short
+lessons, from the first `жаз` to classes, a game, dictionaries, catching errors,
+inheritance and programs with windows and buttons, each with an example that opens in the
+playground.
 
 ## Install
 

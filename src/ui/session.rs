@@ -426,7 +426,7 @@ fn real_window(
             _ => Err(NO_BACKEND.into()),
         };
     }
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     if let Some(host) = super::host::sender() {
         let (reply, answer) = std::sync::mpsc::channel();
         let request = super::host::Request::Open {

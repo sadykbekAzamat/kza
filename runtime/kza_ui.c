@@ -4,7 +4,7 @@
  *
  * Where frames go: KZA_UI_HEADLESS=<file> is an invisible window whose input is a script
  * (see Script in session.rs); KZA_UI_TRACE, KZA_UI_DUMP, KZA_UI_FRAMES and KZA_UI_SCALE as
- * there. Real windows come with the macOS and Windows parts. */
+ * there. Real windows come with the macOS, Windows and X11 parts. */
 
 enum {
     KZA_KEY_LEFT = 256,
@@ -897,6 +897,880 @@ static void kza_win_pump(int wait, double seconds) {
 }
 #endif
 
+/* ---------------------------------------------------------------- X11 window */
+
+#ifndef _WIN32
+/* Linux and other Unix systems: the X11 protocol spoken straight over the X server's socket,
+ * as in src/ui/x11.rs (no Xlib: nothing to link or install). Wayland desktops show it
+ * through XWayland. On macOS only with KZA_UI_X11=1 (XQuartz, the tests' stand-in server). */
+#include <errno.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#ifdef MSG_NOSIGNAL
+#define KZA_X11_SEND MSG_NOSIGNAL /* a closed connection is an error, not a signal */
+#else
+#define KZA_X11_SEND 0
+#endif
+
+static struct {
+    int fd, lost, failed, visible, depth, msb_first, min_keycode, max_keycode, per_keycode;
+    unsigned char *in, *out, *pending, *image; /* from the server; to it; events kept; the picture */
+    size_t in_len, in_cap, out_len, out_cap, pending_len, pending_cap, pending_at, image_cap;
+    size_t max_request, keysym_count, image_w, image_h;
+    unsigned short seq, pixels_w, pixels_h;
+    uint32_t id_base, id_mask, ids, root, window, gc, wm_protocols, wm_delete;
+    uint32_t *keysyms;
+    double width, height, scale;
+} kza_x11;
+
+static int kza_x11_wanted(void) {
+#ifdef __APPLE__
+    const char *v = getenv("KZA_UI_X11");
+    return v && strcmp(v, "1") == 0;
+#else
+    return 1;
+#endif
+}
+
+static double kza_x11_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static unsigned kza_x11_u16(const unsigned char *b) {
+    return (unsigned)b[0] | (unsigned)b[1] << 8;
+}
+
+static uint32_t kza_x11_u32(const unsigned char *b) {
+    return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+static size_t kza_x11_pad(size_t n) {
+    return (4 - n % 4) % 4;
+}
+
+static void kza_x11_grow(unsigned char **buf, size_t *cap, size_t need) {
+    if (need <= *cap) return;
+    *cap = need * 2 + 4096;
+    *buf = (unsigned char *)realloc(*buf, *cap);
+    if (!*buf) abort();
+}
+
+static void kza_x11_put(const void *data, size_t n) {
+    kza_x11_grow(&kza_x11.out, &kza_x11.out_cap, kza_x11.out_len + n);
+    if (n) memcpy(kza_x11.out + kza_x11.out_len, data, n);
+    kza_x11.out_len += n;
+}
+
+/* Little-endian numbers into a request's body. */
+static size_t kza_x11_w16(unsigned char *b, size_t at, unsigned v) {
+    b[at] = (unsigned char)v;
+    b[at + 1] = (unsigned char)(v >> 8);
+    return at + 2;
+}
+
+static size_t kza_x11_w32(unsigned char *b, size_t at, uint32_t v) {
+    at = kza_x11_w16(b, at, v & 0xFFFF);
+    return kza_x11_w16(b, at, v >> 16);
+}
+
+/* Queues a request: its opcode, its one-byte field, then the rest. */
+static void kza_x11_request(int opcode, int byte, const unsigned char *body, size_t n) {
+    static const unsigned char zeros[4] = {0, 0, 0, 0};
+    unsigned char head[4];
+    size_t len = (4 + n + kza_x11_pad(n)) / 4;
+    head[0] = (unsigned char)opcode;
+    head[1] = (unsigned char)byte;
+    kza_x11_w16(head, 2, (unsigned)len);
+    kza_x11_put(head, 4);
+    kza_x11_put(body, n);
+    kza_x11_put(zeros, kza_x11_pad(n));
+    kza_x11.seq++;
+}
+
+static void kza_x11_property(uint32_t window, uint32_t property, uint32_t type, int format,
+                             const void *data, size_t n) {
+    unsigned char *b = (unsigned char *)malloc(20 + n);
+    size_t at;
+    if (!b) abort();
+    at = kza_x11_w32(b, 0, window);
+    at = kza_x11_w32(b, at, property);
+    at = kza_x11_w32(b, at, type);
+    b[at] = (unsigned char)format;
+    b[at + 1] = b[at + 2] = b[at + 3] = 0;
+    at = kza_x11_w32(b, at + 4, (uint32_t)(n * 8 / (size_t)format));
+    if (n) memcpy(b + at, data, n);
+    kza_x11_request(18, 0, b, at + n);
+    free(b);
+}
+
+/* Sends what is queued. */
+static void kza_x11_flush(void) {
+    size_t sent = 0;
+    while (sent < kza_x11.out_len && !kza_x11.lost) {
+        ssize_t n = send(kza_x11.fd, kza_x11.out + sent, kza_x11.out_len - sent, KZA_X11_SEND);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+            kza_x11.lost = 1;
+        else
+            sent += (size_t)n;
+    }
+    kza_x11.out_len = 0;
+}
+
+/* Reads more from the server, waiting up to `ms` (-1: for as long as it takes). Whether
+ * anything came. */
+static int kza_x11_fill(int ms) {
+    struct pollfd p;
+    ssize_t n;
+    if (kza_x11.lost) return 0;
+    kza_x11_flush();
+    p.fd = kza_x11.fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    for (;;) {
+        int r = poll(&p, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return 0;
+        break;
+    }
+    kza_x11_grow(&kza_x11.in, &kza_x11.in_cap, kza_x11.in_len + 65536);
+    do n = recv(kza_x11.fd, kza_x11.in + kza_x11.in_len, 65536, 0);
+    while (n < 0 && errno == EINTR);
+    if (n <= 0) {
+        kza_x11.lost = 1;
+        return 0;
+    }
+    kza_x11.in_len += (size_t)n;
+    return 1;
+}
+
+/* Milliseconds left until `end` (rounded up), 0 when it has passed. */
+static int kza_x11_left(double end) {
+    double left = (end - kza_x11_now()) * 1000.0;
+    return left > 0 ? (int)ceil(left) : 0;
+}
+
+/* The size of the next whole message (an error, a reply or an event) in what has come; 0
+ * when there is none yet. */
+static size_t kza_x11_ready(void) {
+    size_t size;
+    if (kza_x11.in_len < 32) return 0;
+    size = kza_x11.in[0] == 1 ? 32 + (size_t)kza_x11_u32(kza_x11.in + 4) * 4 : 32;
+    return kza_x11.in_len >= size ? size : 0;
+}
+
+static void kza_x11_drop(size_t n) {
+    memmove(kza_x11.in, kza_x11.in + n, kza_x11.in_len - n);
+    kza_x11.in_len -= n;
+}
+
+/* The reply to the last request (to free), or NULL; events that come first wait. */
+static unsigned char *kza_x11_reply(void) {
+    double end = kza_x11_now() + 5.0;
+    for (;;) {
+        size_t size = kza_x11_ready();
+        unsigned char *m = kza_x11.in;
+        if (!size) {
+            if (!kza_x11_fill(kza_x11_left(end))) return NULL;
+            continue;
+        }
+        if (m[0] == 0) {
+            kza_x11.failed = 1;
+            if (kza_x11_u16(m + 2) == kza_x11.seq) {
+                kza_x11_drop(size);
+                return NULL;
+            }
+        } else if (m[0] == 1) {
+            if (kza_x11_u16(m + 2) == kza_x11.seq) {
+                unsigned char *copy = (unsigned char *)malloc(size);
+                if (!copy) abort();
+                memcpy(copy, m, size);
+                kza_x11_drop(size);
+                return copy;
+            }
+        } else {
+            kza_x11_grow(&kza_x11.pending, &kza_x11.pending_cap, kza_x11.pending_len + 32);
+            memcpy(kza_x11.pending + kza_x11.pending_len, m, 32);
+            kza_x11.pending_len += 32;
+        }
+        kza_x11_drop(size);
+    }
+}
+
+/* The next message's first 32 bytes, waiting up to `ms` (-1: for as long as it takes). */
+static int kza_x11_next(int ms, unsigned char *ev) {
+    double end = kza_x11_now() + (ms < 0 ? 0 : ms / 1000.0);
+    if (kza_x11.pending_at < kza_x11.pending_len) {
+        memcpy(ev, kza_x11.pending + kza_x11.pending_at, 32);
+        kza_x11.pending_at += 32;
+        if (kza_x11.pending_at == kza_x11.pending_len) kza_x11.pending_at = kza_x11.pending_len = 0;
+        return 1;
+    }
+    for (;;) {
+        size_t size = kza_x11_ready();
+        if (size) {
+            memcpy(ev, kza_x11.in, 32);
+            kza_x11_drop(size);
+            return 1;
+        }
+        if (!kza_x11_fill(ms < 0 ? -1 : kza_x11_left(end))) return 0;
+    }
+}
+
+static uint32_t kza_x11_atom(const char *name) {
+    unsigned char b[64], *reply;
+    size_t n = strlen(name);
+    uint32_t atom;
+    kza_x11_w16(b, 0, (unsigned)n);
+    kza_x11_w16(b, 2, 0);
+    memcpy(b + 4, name, n);
+    kza_x11_request(16, 0, b, 4 + n);
+    reply = kza_x11_reply();
+    if (!reply) return 0;
+    atom = kza_x11_u32(reply + 8);
+    free(reply);
+    return atom;
+}
+
+/* The keyboard's keysyms (GetKeyboardMapping). */
+static void kza_x11_load_keymap(void) {
+    unsigned char b[4], *reply;
+    size_t i;
+    b[0] = (unsigned char)kza_x11.min_keycode;
+    b[1] = (unsigned char)(kza_x11.max_keycode - kza_x11.min_keycode + 1);
+    b[2] = b[3] = 0;
+    kza_x11_request(101, 0, b, 4);
+    reply = kza_x11_reply();
+    if (!reply) return;
+    kza_x11.per_keycode = reply[1];
+    kza_x11.keysym_count = (size_t)kza_x11_u32(reply + 4);
+    free(kza_x11.keysyms);
+    kza_x11.keysyms = (uint32_t *)malloc(kza_x11.keysym_count * 4 + 4);
+    if (!kza_x11.keysyms) abort();
+    for (i = 0; i < kza_x11.keysym_count; i++) kza_x11.keysyms[i] = kza_x11_u32(reply + 32 + i * 4);
+    free(reply);
+}
+
+/* Xft.dpi in the X resources: the screen's scale (1 to 4). */
+static double kza_x11_dpi_scale(const char *text, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        size_t end = i;
+        while (end < len && text[end] != '\n') end++;
+        if (end - i > 8 && memcmp(text + i, "Xft.dpi:", 8) == 0) {
+            char number[32];
+            size_t a = i + 8, n = 0;
+            char *stop;
+            double dpi;
+            while (a < end && (text[a] == ' ' || text[a] == '\t')) a++;
+            while (a < end && n < sizeof number - 1 && text[a] != ' ' && text[a] != '\t' && text[a] != '\r')
+                number[n++] = text[a++];
+            number[n] = 0;
+            dpi = strtod(number, &stop);
+            if (n > 0 && *stop == 0) {
+                double s = dpi / 96.0;
+                return s < 1.0 ? 1.0 : s > 4.0 ? 4.0 : s;
+            }
+        }
+        i = end + 1;
+    }
+    return 1.0;
+}
+
+static double kza_x11_screen_scale(void) {
+    unsigned char b[20], *reply;
+    double scale;
+    size_t len;
+    kza_x11_w32(b, 0, kza_x11.root);
+    kza_x11_w32(b, 4, 23);  /* RESOURCE_MANAGER */
+    kza_x11_w32(b, 8, 31);  /* STRING */
+    kza_x11_w32(b, 12, 0);
+    kza_x11_w32(b, 16, 100000);
+    kza_x11_request(20, 0, b, 20);
+    reply = kza_x11_reply();
+    if (!reply) return 1.0;
+    len = (size_t)kza_x11_u32(reply + 16);
+    if (len > (size_t)kza_x11_u32(reply + 4) * 4) len = (size_t)kza_x11_u32(reply + 4) * 4;
+    scale = kza_x11_dpi_scale((const char *)reply + 32, len);
+    free(reply);
+    return scale;
+}
+
+static int kza_x11_unix(const char *path) {
+    struct sockaddr_un a;
+    int fd;
+    if (strlen(path) >= sizeof a.sun_path) return -1;
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    strcpy(a.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int kza_x11_tcp(const char *host, int port) {
+    struct addrinfo hints, *list, *a;
+    char service[16];
+    int fd = -1;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    snprintf(service, sizeof service, "%d", port);
+    if (getaddrinfo(host, service, &hints, &list) != 0) return -1;
+    for (a = list; a; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(list);
+    return fd;
+}
+
+/* DISPLAY: ":0", ":0.1", "unix:0", "host:0", or a socket's path ("/.../org.xquartz:0").
+ * The socket; the display's number (digits) and the screen. */
+static int kza_x11_connect(const char *display, char *number, size_t cap, int *screen) {
+    const char *colon = strrchr(display, ':'), *p;
+    char host[1024], path[64];
+    size_t host_len, n = 0;
+    int fd;
+    if (!colon) return -1;
+    host_len = (size_t)(colon - display);
+    if (host_len >= sizeof host) return -1;
+    memcpy(host, display, host_len);
+    host[host_len] = 0;
+    for (p = colon + 1; *p >= '0' && *p <= '9' && n < cap - 1; p++) number[n++] = *p;
+    number[n] = 0;
+    if (n == 0 || (*p && *p != '.')) return -1;
+    *screen = *p == '.' ? atoi(p + 1) : 0;
+    if (host[0] == '/') {
+        fd = kza_x11_unix(display);
+        return fd >= 0 ? fd : kza_x11_unix(host);
+    }
+    if (host[0] == 0 || strcmp(host, "unix") == 0) {
+        snprintf(path, sizeof path, "/tmp/.X11-unix/X%s", number);
+        return kza_x11_unix(path);
+    }
+    return kza_x11_tcp(host, 6000 + atoi(number));
+}
+
+/* This display's MIT-MAGIC-COOKIE-1 from XAUTHORITY (or ~/.Xauthority): its length, or -1. */
+static int kza_x11_cookie(const char *number, unsigned char *cookie, size_t cap) {
+    const char *file = kza_ui_env("XAUTHORITY"), *home = getenv("HOME");
+    char path[4096], host[256];
+    unsigned char *data = NULL;
+    size_t len = 0, data_cap = 0, at = 0;
+    int found = -1;
+    FILE *f;
+    if (file)
+        snprintf(path, sizeof path, "%s", file);
+    else if (home)
+        snprintf(path, sizeof path, "%s/.Xauthority", home);
+    else
+        return -1;
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    for (;;) {
+        size_t got;
+        kza_x11_grow(&data, &data_cap, len + 4096);
+        got = fread(data + len, 1, 4096, f);
+        len += got;
+        if (got == 0) break;
+    }
+    fclose(f);
+    memset(host, 0, sizeof host);
+    if (gethostname(host, sizeof host - 1) != 0) host[0] = 0;
+    while (at + 2 <= len) {
+        unsigned family = (unsigned)data[at] << 8 | data[at + 1];
+        size_t fields[4][2], i;
+        int whole = 1;
+        at += 2;
+        for (i = 0; i < 4; i++) {
+            size_t n;
+            if (at + 2 > len) {
+                whole = 0;
+                break;
+            }
+            n = (size_t)data[at] << 8 | data[at + 1];
+            if (at + 2 + n > len) {
+                whole = 0;
+                break;
+            }
+            fields[i][0] = at + 2;
+            fields[i][1] = n;
+            at += 2 + n;
+        }
+        if (!whole) break;
+        /* FamilyWild, or FamilyLocal with this machine's name */
+        if ((family == 0xFFFF ||
+             (family == 256 && fields[0][1] == strlen(host) && memcmp(data + fields[0][0], host, fields[0][1]) == 0)) &&
+            (fields[1][1] == 0 ||
+             (fields[1][1] == strlen(number) && memcmp(data + fields[1][0], number, fields[1][1]) == 0)) &&
+            fields[2][1] == 18 && memcmp(data + fields[2][0], "MIT-MAGIC-COOKIE-1", 18) == 0 &&
+            fields[3][1] <= cap) {
+            memcpy(cookie, data + fields[3][0], fields[3][1]);
+            found = (int)fields[3][1];
+            break;
+        }
+    }
+    free(data);
+    return found;
+}
+
+static int kza_x11_read_all(unsigned char *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r;
+        struct pollfd p;
+        p.fd = kza_x11.fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        if (poll(&p, 1, 5000) <= 0) return 0;
+        r = recv(kza_x11.fd, buf + got, n - got, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return 0;
+        got += (size_t)r;
+    }
+    return 1;
+}
+
+/* The connection's first exchange: authorization, then what the server is like. */
+static int kza_x11_setup(const char *number, int screen) {
+    unsigned char cookie[256], hello[12 + 20 + 256], head[8], *s;
+    int secret = kza_x11_cookie(number, cookie, sizeof cookie);
+    size_t at = 0, size, formats, screens, i, k;
+    unsigned char bpp[256];
+    int ok = 0;
+    memset(hello, 0, sizeof hello);
+    hello[0] = 'l';
+    kza_x11_w16(hello, 2, 11);
+    if (secret >= 0) {
+        kza_x11_w16(hello, 6, 18);
+        kza_x11_w16(hello, 8, (unsigned)secret);
+        memcpy(hello + 12, "MIT-MAGIC-COOKIE-1", 18);
+        memcpy(hello + 32, cookie, (size_t)secret);
+        at = 32 + (size_t)secret + kza_x11_pad((size_t)secret);
+    } else {
+        at = 12;
+    }
+    kza_x11_put(hello, at);
+    kza_x11_flush();
+    if (kza_x11.lost || !kza_x11_read_all(head, 8)) return 0;
+    size = (size_t)kza_x11_u16(head + 6) * 4;
+    s = (unsigned char *)malloc(size + 1);
+    if (!s) abort();
+    if (!kza_x11_read_all(s, size) || head[0] != 1 || size < 32) {
+        free(s);
+        return 0;
+    }
+    kza_x11.id_base = kza_x11_u32(s + 4);
+    kza_x11.id_mask = kza_x11_u32(s + 8);
+    kza_x11.max_request = (size_t)kza_x11_u16(s + 18) * 4;
+    screens = s[20];
+    formats = s[21];
+    kza_x11.msb_first = s[22] == 1;
+    kza_x11.min_keycode = s[26];
+    kza_x11.max_keycode = s[27];
+    at = 32 + kza_x11_u16(s + 16);
+    at += kza_x11_pad(at);
+    memset(bpp, 0, sizeof bpp); /* the size of a pixel for each depth */
+    for (i = 0; i < formats && at + 8 <= size; i++, at += 8) bpp[s[at]] = s[at + 1];
+    if ((size_t)screen >= screens) screen = 0;
+    for (i = 0; i < screens && at + 40 <= size; i++) {
+        uint32_t root = kza_x11_u32(s + at), visual = kza_x11_u32(s + at + 32);
+        int depth = s[at + 38], depths = s[at + 39], fits = 0, d;
+        at += 40;
+        for (d = 0; d < depths && at + 8 <= size; d++) {
+            int this_depth = s[at];
+            size_t visuals = kza_x11_u16(s + at + 2);
+            at += 8;
+            for (k = 0; k < visuals && at + 24 <= size; k++, at += 24) {
+                const unsigned char *v = s + at;
+                /* TrueColor, 8 bits for each of red, green, blue */
+                if (kza_x11_u32(v) == visual && this_depth == depth && v[4] == 4 &&
+                    kza_x11_u32(v + 8) == 0xFF0000 && kza_x11_u32(v + 12) == 0xFF00 && kza_x11_u32(v + 16) == 0xFF)
+                    fits = 1;
+            }
+        }
+        if ((int)i == screen) {
+            ok = fits && bpp[depth] == 32;
+            kza_x11.root = root;
+            kza_x11.depth = depth;
+        }
+    }
+    free(s);
+    return ok;
+}
+
+static uint32_t kza_x11_new_id(void) {
+    unsigned shift = 0;
+    while (shift < 31 && !((kza_x11.id_mask >> shift) & 1)) shift++;
+    kza_x11.ids++;
+    return kza_x11.id_base | ((kza_x11.ids << shift) & kza_x11.id_mask);
+}
+
+/* Opens a window of width x height points; 0 when no X server takes it. A test window
+ * (focus 0) asks the window manager not to give it the keyboard. */
+static int kza_x11_open(double width, double height, kza_str title, int focus, double *scale) {
+    const char *display = kza_ui_env("DISPLAY");
+    char number[16];
+    int screen;
+    unsigned char b[64], *reply;
+    uint32_t net_wm_name, utf8, user_time = 0, zero = 0;
+    double pw, ph;
+    if (!display) return 0;
+    kza_x11.fd = kza_x11_connect(display, number, sizeof number, &screen);
+    if (kza_x11.fd < 0) return 0;
+#ifdef SO_NOSIGPIPE
+    {
+        int one = 1;
+        setsockopt(kza_x11.fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    }
+#endif
+    if (!kza_x11_setup(number, screen)) {
+        close(kza_x11.fd);
+        return 0;
+    }
+    kza_x11.width = width;
+    kza_x11.height = height;
+    kza_x11_load_keymap();
+    kza_x11.scale = kza_x11_screen_scale();
+    kza_x11.wm_protocols = kza_x11_atom("WM_PROTOCOLS");
+    kza_x11.wm_delete = kza_x11_atom("WM_DELETE_WINDOW");
+    net_wm_name = kza_x11_atom("_NET_WM_NAME");
+    utf8 = kza_x11_atom("UTF8_STRING");
+    if (!focus) user_time = kza_x11_atom("_NET_WM_USER_TIME");
+    if (!kza_x11.wm_protocols || !kza_x11.wm_delete || !net_wm_name || !utf8 || (!focus && !user_time)) {
+        close(kza_x11.fd);
+        return 0;
+    }
+    pw = floor(width * kza_x11.scale + 0.5);
+    ph = floor(height * kza_x11.scale + 0.5);
+    kza_x11.pixels_w = (unsigned short)(pw < 1 ? 1 : pw > 32767 ? 32767 : pw);
+    kza_x11.pixels_h = (unsigned short)(ph < 1 ? 1 : ph > 32767 ? 32767 : ph);
+    kza_x11.window = kza_x11_new_id();
+    kza_x11.gc = kza_x11_new_id();
+    /* CreateWindow: no background (the picture covers it), the picture stays at the top left
+     * when the window grows; keys, buttons, motion, exposure, structure, focus. */
+    kza_x11_w32(b, 0, kza_x11.window);
+    kza_x11_w32(b, 4, kza_x11.root);
+    kza_x11_w32(b, 8, 0);
+    kza_x11_w16(b, 12, kza_x11.pixels_w);
+    kza_x11_w16(b, 14, kza_x11.pixels_h);
+    kza_x11_w16(b, 16, 0);
+    kza_x11_w16(b, 18, 1);
+    kza_x11_w32(b, 20, 0);
+    kza_x11_w32(b, 24, 0x1 | 0x10 | 0x800);
+    kza_x11_w32(b, 28, 0);
+    kza_x11_w32(b, 32, 1);
+    kza_x11_w32(b, 36, 1 | 2 | 4 | 8 | (1u << 6) | (1u << 15) | (1u << 17) | (1u << 21));
+    kza_x11_request(1, 0, b, 40);
+    kza_x11_property(kza_x11.window, 39 /* WM_NAME */, utf8, 8, title.ptr, (size_t)title.len);
+    kza_x11_property(kza_x11.window, net_wm_name, utf8, 8, title.ptr, (size_t)title.len);
+    kza_x11_property(kza_x11.window, 67 /* WM_CLASS */, 31 /* STRING */, 8, "kza\0KZA\0", 8);
+    kza_x11_w32(b, 0, kza_x11.wm_delete);
+    kza_x11_property(kza_x11.window, kza_x11.wm_protocols, 4 /* ATOM */, 32, b, 4);
+    /* EWMH: a window whose user time is 0 is not focused when it appears. */
+    if (!focus) kza_x11_property(kza_x11.window, user_time, 6 /* CARDINAL */, 32, &zero, 4);
+    kza_x11_w32(b, 0, kza_x11.gc);
+    kza_x11_w32(b, 4, kza_x11.window);
+    kza_x11_w32(b, 8, 0x10000); /* graphics exposures: off */
+    kza_x11_w32(b, 12, 0);
+    kza_x11_request(55, 0, b, 16);
+    kza_x11_w32(b, 0, kza_x11.window);
+    kza_x11_request(8, 0, b, 4); /* MapWindow */
+    /* GetInputFocus: once it answers, an error for the requests above would have come. */
+    kza_x11_request(43, 0, b, 0);
+    reply = kza_x11_reply();
+    if (!reply || kza_x11.failed) {
+        free(reply);
+        close(kza_x11.fd);
+        return 0;
+    }
+    free(reply);
+    kza_x11.visible = 1;
+    *scale = kza_x11.scale;
+    return 1;
+}
+
+/* PutImage, in as many requests as the server's limit asks for. */
+static void kza_x11_put_image(void) {
+    size_t w = kza_x11.image_w, h = kza_x11.image_h, row = w * 4, rows, y = 0;
+    if (!w || !h || !kza_x11.visible) return;
+    rows = kza_x11.max_request > 24 ? (kza_x11.max_request - 24) / row : 0;
+    if (rows < 1) rows = 1;
+    while (y < h) {
+        size_t n = rows < h - y ? rows : h - y;
+        unsigned char head[24];
+        head[0] = 72;
+        head[1] = 2; /* ZPixmap */
+        kza_x11_w16(head, 2, (unsigned)((24 + n * row) / 4));
+        kza_x11_w32(head, 4, kza_x11.window);
+        kza_x11_w32(head, 8, kza_x11.gc);
+        kza_x11_w16(head, 12, (unsigned)w);
+        kza_x11_w16(head, 14, (unsigned)n);
+        kza_x11_w16(head, 16, 0);
+        kza_x11_w16(head, 18, (unsigned)y);
+        head[20] = 0;
+        head[21] = (unsigned char)kza_x11.depth;
+        head[22] = head[23] = 0;
+        kza_x11_put(head, 24);
+        kza_x11_put(kza_x11.image + y * row, n * row);
+        kza_x11.seq++;
+        y += n;
+    }
+}
+
+static void kza_x11_present(const kza_canvas *c) {
+    size_t i, n = (size_t)c->width * (size_t)c->height;
+    kza_x11_grow(&kza_x11.image, &kza_x11.image_cap, n * 4);
+    for (i = 0; i < n; i++) {
+        uint32_t p = c->pixels[i] & 0xFFFFFF;
+        unsigned char *o = kza_x11.image + i * 4;
+        if (kza_x11.msb_first) {
+            o[0] = 0;
+            o[1] = (unsigned char)(p >> 16);
+            o[2] = (unsigned char)(p >> 8);
+            o[3] = (unsigned char)p;
+        } else {
+            o[0] = (unsigned char)p;
+            o[1] = (unsigned char)(p >> 8);
+            o[2] = (unsigned char)(p >> 16);
+            o[3] = 0;
+        }
+    }
+    kza_x11.image_w = (size_t)c->width;
+    kza_x11.image_h = (size_t)c->height;
+    kza_x11_put_image();
+    kza_x11_flush();
+}
+
+static void kza_x11_close(void) {
+    unsigned char b[4];
+    if (!kza_x11.visible) return;
+    kza_x11.visible = 0;
+    kza_x11_w32(b, 0, kza_x11.window);
+    kza_x11_request(4, 0, b, 4); /* DestroyWindow */
+    kza_x11_flush();
+}
+
+static uint32_t kza_x11_keysym(int code, int column) {
+    size_t i;
+    if (code < kza_x11.min_keycode || column >= kza_x11.per_keycode) return 0;
+    i = (size_t)(code - kza_x11.min_keycode) * (size_t)kza_x11.per_keycode + (size_t)column;
+    return i < kza_x11.keysym_count ? kza_x11.keysyms[i] : 0;
+}
+
+/* A key by its keysym without modifiers; letters and digits by their place on the keyboard
+ * (X keycodes of Linux) when the first layout is not Latin. -1 for others. */
+static int kza_x11_key(uint32_t sym, int code) {
+    static const char places[] = "1234567890\0\0\0\0qwertyuiop\0\0\0\0asdfghjkl\0\0\0\0\0zxcvbnm";
+    switch (sym) {
+    case 0xFF51: return KZA_KEY_LEFT;
+    case 0xFF52: return KZA_KEY_UP;
+    case 0xFF53: return KZA_KEY_RIGHT;
+    case 0xFF54: return KZA_KEY_DOWN;
+    case 0x20: return KZA_KEY_SPACE;
+    case 0xFF0D: case 0xFF8D: return KZA_KEY_ENTER;
+    case 0xFF1B: return KZA_KEY_ESCAPE;
+    case 0xFF08: return KZA_KEY_BACKSPACE;
+    case 0xFFFF: return KZA_KEY_DELETE;
+    case 0xFF09: case 0xFE20: return KZA_KEY_TAB;
+    case 0xFFE1: case 0xFFE2: return KZA_KEY_SHIFT;
+    case 0xFFE3: case 0xFFE4: return KZA_KEY_CTRL;
+    }
+    if ((sym >= 0x30 && sym <= 0x39) || (sym >= 0x61 && sym <= 0x7A)) return (int)sym;
+    if (sym >= 0x41 && sym <= 0x5A) return (int)sym + 32;
+    if (code >= 10 && code - 10 < (int)sizeof places - 1 && places[code - 10]) return places[code - 10];
+    return -1;
+}
+
+static int kza_x11_letter(uint32_t sym) {
+    return (sym >= 0x61 && sym <= 0x7A) || (sym >= 0xE0 && sym <= 0xFE && sym != 0xF7) ||
+           (sym >= 0x6A1 && sym <= 0x6AF) || (sym >= 0x6C0 && sym <= 0x6DF) || sym >= 0x1000100;
+}
+
+/* The character of a keysym, or -1: Latin-1, Cyrillic (Kazakh letters come as Unicode
+ * keysyms), the keypad, and every Unicode keysym. */
+static long kza_x11_unicode(uint32_t sym) {
+    static const unsigned short extra[31] = {
+        0x452, 0x453, 0x451, 0x454, 0x455, 0x456, 0x457, 0x458, 0x459, 0x45A, 0x45B,
+        0x45C, 0x491, 0x45E, 0x45F, 0x2116, 0x402, 0x403, 0x401, 0x404, 0x405, 0x406,
+        0x407, 0x408, 0x409, 0x40A, 0x40B, 0x40C, 0x490, 0x40E, 0x40F};
+    static const unsigned short cyrillic[32] = {
+        0x44E, 0x430, 0x431, 0x446, 0x434, 0x435, 0x444, 0x433, 0x445, 0x438, 0x439,
+        0x43A, 0x43B, 0x43C, 0x43D, 0x43E, 0x43F, 0x44F, 0x440, 0x441, 0x442, 0x443,
+        0x436, 0x432, 0x44C, 0x44B, 0x437, 0x448, 0x44D, 0x449, 0x447, 0x44A};
+    if ((sym >= 0x20 && sym <= 0x7E) || (sym >= 0xA0 && sym <= 0xFF)) return (long)sym;
+    if (sym >= 0x6A1 && sym <= 0x6BF) return extra[sym - 0x6A1];
+    if (sym >= 0x6C0 && sym <= 0x6DF) return cyrillic[sym - 0x6C0];
+    if (sym >= 0x6E0 && sym <= 0x6FF) return cyrillic[sym - 0x6E0] - 0x20;
+    switch (sym) {
+    case 0xFF80: return ' ';
+    case 0xFFAA: return '*';
+    case 0xFFAB: return '+';
+    case 0xFFAD: return '-';
+    case 0xFFAE: return '.';
+    case 0xFFAF: return '/';
+    }
+    if (sym >= 0xFFB0 && sym <= 0xFFB9) return '0' + (long)(sym - 0xFFB0);
+    if (sym >= 0x1000100 && sym <= 0x110FFFF) {
+        long c = (long)(sym - 0x1000000);
+        return c >= 0xD800 && c <= 0xDFFF ? -1 : c;
+    }
+    return -1;
+}
+
+/* The character a key press types, by the keyboard's group, Shift, Caps Lock and Num Lock;
+ * -1 for none. */
+static long kza_x11_char(int code, unsigned state) {
+    static const int groups[4] = {0, 2, 8, 12};
+    int group = groups[(state >> 13) & 3], base, shift = (state & 1) != 0, lock = (state & 2) != 0;
+    uint32_t lower, upper, sym;
+    long c;
+    base = kza_x11_keysym(code, group) || kza_x11_keysym(code, group + 1) ? group : 0;
+    lower = kza_x11_keysym(code, base);
+    upper = kza_x11_keysym(code, base + 1);
+    if (!upper) upper = lower;
+    if ((state & 0x10) && upper >= 0xFF80 && upper <= 0xFFBD)
+        sym = shift ? lower : upper;
+    else
+        sym = (shift ^ (lock && lower != upper && kza_x11_letter(lower))) ? upper : lower;
+    c = kza_x11_unicode(sym);
+    return c >= 0x20 && c != 0x7F ? c : -1;
+}
+
+/* Whether the next message is a press of the same key at the same time (a held key repeats
+ * as a release and a press). */
+static int kza_x11_repeats(int code, uint32_t time) {
+    const unsigned char *n;
+    if (kza_x11.pending_at >= kza_x11.pending_len && kza_x11.in_len < 32) kza_x11_fill(0);
+    if (kza_x11.pending_at < kza_x11.pending_len)
+        n = kza_x11.pending + kza_x11.pending_at;
+    else if (kza_x11.in_len >= 32)
+        n = kza_x11.in;
+    else
+        return 0;
+    return (n[0] & 0x7F) == 2 && n[1] == code && kza_x11_u32(n + 4) == time;
+}
+
+static void kza_x11_mouse(const unsigned char *m) {
+    double x = (double)(int16_t)kza_x11_u16(m + 24), y = (double)(int16_t)kza_x11_u16(m + 26);
+    kza_ui_emit(KZA_EV_MOUSE, x / kza_x11.scale, y / kza_x11.scale, 0, NULL, 0);
+}
+
+/* One message from the server: 1 when it is input for the program. */
+static int kza_x11_event(const unsigned char *m) {
+    switch (m[0] & 0x7F) {
+    case 2: case 3: { /* key press, release */
+        int code = m[1], key = kza_x11_key(kza_x11_keysym(m[1], 0), m[1]);
+        unsigned state = kza_x11_u16(m + 28);
+        if ((m[0] & 0x7F) == 3) {
+            if (kza_x11_repeats(code, kza_x11_u32(m + 4))) return 0;
+            if (key >= 0) kza_ui_emit(KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
+            return 1;
+        }
+        if (key >= 0) kza_ui_emit(KZA_EV_KEY_DOWN, 0, 0, key, NULL, 0);
+        if (!(state & 4)) { /* not with Ctrl */
+            long c = kza_x11_char(code, state);
+            if (c >= 0) {
+                char text[4];
+                int64_t len;
+                if (c < 0x80) {
+                    text[0] = (char)c;
+                    len = 1;
+                } else if (c < 0x800) {
+                    text[0] = (char)(0xC0 | (c >> 6));
+                    text[1] = (char)(0x80 | (c & 0x3F));
+                    len = 2;
+                } else if (c < 0x10000) {
+                    text[0] = (char)(0xE0 | (c >> 12));
+                    text[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+                    text[2] = (char)(0x80 | (c & 0x3F));
+                    len = 3;
+                } else {
+                    text[0] = (char)(0xF0 | (c >> 18));
+                    text[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+                    text[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+                    text[3] = (char)(0x80 | (c & 0x3F));
+                    len = 4;
+                }
+                kza_ui_emit(KZA_EV_TEXT, 0, 0, 0, text, len);
+            }
+        }
+        return 1;
+    }
+    case 4: case 5: { /* button press, release: 4 and 5 are the wheel */
+        int press = (m[0] & 0x7F) == 4, button = m[1];
+        if (button == 4 || button == 5) {
+            if (press) kza_ui_emit(KZA_EV_SCROLL, button == 4 ? 1.0 : -1.0, 0, 0, NULL, 0);
+            return press;
+        }
+        if (button == 6 || button == 7) return 0;
+        kza_x11_mouse(m);
+        if (button == 1) kza_ui_emit(press ? KZA_EV_PRESS : KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
+        return 1;
+    }
+    case 6: /* motion */
+        kza_x11_mouse(m);
+        return 1;
+    case 12: /* expose: the picture again */
+        if (kza_x11_u32(m + 4) == kza_x11.window && kza_x11_u16(m + 16) == 0) {
+            kza_x11_put_image();
+            kza_x11_flush();
+        }
+        return 0;
+    case 22: { /* configure: a new size */
+        unsigned short w = (unsigned short)kza_x11_u16(m + 20), h = (unsigned short)kza_x11_u16(m + 22);
+        if (kza_x11_u32(m + 8) != kza_x11.window || (w == kza_x11.pixels_w && h == kza_x11.pixels_h)) return 0;
+        kza_x11.pixels_w = w;
+        kza_x11.pixels_h = h;
+        kza_x11.width = w / kza_x11.scale;
+        kza_x11.height = h / kza_x11.scale;
+        kza_ui_emit(KZA_EV_RESIZE, kza_x11.width, kza_x11.height, 0, NULL, 0);
+        return 1;
+    }
+    case 33: /* client message: the window manager's close button */
+        if (kza_x11_u32(m + 8) == kza_x11.wm_protocols && kza_x11_u32(m + 12) == kza_x11.wm_delete) {
+            kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            return 1;
+        }
+        return 0;
+    case 34: /* mapping: another keyboard layout */
+        if (m[4] == 1) kza_x11_load_keymap();
+        return 0;
+    }
+    return 0;
+}
+
+/* Handles the server's events: for `seconds`, or (wait) until some input has come. The input
+ * goes to kza_ui_apply; a closed or resized window too. */
+static void kza_x11_pump(int wait, double seconds) {
+    double end = kza_x11_now() + (seconds > 0 ? seconds : 0);
+    int got = 0;
+    unsigned char m[32];
+    kza_x11_flush();
+    for (;;) {
+        int ms = wait && !got ? -1 : !wait ? kza_x11_left(end) : 0;
+        if (!kza_x11_next(ms, m)) break;
+        if (kza_x11_event(m)) got = 1;
+        if (!kza_ui.open) break;
+    }
+    if (kza_x11.lost && kza_ui.open) kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+    if (!kza_ui.open) kza_x11_close(); /* the close button: the window goes at once */
+}
+#endif
+
 /* Reads the script file; on an error, fails at (line, col) of `terezе(...)`. */
 static void kza_ui_read_script(const char *path, int line, int col) {
     FILE *f = fopen(path, "rb");
@@ -950,6 +1824,40 @@ static void kza_ui_read_script(const char *path, int line, int col) {
     }
 }
 
+/* ---------------------------------------------------------------- real windows */
+
+enum { KZA_REAL_MAC = 1, KZA_REAL_WIN, KZA_REAL_X11 };
+
+/* Opens a window on the screen (width and height become its size); 0 when there is none
+ * here. A test window (KZA_UI_FRAMES) does not take the keyboard from the user. */
+static int kza_ui_real_open(double *width, double *height, kza_str title, double *scale) {
+    int focus = !kza_ui.has_limit;
+#ifndef _WIN32
+    if (kza_x11_wanted()) {
+        if (!kza_x11_open(*width, *height, title, focus, scale)) return 0;
+        kza_ui.real = KZA_REAL_X11;
+        *width = kza_x11.width;
+        *height = kza_x11.height;
+        return 1;
+    }
+#endif
+#if defined(__APPLE__)
+    if (!kza_mac_open(*width, *height, title, focus, scale)) return 0;
+    kza_ui.real = KZA_REAL_MAC;
+    *width = kza_mac.width;
+    *height = kza_mac.height;
+    return 1;
+#elif defined(_WIN32)
+    if (!kza_win_open(*width, *height, title, focus, scale)) return 0;
+    kza_ui.real = KZA_REAL_WIN;
+    *width = kza_win.width;
+    *height = kza_win.height;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 /* terezе(eni, biiktigi, atauy) */
 static void kza_ui_open(double width, double height, kza_str title, int line, int col) {
     const char *path, *scale_text, *limit;
@@ -968,23 +1876,8 @@ static void kza_ui_open(double width, double height, kza_str title, int line, in
             if (kza_ui_number(scale_text, (int64_t)strlen(scale_text), &s) && s >= 0.5 && s <= 4.0)
                 scale = s;
         }
-    } else {
-#if defined(__APPLE__)
-        /* A test window (KZA_UI_FRAMES) does not take the keyboard from the user. */
-        if (!kza_mac_open(width, height, title, !kza_ui.has_limit, &scale))
-            kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
-        kza_ui.real = 1;
-        width = kza_mac.width;
-        height = kza_mac.height;
-#elif defined(_WIN32)
-        if (!kza_win_open(width, height, title, !kza_ui.has_limit, &scale))
-            kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
-        kza_ui.real = 1;
-        width = kza_win.width;
-        height = kza_win.height;
-#else
+    } else if (!kza_ui_real_open(&width, &height, title, &scale)) {
         kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
-#endif
     }
     kza_ui.trace = kza_ui_env("KZA_UI_TRACE") != NULL;
     kza_ui.dump = kza_ui_env("KZA_UI_DUMP");
@@ -1027,25 +1920,61 @@ static void kza_ui_type(const char *text, int64_t len) {
 }
 
 static double kza_ui_real_scale(void) {
+    switch (kza_ui.real) {
 #if defined(__APPLE__)
-    return kza_mac.scale;
-#elif defined(_WIN32)
-    return kza_win.scale;
-#else
-    return 1.0;
+    case KZA_REAL_MAC: return kza_mac.scale;
 #endif
+#if defined(_WIN32)
+    case KZA_REAL_WIN: return kza_win.scale;
+#else
+    case KZA_REAL_X11: return kza_x11.scale;
+#endif
+    }
+    return 1.0;
 }
 
 /* The program closed the window (terezе_zhap, KZA_UI_FRAMES): it goes from the screen. */
 static void kza_ui_hide(void) {
     if (kza_ui.real && kza_ui.open) {
+        switch (kza_ui.real) {
 #if defined(__APPLE__)
-        KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("close"));
-#elif defined(_WIN32)
-        kza_win.ShowWindow(kza_win.hwnd, SW_HIDE);
+        case KZA_REAL_MAC: KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("close")); break;
 #endif
+#if defined(_WIN32)
+        case KZA_REAL_WIN: kza_win.ShowWindow(kza_win.hwnd, SW_HIDE); break;
+#else
+        case KZA_REAL_X11: kza_x11_close(); break;
+#endif
+        }
     }
     kza_ui.open = 0;
+}
+
+/* Shows the picture in the real window. */
+static void kza_ui_real_present(void) {
+    switch (kza_ui.real) {
+#if defined(__APPLE__)
+    case KZA_REAL_MAC: kza_mac_present(&kza_ui.canvas); break;
+#endif
+#if defined(_WIN32)
+    case KZA_REAL_WIN: kza_win_present(&kza_ui.canvas); break;
+#else
+    case KZA_REAL_X11: kza_x11_present(&kza_ui.canvas); break;
+#endif
+    }
+}
+
+static void kza_ui_real_pump(int wait, double seconds) {
+    switch (kza_ui.real) {
+#if defined(__APPLE__)
+    case KZA_REAL_MAC: kza_mac_pump(wait, seconds); break;
+#endif
+#if defined(_WIN32)
+    case KZA_REAL_WIN: kza_win_pump(wait, seconds); break;
+#else
+    case KZA_REAL_X11: kza_x11_pump(wait, seconds); break;
+#endif
+    }
 }
 
 static void kza_ui_apply(const kza_ui_event *ev) {
@@ -1137,13 +2066,8 @@ static void kza_ui_frame(int wait, int line, int col) {
     kza_ui.typed_len = 0;
     if (kza_ui.real) {
         /* A test window (KZA_UI_FRAMES) gets no input to wait for. */
-#if defined(__APPLE__)
-        kza_mac_present(&kza_ui.canvas);
-        kza_mac_pump(wait && !kza_ui.has_limit, 1.0 / 60);
-#elif defined(_WIN32)
-        kza_win_present(&kza_ui.canvas);
-        kza_win_pump(wait && !kza_ui.has_limit, 1.0 / 60);
-#endif
+        kza_ui_real_present();
+        kza_ui_real_pump(wait && !kza_ui.has_limit, 1.0 / 60);
     } else {
         for (i = 0; i < kza_ui.event_count; i++)
             if (kza_ui.events[i].frame == n) kza_ui_apply(&kza_ui.events[i]);
@@ -1156,19 +2080,11 @@ static void kza_ui_frame(int wait, int line, int col) {
  * it (a test window, KZA_UI_FRAMES, does not wait). */
 static void kza_ui_finish(void) {
     if (!kza_ui.real || !kza_ui.open || kza_ui.has_limit) return;
-#if defined(__APPLE__)
-    kza_mac_present(&kza_ui.canvas);
+    kza_ui_real_present();
     while (kza_ui.open) {
-        kza_mac_pump(1, 0);
-        if (kza_ui.open) kza_mac_present(&kza_ui.canvas);
+        kza_ui_real_pump(1, 0);
+        if (kza_ui.open) kza_ui_real_present();
     }
-#elif defined(_WIN32)
-    kza_win_present(&kza_ui.canvas);
-    while (kza_ui.open) {
-        kza_win_pump(1, 0);
-        if (kza_ui.open) kza_win_present(&kza_ui.canvas);
-    }
-#endif
 }
 
 static kza_color kza_ui_color_of(kza_str text, int line, int col) {

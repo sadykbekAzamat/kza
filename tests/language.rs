@@ -1102,8 +1102,9 @@ fn tutorial_examples_and_code_blocks() {
             .collect();
         assert!(!blocks.is_empty(), "{name}: no code");
         for block in &blocks {
-            if let Err(errors) = kza::compile(block) {
-                panic!("{name}:\n{}", errors[0].render(block, &name, false));
+            let (sources, compiled) = kza::compile_program("main.kza", block);
+            if let Err(errors) = compiled {
+                panic!("{name}:\n{}", sources.render(&errors[0], false));
             }
         }
         let example = std::fs::read_to_string(dir.join("examples").join(format!("{name}.kza")))
@@ -1112,6 +1113,10 @@ fn tutorial_examples_and_code_blocks() {
             blocks[0], example,
             "{name}: the lesson shows another program"
         );
+        // Lessons that draw run without a window in tests/native.rs.
+        if draws(&example) {
+            continue;
+        }
         // `оқы` gets the end of input at once, not this process's standard input.
         let mut out = Vec::new();
         let mut input: &[u8] = b"";
@@ -1130,14 +1135,26 @@ fn all_examples_run() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "kza") {
             let source = std::fs::read_to_string(&path).unwrap();
-            let (_, result) = execute(&source);
-            if let Err(e) = result {
-                panic!("{}", e.render(&source, &path.display().to_string(), false));
+            let (sources, compiled) = kza::compile_program(&path.display().to_string(), &source);
+            if let Err(errors) = compiled {
+                panic!("{}", sources.render(&errors[0], false));
+            }
+            // Programs that draw run without a window in tests/native.rs.
+            if !draws(&source) {
+                let (_, result) = execute(&source);
+                if let Err(e) = result {
+                    panic!("{}", e.render(&source, &path.display().to_string(), false));
+                }
             }
             count += 1;
         }
     }
     assert!(count >= 5, "expected example programs in {dir}");
+}
+
+/// Whether a program opens a window: here, in-process, it would open a real one.
+fn draws(source: &str) -> bool {
+    source.contains("терезе(") || source.contains("\"@терезе\"")
 }
 
 /// Drawing built-ins: argument counts and types are checked before running; `түс` and

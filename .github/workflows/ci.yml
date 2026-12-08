@@ -29,12 +29,27 @@ jobs:
       - run: cargo test --locked
       - name: Run examples
         shell: bash
-        run: for f in examples/*.kza; do cargo run --quiet -- run "$f"; done
+        env:
+          # Programs that draw get an invisible window that closes after the first frame.
+          KZA_UI_HEADLESS: no-window.txt
+        run: |
+          printf '' > no-window.txt
+          for f in examples/*.kza; do cargo run --quiet -- run "$f"; done
       - name: Build and run hello as a native executable
         shell: bash
         run: |
           cargo run --quiet -- build examples/hello.kza -o hello
           ./hello
+      # A real X11 window (src/ui/x11.rs, the X11 part of kza_ui.c) on a virtual screen.
+      - name: Real windows under Xvfb
+        if: runner.os == 'Linux'
+        env:
+          KZA_UI_REAL: "1"
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked --test native real_windows
+          KZA_UI_FRAMES=20 xvfb-run -a -s "-screen 0 1280x1024x24" cargo run --quiet -- run examples/zhylan.kza
 
   # Build every example on macOS for Windows and Linux (with Zig), then run the programs on
   # those systems and compare with the interpreter.
@@ -54,7 +69,10 @@ jobs:
       - run: cargo test --locked --test native cross
       - name: Build the examples for Windows and Linux
         shell: bash
+        env:
+          KZA_UI_HEADLESS: no-window.txt
         run: |
+          printf '' > no-window.txt
           mkdir -p cross
           for f in examples/*.kza; do
             n=$(basename "$f" .kza)
@@ -85,8 +103,11 @@ jobs:
         env:
           # Collect garbage before every allocation, so that the collector is exercised here.
           KZA_GC_STRESS: "1"
+          # Programs that draw: an invisible window, closed after the first frame.
+          KZA_UI_HEADLESS: no-window.txt
         run: |
           cd cross
+          printf '' > no-window.txt
           for expected in *.expected; do
             n="${expected%.expected}"
             if [ "$RUNNER_OS" = "Windows" ]; then

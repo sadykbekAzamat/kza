@@ -1,8 +1,9 @@
 //! The window's thread. macOS allows windows only on the main thread, while `kzrunb run` runs
 //! the program on a thread of its own (for its large stack). So the main thread hosts the
-//! window (on Windows too, the same way): the program asks it over a channel to open the window, show each frame and give
-//! back the input, waiting meanwhile. `kzrunb` calls [`install`] before it starts the program
-//! and [`serve`] instead of joining the program's thread.
+//! window (on Windows and Linux too, the same way): the program asks it over a channel to open
+//! the window, show each frame and give back the input, waiting meanwhile. `kzrunb` calls
+//! [`install`] before it starts the program and [`serve`] instead of joining the program's
+//! thread.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -10,10 +11,67 @@ use std::thread::JoinHandle;
 
 use super::session::Event;
 
-#[cfg(target_os = "macos")]
-use super::macos as platform;
-#[cfg(windows)]
-use super::windows as platform;
+/// A window of this system: Cocoa on macOS, Win32 on Windows, X11 on Linux and other Unix
+/// systems (on macOS too with `KZA_UI_X11=1`).
+#[cfg(any(unix, windows))]
+enum Window {
+    #[cfg(target_os = "macos")]
+    Mac(super::macos::Window),
+    #[cfg(windows)]
+    Win(super::windows::Window),
+    #[cfg(unix)]
+    X11(super::x11::Window),
+}
+
+#[cfg(any(unix, windows))]
+macro_rules! each {
+    ($window:expr, $w:ident => $e:expr) => {
+        match $window {
+            #[cfg(target_os = "macos")]
+            Window::Mac($w) => $e,
+            #[cfg(windows)]
+            Window::Win($w) => $e,
+            #[cfg(unix)]
+            Window::X11($w) => $e,
+        }
+    };
+}
+
+#[cfg(any(unix, windows))]
+impl Window {
+    fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+        #[cfg(unix)]
+        if super::x11::wanted() {
+            return super::x11::Window::open(width, height, title, focus).map(Window::X11);
+        }
+        #[cfg(target_os = "macos")]
+        return super::macos::Window::open(width, height, title, focus).map(Window::Mac);
+        #[cfg(windows)]
+        return super::windows::Window::open(width, height, title, focus).map(Window::Win);
+        #[allow(unreachable_code)]
+        None
+    }
+
+    fn size(&self) -> (f64, f64, f64) {
+        each!(self, w => (w.width, w.height, w.scale))
+    }
+
+    fn present(&mut self, pixels: *const u32, width: usize, height: usize) {
+        each!(self, w => w.present(pixels, width, height))
+    }
+
+    fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
+        each!(self, w => w.pump(wait, seconds))
+    }
+
+    fn close(&mut self) {
+        each!(self, w => w.close())
+    }
+
+    fn is_visible(&self) -> bool {
+        each!(self, w => w.is_visible())
+    }
+}
 
 /// The pixels of the program's picture. The program waits until the host has shown them, so
 /// the host may read them meanwhile.
@@ -78,9 +136,9 @@ pub fn serve<T>(
     program: JoinHandle<T>,
     ended_well: impl Fn(&T) -> bool,
 ) -> std::thread::Result<T> {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     {
-        let mut window: Option<platform::Window> = None;
+        let mut window: Option<Window> = None;
         let mut open = false;
         while let Ok(request) = requests.recv() {
             match request {
@@ -91,9 +149,9 @@ pub fn serve<T>(
                     focus,
                     reply,
                 } => {
-                    window = platform::Window::open(width, height, &title, focus);
+                    window = Window::open(width, height, &title, focus);
                     open = window.is_some();
-                    let _ = reply.send(window.as_ref().map(|w| (w.width, w.height, w.scale)));
+                    let _ = reply.send(window.as_ref().map(Window::size));
                 }
                 Request::Frame {
                     pixels,
@@ -114,7 +172,7 @@ pub fn serve<T>(
                     let _ = reply.send(events);
                 }
                 Request::Close => {
-                    if let Some(w) = window.as_ref().filter(|_| open) {
+                    if let Some(w) = window.as_mut().filter(|_| open) {
                         w.close();
                     }
                     open = false;
@@ -132,7 +190,7 @@ pub fn serve<T>(
         }
         result
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (&requests, &ended_well);
         program.join()
