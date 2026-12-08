@@ -241,7 +241,13 @@ footer {
 }
 
 @media (max-width: 860px) {
-  main { grid-template-columns: 1fr; grid-auto-rows: minmax(320px, auto); }
+  /* The panels stand one under another: the page grows and scrolls instead of squeezing
+     them into the height of the screen (the footer used to cover them). */
+  html, body { height: auto; }
+  body { min-height: 100%; }
+  main { flex: none; grid-template-columns: 1fr; grid-auto-rows: minmax(320px, auto); }
+  .examples { flex: 1 1 100%; min-width: 0; }
+  .examples select { flex: 1; min-width: 0; max-width: none; }
   .side { grid-template-rows: minmax(220px, auto) minmax(120px, auto); }
   .top { flex-direction: column; align-items: flex-start; gap: 6px; }
   .status { margin-left: 0; width: 100%; }
