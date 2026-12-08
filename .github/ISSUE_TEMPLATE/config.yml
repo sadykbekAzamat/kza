@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "📘 KZA оқулығы · Учебник · Tutorial"
+    url: https://github.com/sadykbekAzamat/kza/blob/main/docs/oqulyq/README.md
+    about: "14 сабақ қазақ тілінде · 14 уроков на казахском"
+  - name: "▶ Ойын алаңы · Песочница · Playground"
+    url: https://sadykbekazamat.github.io/kza/
+    about: "KZA-ны браузерде көріңіз · Попробовать KZA в браузере"

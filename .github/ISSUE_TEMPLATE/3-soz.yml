@@ -1,0 +1,34 @@
+name: "🔤 Сөз ұсыну · Предложить слово · Suggest a word"
+description: "Кілт сөзге не функцияға жақсырақ қазақ сөзі · Более удачное казахское слово для ключевого слова или функции"
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        KZA сөздері ашық талқыланады. Жақсырақ сөз білсеңіз — жазыңыз!
+        Слова KZA обсуждаются открыто. Знаете слово удачнее — предложите!
+  - type: input
+    id: current
+    attributes:
+      label: "Қазіргі сөз · Сейчас · Current word"
+      placeholder: "әзірге"
+    validations:
+      required: true
+  - type: input
+    id: proposed
+    attributes:
+      label: "Ұсынылатын сөз · Предлагаемое слово · Proposed word"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: "Неге жақсырақ? · Почему лучше? · Why is it better?"
+      description: "Мағынасы, қолданылуы, сөздіктер, оқулықтар · Значение, употребление, словари, учебники"
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: "Кодтағы мысал · Пример в коде · Example in code"
+      render: text

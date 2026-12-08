@@ -1,0 +1,22 @@
+name: "💡 Ұсыныс · Идея · Idea"
+description: "Жаңа мүмкіндік не жақсарту · Новая возможность или улучшение · A new feature"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: "Не қажет? · Что нужно? · What do you need?"
+      description: "Қандай есепті шешкіңіз келеді? · Какую задачу хотите решить?"
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: "Кодта қалай көрінеді? · Как это выглядело бы в коде? · How would it look in code?"
+      description: "Болашақ KZA-дағы мысал · Пример на KZA, как вы это видите"
+      render: text
+  - type: textarea
+    id: why
+    attributes:
+      label: "Неге маңызды? · Почему это важно? · Why does it matter?"
+      description: "Мысалы: сабақта, жобада, ойында · Например: на уроке, в проекте, в игре"

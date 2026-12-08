@@ -1,0 +1,57 @@
+name: "🐞 Қате · Ошибка · Bug"
+description: "Бірдеңе дұрыс жұмыс істемейді · Что-то работает не так · Something does not work"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Рақмет! Қазақша, орысша немесе ағылшынша жаза беріңіз.
+        Спасибо! Можно писать по-казахски, по-русски или по-английски.
+  - type: textarea
+    id: code
+    attributes:
+      label: "KZA коды · Код · Code"
+      description: "Қатені көрсететін ең қысқа бағдарлама · Самая короткая программа, на которой видна ошибка"
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "Не болды? · Что произошло? · What happened?"
+      description: "Қате хабарын толық көшіріңіз · Скопируйте сообщение целиком"
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Не күттіңіз? · Что ожидали? · What did you expect?"
+  - type: dropdown
+    id: where
+    attributes:
+      label: "Қайда? · Где? · Where?"
+      options:
+        - "kzrunb run"
+        - "kzrunb build (.exe)"
+        - "Ойын алаңы · Песочница · Playground"
+        - "VS Code"
+        - "Орнату · Установка · Install"
+        - "Басқа · Другое · Other"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: "Жүйе · Система · System"
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - "Браузер · Browser"
+  - type: input
+    id: version
+    attributes:
+      label: "Нұсқа · Версия · Version"
+      description: "`kzrunb --version`"
+      placeholder: "kzrunb 0.6.0"
