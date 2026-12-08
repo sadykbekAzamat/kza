@@ -132,10 +132,13 @@ fn cmd_run(path: &str) -> u8 {
         return 1;
     };
     let thread_path = path.to_string();
+    // This (main) thread shows the program's window, if it opens one (macOS needs that).
+    let window_requests = kza::ui::host::install();
     let handle = thread::Builder::new()
         .name("kza-main".into())
         .stack_size(STACK_SIZE)
         .spawn(move || {
+            let _done = kza::ui::host::DoneGuard;
             let (sources, compiled) = kza::compile_program(&thread_path, &source);
             let result = compiled.and_then(|compiled| {
                 let stdout = io::stdout();
@@ -147,7 +150,7 @@ fn cmd_run(path: &str) -> u8 {
             (sources, result)
         });
     let result = match handle {
-        Ok(handle) => handle.join(),
+        Ok(handle) => kza::ui::host::serve(window_requests, handle, |(_, result)| result.is_ok()),
         Err(e) => {
             eprintln!("қате: орындау ағынын бастау мүмкін болмады: {e}");
             return 1;

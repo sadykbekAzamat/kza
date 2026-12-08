@@ -191,7 +191,7 @@ same scenes with both and compares the picture after every command.
 
 | Where | Window | Checked in 21.1 |
 |---|---|---|
-| macOS | Cocoa through the Objective-C runtime (`objc_msgSend`), AppKit and CoreGraphics opened with `dlopen`; the frame is a `CGImage` set as the view layer's contents; Retina scale from `backingScaleFactor`. | A window with an animated framebuffer: C built with clang and with `zig cc` for arm64 and x86_64 (no `-framework` flags; links only `libSystem`), and Rust with the program on a worker thread and the window on the main thread. |
+| macOS | **Done (21.5).** Cocoa through the Objective-C runtime (`objc_msgSend`), AppKit and CoreGraphics opened with `dlopen` (the program links only `libSystem`, so `zig cc` builds it too); the frame is a `CGImage` in sRGB set as the view layer's contents; Retina scale from `backingScaleFactor`. Keys by their place (virtual key codes), typed text in any layout from the key events, the wheel, Shift/Ctrl, resizing (a new, white picture of the new size), closing (the red button, Cmd+W, Cmd+Q). `кадр()` keeps 60 frames a second; `оқиға_күт()` sleeps in `nextEventMatchingMask` until input comes. A window still open when the program ends stays until the user closes it; one closed by an error goes with it. | Interpreter and executable: 30 real frames each, the same hashes; key, typed text (`ә`) and mouse events posted to the window arrive. |
 | Windows | Win32 + GDI: `StretchDIBits`; per-monitor DPI (v2); text input from `WM_CHAR` (UTF-16 → UTF-8). A program that draws is built for the GUI subsystem: no console window. | Built with `zig cc` for x64 and arm64, console and GUI subsystem, `-Wall -Wextra` clean. Runs in CI (21.6). |
 | Playground | The page gives the worker an `OffscreenCanvas`; the interpreter (WebAssembly) puts each frame on it. Input reaches the running program through a `SharedArrayBuffer`, which needs cross-origin isolation: GitHub Pages cannot send the COOP/COEP headers, so a small service worker adds them. Without isolation, programs draw but get no input, and the page says so. | — (21.7) |
 | Linux | X11, spoken over the X socket directly (the Linux `kzrunb` is a static musl program and cannot load `libX11`). Until 21.10, drawing on Linux is a clear error. | — (21.10) |
@@ -199,9 +199,13 @@ same scenes with both and compares the picture after every command.
 ### The interpreter's threads
 
 `kzrunb run` already runs the program on its own thread with a large stack. With a window,
-the main thread becomes the window's: macOS allows windows only there. The program thread
-asks for a window, sends each frame and gets the input back over channels; it waits while the
-main thread shows the frame. The REPL does not open windows (an error says so).
+the main thread becomes the window's (`src/ui/host.rs`): macOS allows windows only there. The
+program thread asks for a window, sends each frame (a pointer to its pixels: it waits until
+they are shown) and gets the input back as a list of events; the C runtime turns system
+events into the same events. The REPL and other users of the library get no window.
+- **Test windows:** with `KZA_UI_FRAMES` a real window does not take the keyboard from the
+  user, `оқиға_күт()` does not wait for input, and the window does not stay after the
+  program. `KZA_UI_REAL=1 cargo test` runs the real-window test.
 
 ## Testing
 

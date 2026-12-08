@@ -70,7 +70,8 @@ enum {
     KZA_EV_TAP,
     KZA_EV_KEY_DOWN,
     KZA_EV_KEY_UP,
-    KZA_EV_CLOSE
+    KZA_EV_CLOSE,
+    KZA_EV_RESIZE /* a real window: x, y are the new width and height in points */
 };
 
 typedef struct {
@@ -82,7 +83,7 @@ typedef struct {
 } kza_ui_event;
 
 static struct {
-    int exists, open;
+    int exists, open, real; /* real: a window on the screen, not a script */
     double width, height;
     uint64_t frame;
     kza_canvas canvas;
@@ -242,6 +243,303 @@ static const char *kza_ui_env(const char *name) {
     return v && *v ? v : NULL;
 }
 
+/* ---------------------------------------------------------------- macOS window */
+
+#ifdef __APPLE__
+/* Cocoa through the Objective-C runtime: AppKit and CoreGraphics are opened with dlopen, so
+ * the program links only libSystem and zig cc can build it on any system. Mirrors
+ * src/ui/macos.rs. */
+#include <dlfcn.h>
+
+typedef void *kza_id;
+typedef void *kza_sel;
+typedef struct {
+    double x, y;
+} kza_cgpoint;
+typedef struct {
+    double x, y, w, h;
+} kza_cgrect;
+
+typedef kza_id (*kza_msg_id)(kza_id, kza_sel);
+typedef kza_id (*kza_msg_id_str)(kza_id, kza_sel, const char *);
+typedef kza_id (*kza_msg_id_d)(kza_id, kza_sel, double);
+typedef void (*kza_msg_v)(kza_id, kza_sel);
+typedef void (*kza_msg_v_b)(kza_id, kza_sel, signed char);
+typedef void (*kza_msg_v_d)(kza_id, kza_sel, double);
+typedef void (*kza_msg_v_l)(kza_id, kza_sel, long);
+typedef void (*kza_msg_v_id)(kza_id, kza_sel, kza_id);
+typedef signed char (*kza_msg_b)(kza_id, kza_sel);
+typedef double (*kza_msg_d)(kza_id, kza_sel);
+typedef unsigned long (*kza_msg_ul)(kza_id, kza_sel);
+typedef unsigned short (*kza_msg_us)(kza_id, kza_sel);
+typedef const char *(*kza_msg_s)(kza_id, kza_sel);
+typedef kza_cgpoint (*kza_msg_pt)(kza_id, kza_sel);
+typedef kza_cgrect (*kza_msg_rect)(kza_id, kza_sel);
+typedef void (*kza_msg_rect_stret)(kza_cgrect *, kza_id, kza_sel);
+typedef kza_id (*kza_msg_init_win)(kza_id, kza_sel, kza_cgrect, unsigned long, unsigned long, signed char);
+typedef kza_id (*kza_msg_next)(kza_id, kza_sel, unsigned long long, kza_id, kza_id, signed char);
+
+static struct {
+    kza_id (*cls)(const char *);
+    kza_sel (*sel)(const char *);
+    void *msg, *msg_stret;
+    void *(*pool_push)(void);
+    void (*pool_pop)(void *);
+    void *(*ctx_create)(void *, size_t, size_t, size_t, size_t, void *, uint32_t);
+    void *(*img_create)(void *);
+    void (*img_release)(void *);
+    void (*ctx_release)(void *);
+    kza_id app, win, view, layer, mode;
+    void *colorspace;
+    double width, height, scale; /* the content's size in points, pixels per point */
+} kza_mac;
+
+#define KZA_OBJC(type) ((type)kza_mac.msg)
+#define KZA_SEL(name) kza_mac.sel(name)
+#define KZA_CLS(name) kza_mac.cls(name)
+
+static void *kza_mac_sym(void *lib, const char *name) {
+    return lib ? dlsym(lib, name) : NULL;
+}
+
+static kza_cgrect kza_mac_rect(kza_id object, const char *selector) {
+#if defined(__x86_64__)
+    kza_cgrect r;
+    ((kza_msg_rect_stret)kza_mac.msg_stret)(&r, object, KZA_SEL(selector));
+    return r;
+#else
+    return KZA_OBJC(kza_msg_rect)(object, KZA_SEL(selector));
+#endif
+}
+
+static double kza_mac_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Where the window's content is now, in points and pixels per point. */
+static void kza_mac_measure(double *width, double *height, double *scale) {
+    kza_cgrect r = kza_mac_rect(kza_mac.view, "bounds");
+    *width = r.w;
+    *height = r.h;
+    *scale = KZA_OBJC(kza_msg_d)(kza_mac.win, KZA_SEL("backingScaleFactor"));
+}
+
+/* Opens the window; 0 when Cocoa cannot be reached. `focus`: take the keyboard (not for
+ * test windows). */
+static int kza_mac_open(double width, double height, kza_str title, int focus, double *scale) {
+    void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW | RTLD_GLOBAL);
+    void *appkit = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW | RTLD_GLOBAL);
+    void *cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW | RTLD_GLOBAL);
+    void **mode, **srgb;
+    void *(*space_named)(void *);
+    char *name;
+    kza_cgrect rect;
+    kza_id s;
+    kza_mac.cls = (kza_id(*)(const char *))kza_mac_sym(objc, "objc_getClass");
+    kza_mac.sel = (kza_sel(*)(const char *))kza_mac_sym(objc, "sel_registerName");
+    kza_mac.msg = kza_mac_sym(objc, "objc_msgSend");
+    kza_mac.msg_stret = kza_mac_sym(objc, "objc_msgSend_stret");
+    kza_mac.pool_push = (void *(*)(void))kza_mac_sym(objc, "objc_autoreleasePoolPush");
+    kza_mac.pool_pop = (void (*)(void *))kza_mac_sym(objc, "objc_autoreleasePoolPop");
+    kza_mac.ctx_create = (void *(*)(void *, size_t, size_t, size_t, size_t, void *, uint32_t))kza_mac_sym(
+        cg, "CGBitmapContextCreate");
+    kza_mac.img_create = (void *(*)(void *))kza_mac_sym(cg, "CGBitmapContextCreateImage");
+    kza_mac.img_release = (void (*)(void *))kza_mac_sym(cg, "CGImageRelease");
+    kza_mac.ctx_release = (void (*)(void *))kza_mac_sym(cg, "CGContextRelease");
+    space_named = (void *(*)(void *))kza_mac_sym(cg, "CGColorSpaceCreateWithName");
+    srgb = (void **)kza_mac_sym(cg, "kCGColorSpaceSRGB");
+    mode = (void **)kza_mac_sym(appkit, "NSDefaultRunLoopMode");
+    if (!kza_mac.cls || !kza_mac.sel || !kza_mac.msg || !kza_mac.pool_push || !kza_mac.ctx_create ||
+        !kza_mac.img_create || !space_named || !srgb || !mode)
+        return 0;
+#if defined(__x86_64__)
+    if (!kza_mac.msg_stret) return 0;
+#endif
+    kza_mac.mode = *mode;
+    kza_mac.colorspace = space_named(*srgb);
+    kza_mac.app = KZA_OBJC(kza_msg_id)(KZA_CLS("NSApplication"), KZA_SEL("sharedApplication"));
+    if (!kza_mac.app) return 0;
+    KZA_OBJC(kza_msg_v_l)(kza_mac.app, KZA_SEL("setActivationPolicy:"), 0); /* regular app */
+    rect.x = 0;
+    rect.y = 0;
+    rect.w = width;
+    rect.h = height;
+    kza_mac.win = KZA_OBJC(kza_msg_id)(KZA_CLS("NSWindow"), KZA_SEL("alloc"));
+    /* titled | closable | miniaturizable | resizable, buffered */
+    kza_mac.win = KZA_OBJC(kza_msg_init_win)(kza_mac.win, KZA_SEL("initWithContentRect:styleMask:backing:defer:"),
+                                             rect, 1 | 2 | 4 | 8, 2, 0);
+    if (!kza_mac.win) return 0;
+    KZA_OBJC(kza_msg_v_b)(kza_mac.win, KZA_SEL("setReleasedWhenClosed:"), 0);
+    KZA_OBJC(kza_msg_v_b)(kza_mac.win, KZA_SEL("setAcceptsMouseMovedEvents:"), 1);
+    name = (char *)malloc((size_t)title.len + 1);
+    if (!name) abort();
+    memcpy(name, title.ptr, (size_t)title.len);
+    name[title.len] = '\0';
+    s = KZA_OBJC(kza_msg_id_str)(KZA_CLS("NSString"), KZA_SEL("stringWithUTF8String:"), name);
+    free(name);
+    if (s) KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("setTitle:"), s);
+    KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("center"));
+    if (focus) {
+        KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("makeKeyAndOrderFront:"), NULL);
+        KZA_OBJC(kza_msg_v_b)(kza_mac.app, KZA_SEL("activateIgnoringOtherApps:"), 1);
+    } else {
+        KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("orderFrontRegardless"));
+    }
+    KZA_OBJC(kza_msg_v)(kza_mac.app, KZA_SEL("finishLaunching"));
+    kza_mac.view = KZA_OBJC(kza_msg_id)(kza_mac.win, KZA_SEL("contentView"));
+    KZA_OBJC(kza_msg_v_b)(kza_mac.view, KZA_SEL("setWantsLayer:"), 1);
+    kza_mac.layer = KZA_OBJC(kza_msg_id)(kza_mac.view, KZA_SEL("layer"));
+    kza_mac_measure(&kza_mac.width, &kza_mac.height, &kza_mac.scale);
+    KZA_OBJC(kza_msg_v_d)(kza_mac.layer, KZA_SEL("setContentsScale:"), kza_mac.scale);
+    *scale = kza_mac.scale;
+    return 1;
+}
+
+/* Puts the picture on the screen. */
+static void kza_mac_present(const kza_canvas *c) {
+    void *pool = kza_mac.pool_push();
+    void *ctx = kza_mac.ctx_create(c->pixels, (size_t)c->width, (size_t)c->height, 8, (size_t)c->width * 4,
+                                   kza_mac.colorspace, 6u | (2u << 12)); /* xRGB, 32-bit little */
+    if (ctx) {
+        void *image = kza_mac.img_create(ctx);
+        KZA_OBJC(kza_msg_v_id)(kza_mac.layer, KZA_SEL("setContents:"), (kza_id)image);
+        KZA_OBJC(kza_msg_v)(KZA_CLS("CATransaction"), KZA_SEL("flush"));
+        if (image) kza_mac.img_release(image);
+        kza_mac.ctx_release(ctx);
+    }
+    kza_mac.pool_pop(pool);
+}
+
+/* A key by its place on the keyboard (virtual key code); -1 for others. */
+static int kza_mac_key(unsigned code) {
+    static const char letters[] = "asdfhgzxcv\0bqweryt123465\0" "97\0" "80\0ou\0ip\0lj\0k";
+    if (code < sizeof letters - 1 && letters[code]) return letters[code];
+    switch (code) {
+    case 45: return 'n';
+    case 46: return 'm';
+    case 36: case 76: return KZA_KEY_ENTER;
+    case 48: return KZA_KEY_TAB;
+    case 49: return KZA_KEY_SPACE;
+    case 51: return KZA_KEY_BACKSPACE;
+    case 53: return KZA_KEY_ESCAPE;
+    case 117: return KZA_KEY_DELETE;
+    case 123: return KZA_KEY_LEFT;
+    case 124: return KZA_KEY_RIGHT;
+    case 125: return KZA_KEY_DOWN;
+    case 126: return KZA_KEY_UP;
+    case 56: case 60: return KZA_KEY_SHIFT;
+    case 59: case 62: return KZA_KEY_CTRL;
+    }
+    return -1;
+}
+
+static void kza_ui_apply(const kza_ui_event *ev);
+
+static void kza_mac_emit(int kind, double x, double y, int key, const char *text, int64_t len) {
+    kza_ui_event ev;
+    ev.frame = 0;
+    ev.kind = kind;
+    ev.x = x;
+    ev.y = y;
+    ev.key = key;
+    ev.text = text;
+    ev.text_len = len;
+    kza_ui_apply(&ev);
+}
+
+/* One event from the system: 1 when it is input for the program. */
+static int kza_mac_event(kza_id ev) {
+    unsigned long type = KZA_OBJC(kza_msg_ul)(ev, KZA_SEL("type"));
+    unsigned long flags = KZA_OBJC(kza_msg_ul)(ev, KZA_SEL("modifierFlags"));
+    int command = (flags & (1ul << 20)) != 0, control = (flags & (1ul << 18)) != 0;
+    switch (type) {
+    case 1: case 2: case 5: case 6: { /* left down, left up, moved, left dragged */
+        kza_cgpoint p = KZA_OBJC(kza_msg_pt)(ev, KZA_SEL("locationInWindow"));
+        kza_mac_emit(KZA_EV_MOUSE, p.x, kza_mac.height - p.y, 0, NULL, 0);
+        if (type == 1) kza_mac_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
+        if (type == 2) kza_mac_emit(KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
+        KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev); /* the title bar, resizing */
+        return 1;
+    }
+    case 22: /* scroll wheel: up is positive */
+        kza_mac_emit(KZA_EV_SCROLL, KZA_OBJC(kza_msg_d)(ev, KZA_SEL("deltaY")), 0, 0, NULL, 0);
+        return 1;
+    case 10: case 11: { /* key down, key up */
+        unsigned code = KZA_OBJC(kza_msg_us)(ev, KZA_SEL("keyCode"));
+        int key = kza_mac_key(code);
+        if (type == 10 && command && (code == 12 || code == 13)) { /* Cmd+Q, Cmd+W */
+            kza_mac_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            return 1;
+        }
+        if (key >= 0) kza_mac_emit(type == 10 ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
+        if (type == 10 && !command && !control) {
+            kza_id chars = KZA_OBJC(kza_msg_id)(ev, KZA_SEL("characters"));
+            const char *text = chars ? KZA_OBJC(kza_msg_s)(chars, KZA_SEL("UTF8String")) : NULL;
+            const unsigned char *p = (const unsigned char *)text;
+            while (p && *p) {
+                const unsigned char *start = p;
+                uint32_t c = kza_font_next(&p);
+                /* not control characters, not the private-use codes of arrows and F-keys */
+                if (c >= 0x20 && c != 0x7F && !(c >= 0xF700 && c <= 0xF8FF))
+                    kza_mac_emit(KZA_EV_TEXT, 0, 0, 0, (const char *)start, (int64_t)(p - start));
+            }
+        }
+        return 1; /* not sent on: an unhandled key would beep */
+    }
+    case 12: { /* modifier keys */
+        int shift = (flags & (1ul << 17)) != 0;
+        if (shift != (kza_ui.keys_down[KZA_KEY_SHIFT] != 0))
+            kza_mac_emit(shift ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_SHIFT, NULL, 0);
+        if (control != (kza_ui.keys_down[KZA_KEY_CTRL] != 0))
+            kza_mac_emit(control ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CTRL, NULL, 0);
+        return 1;
+    }
+    }
+    KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev);
+    return 0;
+}
+
+/* Handles the system's events: for `seconds`, or (wait) until some input has come. The input
+ * goes to kza_ui_apply; a closed or resized window too. */
+static void kza_mac_pump(int wait, double seconds) {
+    void *pool = kza_mac.pool_push();
+    double end = kza_mac_now() + seconds, w, h, scale;
+    int got = 0;
+    for (;;) {
+        kza_id until, ev;
+        if (wait && !got) {
+            until = KZA_OBJC(kza_msg_id)(KZA_CLS("NSDate"), KZA_SEL("distantFuture"));
+        } else {
+            double left = end - kza_mac_now();
+            until = !wait && left > 0
+                        ? KZA_OBJC(kza_msg_id_d)(KZA_CLS("NSDate"), KZA_SEL("dateWithTimeIntervalSinceNow:"), left)
+                        : KZA_OBJC(kza_msg_id)(KZA_CLS("NSDate"), KZA_SEL("distantPast"));
+        }
+        ev = KZA_OBJC(kza_msg_next)(kza_mac.app, KZA_SEL("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                                    ~0ull, until, kza_mac.mode, 1);
+        if (!ev) break;
+        if (kza_mac_event(ev)) got = 1;
+        if (!KZA_OBJC(kza_msg_b)(kza_mac.win, KZA_SEL("isVisible"))) {
+            kza_mac_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            break;
+        }
+        kza_mac_measure(&w, &h, &scale);
+        if (w != kza_mac.width || h != kza_mac.height || scale != kza_mac.scale) {
+            kza_mac.width = w;
+            kza_mac.height = h;
+            kza_mac.scale = scale;
+            KZA_OBJC(kza_msg_v_d)(kza_mac.layer, KZA_SEL("setContentsScale:"), scale);
+            kza_mac_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
+            got = 1;
+        }
+        if (!kza_ui.open) break;
+    }
+    kza_mac.pool_pop(pool);
+}
+#endif
+
 /* Reads the script file; on an error, fails at (line, col) of `terezе(...)`. */
 static void kza_ui_read_script(const char *path, int line, int col) {
     FILE *f = fopen(path, "rb");
@@ -299,21 +597,32 @@ static void kza_ui_read_script(const char *path, int line, int col) {
 static void kza_ui_open(double width, double height, kza_str title, int line, int col) {
     const char *path, *scale_text, *limit;
     double scale = 1.0;
-    (void)title;
     if (kza_ui.exists) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_TWICE, line, col);
     if (!(width >= 1.0 && width <= 8192.0) || !(height >= 1.0 && height <= 8192.0))
         kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_BAD_SIZE, line, col);
-    path = kza_ui_env("KZA_UI_HEADLESS");
-    if (!path) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
-    kza_ui_read_script(path, line, col);
-    scale_text = kza_ui_env("KZA_UI_SCALE");
-    if (scale_text) {
-        double s;
-        if (kza_ui_number(scale_text, (int64_t)strlen(scale_text), &s) && s >= 0.5 && s <= 4.0)
-            scale = s;
-    }
     limit = kza_ui_env("KZA_UI_FRAMES");
     if (limit) kza_ui.has_limit = kza_ui_count(limit, (int64_t)strlen(limit), &kza_ui.frame_limit);
+    path = kza_ui_env("KZA_UI_HEADLESS");
+    if (path) {
+        kza_ui_read_script(path, line, col);
+        scale_text = kza_ui_env("KZA_UI_SCALE");
+        if (scale_text) {
+            double s;
+            if (kza_ui_number(scale_text, (int64_t)strlen(scale_text), &s) && s >= 0.5 && s <= 4.0)
+                scale = s;
+        }
+    } else {
+#ifdef __APPLE__
+        /* A test window (KZA_UI_FRAMES) does not take the keyboard from the user. */
+        if (!kza_mac_open(width, height, title, !kza_ui.has_limit, &scale))
+            kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
+        kza_ui.real = 1;
+        width = kza_mac.width;
+        height = kza_mac.height;
+#else
+        kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
+#endif
+    }
     kza_ui.trace = kza_ui_env("KZA_UI_TRACE") != NULL;
     kza_ui.dump = kza_ui_env("KZA_UI_DUMP");
     kza_canvas_init(&kza_ui.canvas, width, height, scale);
@@ -352,6 +661,14 @@ static void kza_ui_type(const char *text, int64_t len) {
     kza_ui.typed_len += len;
 }
 
+static double kza_ui_real_scale(void) {
+#ifdef __APPLE__
+    return kza_mac.scale;
+#else
+    return 1.0;
+#endif
+}
+
 static void kza_ui_apply(const kza_ui_event *ev) {
     switch (ev->kind) {
     case KZA_EV_MOUSE:
@@ -384,6 +701,12 @@ static void kza_ui_apply(const kza_ui_event *ev) {
     case KZA_EV_KEY_UP:
         kza_ui.keys_down[ev->key] = 0;
         break;
+    case KZA_EV_RESIZE:
+        kza_ui.width = ev->x;
+        kza_ui.height = ev->y;
+        free(kza_ui.canvas.pixels);
+        kza_canvas_init(&kza_ui.canvas, ev->x, ev->y, kza_ui.real ? kza_ui_real_scale() : kza_ui.canvas.scale);
+        break;
     default:
         kza_ui.open = 0;
     }
@@ -413,7 +736,6 @@ static void kza_ui_frame(int wait, int line, int col) {
     uint64_t n;
     size_t i;
     int k;
-    (void)wait;
     kza_ui_need(line, col);
     if (!kza_ui.open) return;
     fflush(stdout);
@@ -434,10 +756,31 @@ static void kza_ui_frame(int wait, int line, int col) {
         kza_ui.keys_tapped[k] = 0;
     }
     kza_ui.typed_len = 0;
-    for (i = 0; i < kza_ui.event_count; i++)
-        if (kza_ui.events[i].frame == n) kza_ui_apply(&kza_ui.events[i]);
-    if (n > kza_ui.last_frame) kza_ui.open = 0;
+    if (kza_ui.real) {
+#ifdef __APPLE__
+        kza_mac_present(&kza_ui.canvas);
+        /* A test window (KZA_UI_FRAMES) gets no input to wait for. */
+        kza_mac_pump(wait && !kza_ui.has_limit, 1.0 / 60);
+#endif
+    } else {
+        for (i = 0; i < kza_ui.event_count; i++)
+            if (kza_ui.events[i].frame == n) kza_ui_apply(&kza_ui.events[i]);
+        if (n > kza_ui.last_frame) kza_ui.open = 0;
+    }
     if (kza_ui.has_limit && n >= kza_ui.frame_limit) kza_ui.open = 0;
+}
+
+/* After the program: a real window stays, showing the last picture, until the user closes
+ * it (a test window, KZA_UI_FRAMES, does not wait). */
+static void kza_ui_finish(void) {
+    if (!kza_ui.real || !kza_ui.open || kza_ui.has_limit) return;
+#ifdef __APPLE__
+    kza_mac_present(&kza_ui.canvas);
+    while (kza_ui.open) {
+        kza_mac_pump(1, 0);
+        if (kza_ui.open) kza_mac_present(&kza_ui.canvas);
+    }
+#endif
 }
 
 static kza_color kza_ui_color_of(kza_str text, int line, int col) {

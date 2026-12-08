@@ -1,0 +1,430 @@
+//! A real window on macOS, for `kzrunb run`: Cocoa through the Objective-C runtime, AppKit and
+//! CoreGraphics opened with `dlopen` (no crates, nothing to link). The same as the macOS part
+//! of `runtime/kza_ui.c`. Everything here runs on the main thread.
+
+// Function pointers from `dlsym` become the types of the fields they go into.
+#![allow(clippy::missing_transmute_annotations)]
+
+use std::ffi::{c_char, c_void, CString};
+use std::time::{Duration, Instant};
+
+use super::session::{Event, Key, KEY_BACKSPACE, KEY_CTRL, KEY_DELETE, KEY_DOWN, KEY_ENTER};
+use super::session::{KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_UP};
+
+type Id = *mut c_void;
+type Sel = *mut c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+extern "C" {
+    fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
+const RTLD_NOW: i32 = 2;
+const RTLD_GLOBAL: i32 = 8;
+
+fn open_lib(path: &str) -> *mut c_void {
+    let c = CString::new(path).unwrap();
+    unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_GLOBAL) }
+}
+
+fn sym(lib: *mut c_void, name: &str) -> *mut c_void {
+    if lib.is_null() {
+        return std::ptr::null_mut();
+    }
+    let c = CString::new(name).unwrap();
+    unsafe { dlsym(lib, c.as_ptr()) }
+}
+
+type CtxCreate =
+    extern "C" fn(*mut c_void, usize, usize, usize, usize, *mut c_void, u32) -> *mut c_void;
+
+pub struct Window {
+    get_class: extern "C" fn(*const c_char) -> Id,
+    sel_name: extern "C" fn(*const c_char) -> Sel,
+    msg: *mut c_void,
+    msg_stret: *mut c_void,
+    pool_push: extern "C" fn() -> *mut c_void,
+    pool_pop: extern "C" fn(*mut c_void),
+    ctx_create: CtxCreate,
+    img_create: extern "C" fn(*mut c_void) -> *mut c_void,
+    img_release: extern "C" fn(*mut c_void),
+    ctx_release: extern "C" fn(*mut c_void),
+    colorspace: *mut c_void,
+    mode: Id,
+    app: Id,
+    win: Id,
+    view: Id,
+    layer: Id,
+    /// The content's size in points, and pixels per point.
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    shift: bool,
+    control: bool,
+}
+
+impl Window {
+    fn class(&self, name: &str) -> Id {
+        let c = CString::new(name).unwrap();
+        (self.get_class)(c.as_ptr())
+    }
+
+    fn sel(&self, name: &str) -> Sel {
+        let c = CString::new(name).unwrap();
+        (self.sel_name)(c.as_ptr())
+    }
+
+    unsafe fn m0<R>(&self, o: Id, s: &str) -> R {
+        let f: extern "C" fn(Id, Sel) -> R = std::mem::transmute(self.msg);
+        f(o, self.sel(s))
+    }
+
+    unsafe fn m1<A, R>(&self, o: Id, s: &str, a: A) -> R {
+        let f: extern "C" fn(Id, Sel, A) -> R = std::mem::transmute(self.msg);
+        f(o, self.sel(s), a)
+    }
+
+    unsafe fn rect(&self, o: Id, s: &str) -> Rect {
+        if cfg!(target_arch = "x86_64") {
+            let f: extern "C" fn(*mut Rect, Id, Sel) = std::mem::transmute(self.msg_stret);
+            let mut r = Rect::default();
+            f(&mut r, o, self.sel(s));
+            r
+        } else {
+            self.m0(o, s)
+        }
+    }
+
+    /// Opens the window; `None` when Cocoa cannot be reached. `focus`: take the keyboard
+    /// (not for test windows).
+    pub fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+        let objc = open_lib("/usr/lib/libobjc.A.dylib");
+        let appkit = open_lib("/System/Library/Frameworks/AppKit.framework/AppKit");
+        let cg = open_lib("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+        let pointers = [
+            sym(objc, "objc_getClass"),
+            sym(objc, "sel_registerName"),
+            sym(objc, "objc_msgSend"),
+            sym(objc, "objc_autoreleasePoolPush"),
+            sym(objc, "objc_autoreleasePoolPop"),
+            sym(cg, "CGBitmapContextCreate"),
+            sym(cg, "CGBitmapContextCreateImage"),
+            sym(cg, "CGImageRelease"),
+            sym(cg, "CGContextRelease"),
+            sym(cg, "CGColorSpaceCreateWithName"),
+            sym(cg, "kCGColorSpaceSRGB"),
+            sym(appkit, "NSDefaultRunLoopMode"),
+        ];
+        let msg_stret = sym(objc, "objc_msgSend_stret");
+        if pointers.iter().any(|p| p.is_null())
+            || (cfg!(target_arch = "x86_64") && msg_stret.is_null())
+        {
+            return None;
+        }
+        unsafe {
+            let space_named: extern "C" fn(*mut c_void) -> *mut c_void =
+                std::mem::transmute(pointers[9]);
+            let mut w = Window {
+                get_class: std::mem::transmute(pointers[0]),
+                sel_name: std::mem::transmute(pointers[1]),
+                msg: pointers[2],
+                msg_stret,
+                pool_push: std::mem::transmute(pointers[3]),
+                pool_pop: std::mem::transmute(pointers[4]),
+                ctx_create: std::mem::transmute(pointers[5]),
+                img_create: std::mem::transmute(pointers[6]),
+                img_release: std::mem::transmute(pointers[7]),
+                ctx_release: std::mem::transmute(pointers[8]),
+                colorspace: space_named(*(pointers[10] as *const *mut c_void)),
+                mode: *(pointers[11] as *const Id),
+                app: std::ptr::null_mut(),
+                win: std::ptr::null_mut(),
+                view: std::ptr::null_mut(),
+                layer: std::ptr::null_mut(),
+                width,
+                height,
+                scale: 1.0,
+                shift: false,
+                control: false,
+            };
+            w.app = w.m0(w.class("NSApplication"), "sharedApplication");
+            if w.app.is_null() {
+                return None;
+            }
+            let _: () = w.m1(w.app, "setActivationPolicy:", 0i64);
+            let alloc: Id = w.m0(w.class("NSWindow"), "alloc");
+            let init: extern "C" fn(Id, Sel, Rect, u64, u64, i8) -> Id = std::mem::transmute(w.msg);
+            let rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            };
+            w.win = init(
+                alloc,
+                w.sel("initWithContentRect:styleMask:backing:defer:"),
+                rect,
+                1 | 2 | 4 | 8,
+                2,
+                0,
+            );
+            if w.win.is_null() {
+                return None;
+            }
+            let _: () = w.m1(w.win, "setReleasedWhenClosed:", 0i8);
+            let _: () = w.m1(w.win, "setAcceptsMouseMovedEvents:", 1i8);
+            let title = CString::new(title.replace('\0', "")).unwrap();
+            let t: Id = w.m1(w.class("NSString"), "stringWithUTF8String:", title.as_ptr());
+            if !t.is_null() {
+                let _: () = w.m1(w.win, "setTitle:", t);
+            }
+            let _: () = w.m0(w.win, "center");
+            if focus {
+                let _: () = w.m1(
+                    w.win,
+                    "makeKeyAndOrderFront:",
+                    std::ptr::null_mut::<c_void>(),
+                );
+                let _: () = w.m1(w.app, "activateIgnoringOtherApps:", 1i8);
+            } else {
+                let _: () = w.m0(w.win, "orderFrontRegardless");
+            }
+            let _: () = w.m0(w.app, "finishLaunching");
+            w.view = w.m0(w.win, "contentView");
+            let _: () = w.m1(w.view, "setWantsLayer:", 1i8);
+            w.layer = w.m0(w.view, "layer");
+            w.measure();
+            let _: () = w.m1(w.layer, "setContentsScale:", w.scale);
+            Some(w)
+        }
+    }
+
+    /// Reads the content's size and scale; whether they changed.
+    fn measure(&mut self) -> bool {
+        unsafe {
+            let r = self.rect(self.view, "bounds");
+            let scale: f64 = self.m0(self.win, "backingScaleFactor");
+            let changed = r.w != self.width || r.h != self.height || scale != self.scale;
+            self.width = r.w;
+            self.height = r.h;
+            self.scale = scale;
+            changed
+        }
+    }
+
+    /// Puts `width × height` pixels (`0xFFRRGGBB`) on the screen.
+    pub fn present(&self, pixels: *const u32, width: usize, height: usize) {
+        unsafe {
+            let pool = (self.pool_push)();
+            let ctx = (self.ctx_create)(
+                pixels as *mut c_void,
+                width,
+                height,
+                8,
+                width * 4,
+                self.colorspace,
+                6 | (2 << 12),
+            );
+            if !ctx.is_null() {
+                let image = (self.img_create)(ctx);
+                let _: () = self.m1(self.layer, "setContents:", image);
+                let _: () = self.m0(self.class("CATransaction"), "flush");
+                if !image.is_null() {
+                    (self.img_release)(image);
+                }
+                (self.ctx_release)(ctx);
+            }
+            (self.pool_pop)(pool);
+        }
+    }
+
+    pub fn close(&self) {
+        unsafe {
+            let _: () = self.m0(self.win, "close");
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        unsafe { self.m0::<i8>(self.win, "isVisible") != 0 }
+    }
+
+    /// Handles the system's events for `seconds`, or (`wait`) until some input has come.
+    /// Returns the input, in order; `Event::Resize` and `Event::Close` too.
+    pub fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
+        let mut events = Vec::new();
+        let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        unsafe {
+            let pool = (self.pool_push)();
+            let date = self.class("NSDate");
+            let next: extern "C" fn(Id, Sel, u64, Id, Id, i8) -> Id = std::mem::transmute(self.msg);
+            let mut got = false;
+            loop {
+                let until: Id = if wait && !got {
+                    self.m0(date, "distantFuture")
+                } else {
+                    let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
+                    if !wait && left > 0.0 {
+                        self.m1(date, "dateWithTimeIntervalSinceNow:", left)
+                    } else {
+                        self.m0(date, "distantPast")
+                    }
+                };
+                let ev = next(
+                    self.app,
+                    self.sel("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                    u64::MAX,
+                    until,
+                    self.mode,
+                    1,
+                );
+                if ev.is_null() {
+                    break;
+                }
+                if self.event(ev, &mut events) {
+                    got = true;
+                }
+                if !self.is_visible() {
+                    events.push(Event::Close);
+                    break;
+                }
+                if self.measure() {
+                    let _: () = self.m1(self.layer, "setContentsScale:", self.scale);
+                    events.push(Event::Resize(self.width, self.height, self.scale));
+                    got = true;
+                }
+                if events.last() == Some(&Event::Close) {
+                    break;
+                }
+            }
+            (self.pool_pop)(pool);
+        }
+        events
+    }
+
+    /// One event from the system; whether it is input for the program.
+    unsafe fn event(&mut self, ev: Id, out: &mut Vec<Event>) -> bool {
+        let kind: u64 = self.m0(ev, "type");
+        let flags: u64 = self.m0(ev, "modifierFlags");
+        let command = flags & (1 << 20) != 0;
+        let control = flags & (1 << 18) != 0;
+        match kind {
+            1 | 2 | 5 | 6 => {
+                let p: Point = self.m0(ev, "locationInWindow");
+                out.push(Event::Mouse(p.x, self.height - p.y));
+                match kind {
+                    1 => out.push(Event::Press),
+                    2 => out.push(Event::Release),
+                    _ => {}
+                }
+                let _: () = self.m1(self.app, "sendEvent:", ev);
+                true
+            }
+            22 => {
+                out.push(Event::Scroll(self.m0(ev, "deltaY")));
+                true
+            }
+            10 | 11 => {
+                let code: u16 = self.m0(ev, "keyCode");
+                if kind == 10 && command && (code == 12 || code == 13) {
+                    out.push(Event::Close);
+                    return true;
+                }
+                if let Some(k) = key(code) {
+                    out.push(if kind == 10 {
+                        Event::KeyDown(k)
+                    } else {
+                        Event::KeyUp(k)
+                    });
+                }
+                if kind == 10 && !command && !control {
+                    let chars: Id = self.m0(ev, "characters");
+                    if !chars.is_null() {
+                        let text: *const c_char = self.m0(chars, "UTF8String");
+                        if !text.is_null() {
+                            let typed: String = std::ffi::CStr::from_ptr(text)
+                                .to_string_lossy()
+                                .chars()
+                                .filter(|&c| {
+                                    c >= ' '
+                                        && c != '\u{7f}'
+                                        && !('\u{f700}'..='\u{f8ff}').contains(&c)
+                                })
+                                .collect();
+                            if !typed.is_empty() {
+                                out.push(Event::Text(typed));
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            12 => {
+                let shift = flags & (1 << 17) != 0;
+                if shift != self.shift {
+                    out.push(if shift {
+                        Event::KeyDown(KEY_SHIFT)
+                    } else {
+                        Event::KeyUp(KEY_SHIFT)
+                    });
+                    self.shift = shift;
+                }
+                if control != self.control {
+                    out.push(if control {
+                        Event::KeyDown(KEY_CTRL)
+                    } else {
+                        Event::KeyUp(KEY_CTRL)
+                    });
+                    self.control = control;
+                }
+                true
+            }
+            _ => {
+                let _: () = self.m1(self.app, "sendEvent:", ev);
+                false
+            }
+        }
+    }
+}
+
+/// A key by its place on the keyboard (virtual key code).
+fn key(code: u16) -> Option<Key> {
+    const LETTERS: &[u8; 41] = b"asdfhgzxcv\0bqweryt123465\097\080\0ou\0ip\0lj\0k";
+    if let Some(&c) = LETTERS.get(code as usize) {
+        if c != 0 {
+            return Some(c as Key);
+        }
+    }
+    Some(match code {
+        45 => 'n' as Key,
+        46 => 'm' as Key,
+        36 | 76 => KEY_ENTER,
+        48 => KEY_TAB,
+        49 => KEY_SPACE,
+        51 => KEY_BACKSPACE,
+        53 => KEY_ESCAPE,
+        117 => KEY_DELETE,
+        123 => KEY_LEFT,
+        124 => KEY_RIGHT,
+        125 => KEY_DOWN,
+        126 => KEY_UP,
+        56 | 60 => KEY_SHIFT,
+        59 | 62 => KEY_CTRL,
+        _ => return None,
+    })
+}

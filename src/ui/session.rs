@@ -120,6 +120,8 @@ pub enum Event {
     KeyDown(Key),
     KeyUp(Key),
     Close,
+    /// A real window's new size in points and pixels per point.
+    Resize(f64, f64, f64),
 }
 
 /// A headless window's input: `<frame> <event>` per line, frames counted from 1 (the first
@@ -189,6 +191,9 @@ impl Script {
 /// Where frames go.
 enum Backend {
     Headless(Script),
+    /// A window on the screen, hosted by `kzrunb`'s main thread (`ui::host`).
+    #[allow(dead_code)] // only macOS opens one so far
+    Window(std::sync::mpsc::Sender<super::host::Request>),
 }
 
 pub struct Session {
@@ -236,16 +241,20 @@ impl Session {
         if !(1.0..=MAX_SIZE).contains(&width) || !(1.0..=MAX_SIZE).contains(&height) {
             return Err(BAD_SIZE.into());
         }
-        let Some(path) = env("KZA_UI_HEADLESS") else {
-            return Err(NO_BACKEND.into());
+        let frame_limit: Option<u64> = env("KZA_UI_FRAMES").and_then(|n| n.parse().ok());
+        let (width, height, scale, backend) = match env("KZA_UI_HEADLESS") {
+            Some(path) => {
+                let text = std::fs::read_to_string(&path).map_err(|_| NO_SCRIPT.to_string())?;
+                let script = Script::parse(&text)
+                    .map_err(|line| format!("KZA_UI_HEADLESS {path}:{line}: {BAD_SCRIPT}"))?;
+                let scale = env("KZA_UI_SCALE")
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|s| (0.5..=4.0).contains(s))
+                    .unwrap_or(1.0);
+                (width, height, scale, Backend::Headless(script))
+            }
+            None => real_window(width, height, _title, frame_limit.is_none())?,
         };
-        let text = std::fs::read_to_string(&path).map_err(|_| NO_SCRIPT.to_string())?;
-        let script = Script::parse(&text)
-            .map_err(|line| format!("KZA_UI_HEADLESS {path}:{line}: {BAD_SCRIPT}"))?;
-        let scale = env("KZA_UI_SCALE")
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|s| (0.5..=4.0).contains(s))
-            .unwrap_or(1.0);
         Ok(Session {
             canvas: Canvas::new(width, height, scale),
             width,
@@ -253,10 +262,10 @@ impl Session {
             open: true,
             frame: 0,
             input: Input::default(),
-            backend: Backend::Headless(script),
+            backend,
             trace: env("KZA_UI_TRACE").is_some(),
             dump: env("KZA_UI_DUMP").map(Into::into),
-            frame_limit: env("KZA_UI_FRAMES").and_then(|n| n.parse().ok()),
+            frame_limit,
         })
     }
 
@@ -265,6 +274,11 @@ impl Session {
     }
 
     pub fn close(&mut self) {
+        if self.open {
+            if let Backend::Window(host) = &self.backend {
+                let _ = host.send(super::host::Request::Close);
+            }
+        }
         self.open = false;
     }
 
@@ -297,7 +311,7 @@ impl Session {
             let _ = std::fs::write(dir.join(format!("frame-{n:04}.ppm")), self.canvas.ppm());
         }
         self.input.next_frame();
-        match &self.backend {
+        let events = match &self.backend {
             Backend::Headless(script) => {
                 for (_, event) in script.events.iter().filter(|e| e.0 == n) {
                     apply(&mut self.input, &mut self.open, event);
@@ -305,12 +319,66 @@ impl Session {
                 if n > script.last_frame() {
                     self.open = false;
                 }
+                Vec::new()
+            }
+            Backend::Window(host) => {
+                let (reply, events) = std::sync::mpsc::channel();
+                let request = super::host::Request::Frame {
+                    pixels: super::host::Pixels(self.canvas.pixels.as_ptr()),
+                    width: self.canvas.width,
+                    height: self.canvas.height,
+                    // A test window (`KZA_UI_FRAMES`) gets no input to wait for.
+                    wait: _wait && self.frame_limit.is_none(),
+                    reply,
+                };
+                if host.send(request).is_ok() {
+                    events.recv().unwrap_or_else(|_| vec![Event::Close])
+                } else {
+                    vec![Event::Close]
+                }
+            }
+        };
+        for event in events {
+            match event {
+                Event::Resize(width, height, scale) => {
+                    self.width = width;
+                    self.height = height;
+                    self.canvas = Canvas::new(width, height, scale);
+                }
+                event => apply(&mut self.input, &mut self.open, &event),
             }
         }
         if self.frame_limit.is_some_and(|limit| n >= limit) {
-            self.open = false;
+            self.close();
         }
     }
+}
+
+/// A window on the screen, if `kzrunb` can host one here.
+fn real_window(
+    width: f64,
+    height: f64,
+    title: &str,
+    focus: bool,
+) -> UiResult<(f64, f64, f64, Backend)> {
+    #[cfg(target_os = "macos")]
+    if let Some(host) = super::host::sender() {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let request = super::host::Request::Open {
+            width,
+            height,
+            title: title.to_string(),
+            focus,
+            reply,
+        };
+        if host.send(request).is_ok() {
+            if let Ok(Some((w, h, scale))) = answer.recv() {
+                return Ok((w, h, scale, Backend::Window(host)));
+            }
+        }
+    }
+    let _ = (width, height, title, focus);
+    Err(NO_BACKEND.into())
 }
 
 fn apply(input: &mut Input, open: &mut bool, event: &Event) {
@@ -347,6 +415,7 @@ fn apply(input: &mut Input, open: &mut bool, event: &Event) {
             input.keys_down.remove(k);
         }
         Event::Close => *open = false,
+        Event::Resize(..) => {}
     }
 }
 

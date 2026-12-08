@@ -216,12 +216,22 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         c.push_str(part);
         c.push('\n');
     }
-    writeln!(
-        c,
-        "int main(void) {{\n    return kza_main({});\n}}",
-        fn_name(MAIN)
-    )
-    .unwrap();
+    if gen.uses_ui {
+        // A window still open when the program ends stays until the user closes it.
+        writeln!(
+            c,
+            "int main(void) {{\n    int code = kza_main({});\n    kza_ui_finish();\n    return code;\n}}",
+            fn_name(MAIN)
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            c,
+            "int main(void) {{\n    return kza_main({});\n}}",
+            fn_name(MAIN)
+        )
+        .unwrap();
+    }
     Ok(c)
 }
 

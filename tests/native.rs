@@ -1855,11 +1855,68 @@ fn drawing_errors_are_the_same() {
         "{}",
         out.stderr
     );
-    // No headless script and (for now) no real window on this system.
-    let out = outcome(kzrunb().arg("run").arg(&path).env_remove("KZA_UI_HEADLESS"));
-    assert!(
-        out.stderr.contains("терезе әлі ашылмайды") || out.code == Some(0),
-        "{}",
+    // No headless script: a real window where there is one (macOS; KZA_UI_FRAMES closes it
+    // at once, with no wait for the user), an error elsewhere.
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env_remove("KZA_UI_HEADLESS")
+            .env("KZA_UI_FRAMES", "1"),
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+    } else {
+        assert!(
+            out.stderr.contains("терезе әлі ашылмайды"),
+            "{}",
+            out.stderr
+        );
+    }
+}
+
+/// Real windows on macOS, for `KZA_UI_REAL=1` (a machine with a screen): the window opens
+/// without taking the focus, shows 30 frames and closes by itself (`KZA_UI_FRAMES`); the
+/// interpreter's frames are the executable's. `оқиға_күт()` does not wait in a test window.
+#[test]
+fn real_windows_on_macos() {
+    if !cfg!(target_os = "macos") || env::var_os("KZA_UI_REAL").is_none() {
+        eprintln!("skipped: real windows need macOS and KZA_UI_REAL=1");
+        return;
+    }
+    let dir = work_dir().join("ui");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ui_real.kza");
+    fs::write(
+        &path,
+        "терезе(320, 200, \"KZA сынақ терезесі\");\n\
+         айнымалы х = 0.0;\n\
+         әзірге терезе_ашық_па() {\n\
+             фон(\"#0d1117\");\n\
+             шеңбер(х, 100, 25, \"қызыл\");\n\
+             мәтін_сал(\"Сәлем, macOS!\", 12, 12, 18, \"ақ\", ақиқат);\n\
+             х = х + 5;\n\
+             егер х > 160 { оқиға_күт(); } әйтпесе { кадр(); }\n\
+         }\n\
+         жаз(терезе_ені(), терезе_биіктігі());\n",
+    )
+    .unwrap();
+    let vars = [("KZA_UI_FRAMES", "30"), ("KZA_UI_TRACE", "1")];
+    same_behaviour_in(&path, "ui_real", "", &vars);
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env_remove("KZA_UI_HEADLESS")
+            .envs(vars),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "320 200\n");
+    assert_eq!(
         out.stderr
+            .lines()
+            .filter(|l| l.starts_with("кадр "))
+            .count(),
+        30
     );
 }
