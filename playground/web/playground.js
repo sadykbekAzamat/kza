@@ -2,6 +2,23 @@
 // runs the program (worker.js).
 
 import { EXAMPLES } from './examples.js';
+import { Events, newEventBuffer } from './events.js';
+
+// Cross-origin isolation, for the input of programs that draw (sw.js). The first visit
+// registers the service worker and loads the page once more, now through it.
+if (!self.crossOriginIsolated && 'serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js').then(
+    () => {
+      if (!navigator.serviceWorker.controller && !sessionStorage.getItem('kza-sw-reloaded')) {
+        sessionStorage.setItem('kza-sw-reloaded', '1');
+        navigator.serviceWorker.ready.then(() => location.reload());
+      }
+    },
+    () => {
+      // No service worker: programs still draw, without input.
+    },
+  );
+}
 
 const $ = (id) => document.getElementById(id);
 const source = $('source');
@@ -150,6 +167,12 @@ function newWorker() {
       show(data.text, data.stream === 1 ? 'err' : null);
     } else if (data.type === 'done') {
       finish(data.code === 0 ? 'ok' : 'error');
+    } else if (data.type === 'frame') {
+      showFrame(data);
+    } else if (data.type === 'window') {
+      showWindow(data);
+    } else if (data.type === 'window-close') {
+      windowPanel.hidden = true;
     }
   };
 }
@@ -191,9 +214,132 @@ function setStatus(text, kind) {
   status.className = 'status' + (kind ? ' ' + kind : '');
 }
 
+// ------------------------------------------------------------------ the program's window
+
+const windowPanel = $('window');
+const windowTitle = $('window-title');
+const windowBody = $('window-body');
+const windowNote = $('window-note');
+let canvas = null;
+let events = null;
+let windowSize = [1, 1];
+
+const KEYS = {
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+  ArrowUp: 'up',
+  ArrowDown: 'down',
+  Space: 'space',
+  Enter: 'enter',
+  NumpadEnter: 'enter',
+  Escape: 'escape',
+  Backspace: 'backspace',
+  Delete: 'delete',
+  Tab: 'tab',
+  ShiftLeft: 'shift',
+  ShiftRight: 'shift',
+  ControlLeft: 'ctrl',
+  ControlRight: 'ctrl',
+};
+
+/** A key by its place on the keyboard, as KZA names it. */
+function keyName(code) {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  return KEYS[code] || null;
+}
+
+function send(line) {
+  if (events && running) events.push(line);
+}
+
+/** A fresh canvas for each run. */
+function newCanvas() {
+  if (canvas) canvas.remove();
+  canvas = document.createElement('canvas');
+  canvas.className = 'screen';
+  canvas.tabIndex = 0;
+  windowBody.append(canvas);
+  const at = (event) => {
+    const r = canvas.getBoundingClientRect();
+    const x = ((event.clientX - r.left) * windowSize[0]) / r.width;
+    const y = ((event.clientY - r.top) * windowSize[1]) / r.height;
+    return `тінтуір ${x.toFixed(2)} ${y.toFixed(2)}`;
+  };
+  canvas.addEventListener('pointermove', (event) => send(at(event)));
+  canvas.addEventListener('pointerdown', (event) => {
+    canvas.setPointerCapture(event.pointerId);
+    canvas.focus();
+    event.preventDefault();
+    send(at(event));
+    send('басу');
+  });
+  for (const type of ['pointerup', 'pointercancel']) {
+    canvas.addEventListener(type, (event) => {
+      send(at(event));
+      send('жіберу');
+    });
+  }
+  canvas.addEventListener(
+    'wheel',
+    (event) => {
+      event.preventDefault();
+      const lines = event.deltaMode === 0 ? event.deltaY / 40 : event.deltaY;
+      send(`айналдыру ${(-lines).toFixed(3)}`); // up is positive
+    },
+    { passive: false },
+  );
+  canvas.addEventListener('keydown', (event) => {
+    const key = keyName(event.code);
+    if (key) send(`перне_басу ${key}`);
+    if ([...event.key].length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      send(`таңба ${event.key.codePointAt(0)}`);
+    }
+    if (key || [...event.key].length === 1) event.preventDefault(); // no scrolling, no Tab away
+  });
+  canvas.addEventListener('keyup', (event) => {
+    const key = keyName(event.code);
+    if (key) send(`перне_жіберу ${key}`);
+  });
+}
+
+$('window-close').addEventListener('click', () => {
+  send('жабу');
+  windowPanel.hidden = true;
+});
+
+// Frames come faster than the screen may show them: draw the newest one at each refresh.
+let latest = null;
+function drawFrame() {
+  const frame = latest;
+  latest = null;
+  if (!frame || !canvas) return;
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  const pixels = new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
+  canvas.getContext('2d').putImageData(pixels, 0, 0);
+}
+function showFrame(frame) {
+  if (!latest) requestAnimationFrame(drawFrame);
+  latest = frame;
+}
+
+function showWindow({ width, height, title, input }) {
+  windowSize = [width, height];
+  windowTitle.textContent = title || 'Терезе';
+  canvas.style.width = `${width}px`;
+  canvas.style.aspectRatio = `${width} / ${height}`;
+  windowNote.hidden = input;
+  windowPanel.hidden = false;
+  canvas.focus({ preventScroll: true });
+}
+
 function start() {
   if (running || !ready) return;
   running = true;
+  windowPanel.hidden = true;
   output.textContent = '';
   pending = [];
   shown = 0;
@@ -203,7 +349,17 @@ function start() {
   started = performance.now();
   let text = input.value;
   if (text && !text.endsWith('\n')) text += '\n';
-  worker.postMessage({ source: source.value, input: text });
+  newCanvas();
+  latest = null;
+  const buffer = newEventBuffer();
+  events = buffer ? new Events(buffer) : null;
+  worker.postMessage({
+    source: source.value,
+    input: text,
+    window: true,
+    events: buffer,
+    scale: window.devicePixelRatio || 1,
+  });
 }
 
 function elapsed() {

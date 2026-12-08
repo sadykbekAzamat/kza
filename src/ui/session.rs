@@ -132,6 +132,7 @@ pub enum Event {
 /// 3 басу / 4 жіберу       the left button goes down / up
 /// 5 айналдыру -2.5        the wheel turns
 /// 6 мәтін Сәлем әлем      text is typed (the rest of the line)
+/// 6 таңба 32              a character is typed, by its code (here a space)
 /// 7 перне енгізу          a key is pressed and let go
 /// 8 перне_басу сол        a key goes down … 9 перне_жіберу сол   … and up
 /// 20 жабу                 the user closes the window
@@ -172,6 +173,16 @@ impl Script {
                 "жіберу" if arg.is_empty() => Event::Release,
                 "айналдыру" => Event::Scroll(number(arg).ok_or_else(bad)?),
                 "мәтін" => Event::Text(arg.to_string()),
+                // A character by its code (a space, `#`): what a page types.
+                "таңба" => Event::Text(
+                    arg.trim()
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32)
+                        .filter(|c| *c >= ' ' && *c != '\u{7f}')
+                        .ok_or_else(bad)?
+                        .to_string(),
+                ),
                 "перне" => Event::Tap(key(arg.trim()).ok_or_else(bad)?),
                 "перне_басу" => Event::KeyDown(key(arg.trim()).ok_or_else(bad)?),
                 "перне_жіберу" => Event::KeyUp(key(arg.trim()).ok_or_else(bad)?),
@@ -188,9 +199,42 @@ impl Script {
     }
 }
 
+/// A window that something other than `kzrunb` shows: the playground page's canvas. Set
+/// once, before the program runs (see [`set_window_host`]).
+#[derive(Clone, Copy)]
+pub struct WindowHost {
+    /// Opens the window: its pixels per point, or `None` when there is nowhere to show it.
+    pub open: fn(width: f64, height: f64, title: &str) -> Option<f64>,
+    /// Shows `width × height` pixels (`0xFFRRGGBB`), then gives the next frame's input
+    /// (`wait`: once there is some), as events in the script's words, one per line, without
+    /// frame numbers (see [`parse_event`]).
+    pub frame: fn(pixels: &[u32], width: usize, height: usize, wait: bool) -> String,
+    /// The program closed its window.
+    pub close: fn(),
+}
+
+static WINDOW_HOST: std::sync::OnceLock<WindowHost> = std::sync::OnceLock::new();
+
+/// Where windows go when this is not `kzrunb` (the playground). The first call counts.
+pub fn set_window_host(host: WindowHost) {
+    let _ = WINDOW_HOST.set(host);
+}
+
+/// One event in the script's words, without its frame number: `тінтуір 12 30`, `басу`, `мәтін
+/// Сәлем`, `перне_басу сол`, `жабу`, …
+pub fn parse_event(line: &str) -> Option<Event> {
+    Script::parse(&format!("1 {line}"))
+        .ok()?
+        .events
+        .pop()
+        .map(|e| e.1)
+}
+
 /// Where frames go.
 enum Backend {
     Headless(Script),
+    /// The page's canvas (`WindowHost`).
+    Page(WindowHost),
     /// A window on the screen, hosted by `kzrunb`'s main thread (`ui::host`).
     #[allow(dead_code)] // macOS and Windows open one so far
     Window(std::sync::mpsc::Sender<super::host::Request>),
@@ -275,8 +319,12 @@ impl Session {
 
     pub fn close(&mut self) {
         if self.open {
-            if let Backend::Window(host) = &self.backend {
-                let _ = host.send(super::host::Request::Close);
+            match &self.backend {
+                Backend::Window(host) => {
+                    let _ = host.send(super::host::Request::Close);
+                }
+                Backend::Page(host) => (host.close)(),
+                Backend::Headless(_) => {}
             }
         }
         self.open = false;
@@ -321,6 +369,17 @@ impl Session {
                 }
                 Vec::new()
             }
+            Backend::Page(host) => {
+                // A test window (`KZA_UI_FRAMES`) gets no input to wait for.
+                let wait = _wait && self.frame_limit.is_none();
+                let text = (host.frame)(
+                    &self.canvas.pixels,
+                    self.canvas.width,
+                    self.canvas.height,
+                    wait,
+                );
+                text.lines().filter_map(parse_event).collect()
+            }
             Backend::Window(host) => {
                 let (reply, events) = std::sync::mpsc::channel();
                 let request = super::host::Request::Frame {
@@ -354,13 +413,19 @@ impl Session {
     }
 }
 
-/// A window on the screen, if `kzrunb` can host one here.
+/// A window on the screen, if `kzrunb` (or the page) can host one here.
 fn real_window(
     width: f64,
     height: f64,
     title: &str,
     focus: bool,
 ) -> UiResult<(f64, f64, f64, Backend)> {
+    if let Some(host) = WINDOW_HOST.get().copied() {
+        return match (host.open)(width, height, title) {
+            Some(scale) if scale > 0.0 => Ok((width, height, scale, Backend::Page(host))),
+            _ => Err(NO_BACKEND.into()),
+        };
+    }
     #[cfg(any(target_os = "macos", windows))]
     if let Some(host) = super::host::sender() {
         let (reply, answer) = std::sync::mpsc::channel();
@@ -439,6 +504,21 @@ mod tests {
         assert_eq!(Script::parse("\n\nx басу").unwrap_err(), 3);
         assert_eq!(Script::parse("1 перне жоқ_перне").unwrap_err(), 1);
         assert_eq!(Script::parse("1 тінтуір 5").unwrap_err(), 1);
+    }
+
+    #[test]
+    fn single_events() {
+        assert_eq!(parse_event("тінтуір 1.5 2"), Some(Event::Mouse(1.5, 2.0)));
+        assert_eq!(parse_event("мәтін ә б"), Some(Event::Text("ә б".into())));
+        assert_eq!(
+            parse_event("перне_басу left"),
+            Some(Event::KeyDown(KEY_LEFT))
+        );
+        assert_eq!(parse_event("таңба 32"), Some(Event::Text(" ".into())));
+        assert_eq!(parse_event("таңба 1241"), Some(Event::Text("ә".into())));
+        assert_eq!(parse_event("таңба 10"), None);
+        assert_eq!(parse_event("ұшу"), None);
+        assert_eq!(parse_event(""), None);
     }
 
     #[test]

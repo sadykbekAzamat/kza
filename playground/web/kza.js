@@ -5,14 +5,20 @@ const encoder = new TextEncoder();
 
 /** The interpreter's version, e.g. "0.3.0". */
 export function version(module) {
-  const instance = instantiate(module, () => {}, () => 0, () => {});
+  const instance = instantiate(module, () => {}, () => 0, () => {}, null);
   const { memory, kza_version_ptr, kza_version_len } = instance.exports;
   return new TextDecoder().decode(
     new Uint8Array(memory.buffer, kza_version_ptr(), kza_version_len()),
   );
 }
 
-function instantiate(module, write, now, sleep) {
+/**
+ * `ui`: where a program's window goes, or null for none. `open(width, height, title)` returns
+ * the pixels per point (0: no window); `frame(rgba, width, height, wait)` shows the picture
+ * (a Uint8ClampedArray, copied) and returns the next frame's input as event lines (see
+ * src/lib.rs); `close()`.
+ */
+function instantiate(module, write, now, sleep, ui) {
   let memory;
   const decoders = [new TextDecoder(), new TextDecoder()];
   const instance = new WebAssembly.Instance(module, {
@@ -23,6 +29,21 @@ function instantiate(module, write, now, sleep) {
       },
       kza_host_now: () => now(),
       kza_host_sleep: (ms) => sleep(ms),
+      kza_host_ui_open(width, height, titlePtr, titleLen) {
+        if (!ui) return 0;
+        const title = new TextDecoder().decode(new Uint8Array(memory.buffer, titlePtr, titleLen));
+        return ui.open(width, height, title) || 0;
+      },
+      kza_host_ui_frame(rgbaPtr, width, height, wait, outPtr, outLen) {
+        const rgba = new Uint8ClampedArray(memory.buffer.slice(rgbaPtr, rgbaPtr + width * height * 4));
+        const events = encoder.encode(ui.frame(rgba, width, height, wait !== 0) || '');
+        const n = Math.min(events.length, outLen);
+        new Uint8Array(memory.buffer, outPtr, n).set(events.subarray(0, n));
+        return n;
+      },
+      kza_host_ui_close() {
+        if (ui) ui.close();
+      },
     },
   });
   memory = instance.exports.memory;
@@ -34,8 +55,8 @@ function instantiate(module, write, now, sleep) {
  * output (stream 0) and error reports (stream 1) as they come. Returns 0 when the program
  * ran to its end, 1 after an error. Every run gets a fresh instance, so nothing carries over.
  */
-export function run(module, source, input, { write, now = () => Date.now(), sleep }) {
-  const instance = instantiate(module, write, now, sleep);
+export function run(module, source, input, { write, now = () => Date.now(), sleep, ui = null }) {
+  const instance = instantiate(module, write, now, sleep, ui);
   const { memory, kza_alloc, kza_run } = instance.exports;
   const pass = (text) => {
     const bytes = encoder.encode(text);

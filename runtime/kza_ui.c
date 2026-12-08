@@ -155,6 +155,32 @@ static int kza_ui_word(const char *s, int64_t len, const char *word) {
     return (int64_t)strlen(word) == len && memcmp(s, word, (size_t)len) == 0;
 }
 
+/* A character as UTF-8, in memory that lasts (the script's events point into it). */
+static const char *kza_ui_utf8(uint32_t c, int64_t *len) {
+    char *p = (char *)malloc(4);
+    if (!p) abort();
+    if (c < 0x80) {
+        p[0] = (char)c;
+        *len = 1;
+    } else if (c < 0x800) {
+        p[0] = (char)(0xC0 | (c >> 6));
+        p[1] = (char)(0x80 | (c & 0x3F));
+        *len = 2;
+    } else if (c < 0x10000) {
+        p[0] = (char)(0xE0 | (c >> 12));
+        p[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        p[2] = (char)(0x80 | (c & 0x3F));
+        *len = 3;
+    } else {
+        p[0] = (char)(0xF0 | (c >> 18));
+        p[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+        p[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+        p[3] = (char)(0x80 | (c & 0x3F));
+        *len = 4;
+    }
+    return p;
+}
+
 /* One line of the script (without its end); 0 when it does not understand it. */
 static int kza_ui_script_line(const char *s, int64_t len, kza_ui_event *ev) {
     const char *hash = (const char *)memchr(s, '#', (size_t)len);
@@ -219,6 +245,18 @@ static int kza_ui_script_line(const char *s, int64_t len, kza_ui_event *ev) {
         ev->kind = KZA_EV_TEXT;
         ev->text = arg;
         ev->text_len = arg_len;
+        return 1;
+    }
+    if (kza_ui_word(word, word_len, "\321\202\320\260\322\243\320\261\320\260")) { /* таңба: a character by its code */
+        uint64_t code;
+        int64_t i0 = 0, n0 = arg_len;
+        while (n0 > 0 && kza_ui_space(arg[i0])) i0++, n0--;
+        while (n0 > 0 && kza_ui_space(arg[i0 + n0 - 1])) n0--;
+        if (!kza_ui_count(arg + i0, n0, &code) || code < 0x20 || code == 0x7F || code > 0x10FFFF ||
+            (code >= 0xD800 && code < 0xE000))
+            return 0;
+        ev->kind = KZA_EV_TEXT;
+        ev->text = kza_ui_utf8((uint32_t)code, &ev->text_len);
         return 1;
     }
     {

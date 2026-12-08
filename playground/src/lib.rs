@@ -5,15 +5,24 @@
 //! - `kza_host_write(stream, ptr, len)`: text the program prints (`stream` 0) or an error
 //!   report (`stream` 1), UTF-8;
 //! - `kza_host_now() -> f64`: milliseconds since 1970 (for `уақыт` and random numbers);
-//! - `kza_host_sleep(ms: f64)`: `күт`.
+//! - `kza_host_sleep(ms: f64)`: `күт`;
+//! - `kza_host_ui_open(width, height, title_ptr, title_len) -> f64`: `терезе(...)` — the
+//!   canvas's pixels per point, or 0 when there is no canvas;
+//! - `kza_host_ui_frame(rgba_ptr, width, height, wait, out_ptr, out_len) -> usize`: show the
+//!   picture (RGBA, top row first), then write the next frame's input into `out` (events in
+//!   the headless script's words, one per line, see `kza::ui::session::parse_event`) and
+//!   return its length; `wait`: wait until there is some (`оқиға_күт`);
+//! - `kza_host_ui_close()`: the program closed its window.
 //!
 //! It calls `kza_alloc` / `kza_free` to pass text in, then `kza_run`.
 
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::slice;
 use std::sync::Once;
 
 use kza::stdlib::{self, Host};
+use kza::ui::session::{self, WindowHost};
 use kza::KzaError;
 
 #[link(wasm_import_module = "env")]
@@ -21,6 +30,55 @@ extern "C" {
     fn kza_host_write(stream: u32, ptr: *const u8, len: usize);
     fn kza_host_now() -> f64;
     fn kza_host_sleep(ms: f64);
+    fn kza_host_ui_open(width: f64, height: f64, title: *const u8, title_len: usize) -> f64;
+    fn kza_host_ui_frame(
+        rgba: *const u8,
+        width: usize,
+        height: usize,
+        wait: u32,
+        out: *mut u8,
+        out_len: usize,
+    ) -> usize;
+    fn kza_host_ui_close();
+}
+
+fn ui_open(width: f64, height: f64, title: &str) -> Option<f64> {
+    // SAFETY: the page reads the title before returning.
+    let scale = unsafe { kza_host_ui_open(width, height, title.as_ptr(), title.len()) };
+    (scale > 0.0).then_some(scale)
+}
+
+fn ui_frame(pixels: &[u32], width: usize, height: usize, wait: bool) -> String {
+    thread_local! {
+        static RGBA: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+    let mut input = vec![0u8; 16 * 1024];
+    let written = RGBA.with(|rgba| {
+        let mut rgba = rgba.borrow_mut();
+        rgba.clear();
+        rgba.extend(
+            pixels
+                .iter()
+                .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]),
+        );
+        // SAFETY: the page copies the picture and writes at most `input.len()` bytes.
+        unsafe {
+            kza_host_ui_frame(
+                rgba.as_ptr(),
+                width,
+                height,
+                u32::from(wait),
+                input.as_mut_ptr(),
+                input.len(),
+            )
+        }
+    });
+    String::from_utf8_lossy(&input[..written.min(input.len())]).into_owned()
+}
+
+fn ui_close() {
+    // SAFETY: a plain call into the page.
+    unsafe { kza_host_ui_close() }
 }
 
 const OUTPUT: u32 = 0;
@@ -63,6 +121,11 @@ fn setup() {
             // SAFETY: plain calls into the page.
             now_millis: || unsafe { kza_host_now() as i64 },
             sleep_millis: |ms| unsafe { kza_host_sleep(ms as f64) },
+        });
+        session::set_window_host(WindowHost {
+            open: ui_open,
+            frame: ui_frame,
+            close: ui_close,
         });
         // A bug in the interpreter: say so, rather than fail without a word.
         std::panic::set_hook(Box::new(|info| {
