@@ -93,6 +93,30 @@ pub fn lower(s: &str) -> String {
 
 // ------------------------------------------------------------------ strings
 
+/// A string in quotes, as lists show their elements: `"` and `\` get a backslash, as do
+/// line breaks, tabs and NUL (`\n`, `\r`, `\t`, `\0`); other control characters
+/// (U+0000–U+001F, U+007F–U+009F) become `\u{1b}`. Every other character stays as it is.
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || (0x7F..=0x9F).contains(&(c as u32)) => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `м.бөл(бөлгіш)`: the pieces between the separators, empty ones included. An empty
 /// separator splits the string into its characters.
 pub fn split(s: &str, separator: &str) -> Vec<String> {

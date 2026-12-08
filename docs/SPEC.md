@@ -88,6 +88,10 @@ Rules:
 - An empty list `[]` takes its type from where it is stored (a typed variable, parameter,
   field, return value or list element). `айнымалы т = [];` is an error; write
   `айнымалы т: тізім<бүтін> = [];`.
+- Printed, a list shows its strings in quotes: `["а", "б\"в"]`. In them `"` and `\` get a
+  backslash, as do line breaks, tabs and NUL (`\n`, `\r`, `\t`, `\0`); other control
+  characters (U+0000–U+001F, U+007F–U+009F) are written `\u{1b}`; every other character is
+  printed as it is. Dictionaries show their string keys and values the same way.
 
 ### Dictionary literals
 
@@ -165,7 +169,9 @@ shadow outer names.
 ```
 
 - Fields must be declared with a type. Assigning to an undeclared field is an error.
-- Field initial values are evaluated for each new object, before the constructor runs.
+- Field initial values are evaluated for each new object, before the constructor runs, in
+  the order the fields are declared. Until its initial value is set, a field has its type's
+  default value: an initializer that reads a field declared after it gets that default.
 - A class has at most one constructor. Without a constructor, `жаңа Сынып()` takes no
   arguments.
 - Inside methods and the constructor, `бұл` refers to the current object.

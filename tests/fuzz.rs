@@ -1,0 +1,486 @@
+//! Fuzzing, with a fixed seed so that a failure can be repeated.
+//!
+//! - Broken programs (examples with random damage) never make the front end, the C code
+//!   generator or the formatter panic: they get errors.
+//! - Random well-typed programs behave the same interpreted and compiled.
+//!
+//! `KZA_FUZZ=<n>` runs n cases instead of the few that CI runs; `KZA_FUZZ_SEED=<n>` starts
+//! somewhere else.
+
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write;
+use std::panic;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// xorshift64*: small, and the same on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+
+    fn int(&mut self) -> i64 {
+        match self.below(6) {
+            0 => self.below(3) as i64,
+            1 => -(self.below(20) as i64),
+            2 => 1 << self.below(62),
+            _ => self.below(100) as i64,
+        }
+    }
+}
+
+fn cases(default: usize) -> usize {
+    env::var("KZA_FUZZ")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(default)
+}
+
+fn seed() -> u64 {
+    env::var("KZA_FUZZ_SEED")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0x5EED_1234)
+}
+
+fn example_sources() -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    for dir in ["examples", "docs/oqulyq/examples"] {
+        for entry in fs::read_dir(root.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "kza") {
+                sources.push(fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
+
+// ------------------------------------------------------------------ broken programs
+
+const PIECES: &[&str] = &[
+    "{",
+    "}",
+    "(",
+    ")",
+    "[",
+    "]",
+    ";",
+    ",",
+    ".",
+    ":",
+    "..",
+    "=",
+    "==",
+    "+",
+    "-",
+    "*",
+    "/",
+    "\"",
+    "/*",
+    "*/",
+    "//",
+    "\n",
+    " ",
+    "0",
+    "9223372036854775807",
+    "1.5e",
+    "айнымалы",
+    "тұрақты",
+    "функция",
+    "қайтар",
+    "егер",
+    "әйтпесе",
+    "әзірге",
+    "үшін",
+    "ішінде",
+    "тоқта",
+    "сынып",
+    "интерфейс",
+    "негіз",
+    "бұл",
+    "жаңа",
+    "бос",
+    "байқа",
+    "ұста",
+    "лақтыр",
+    "жүкте",
+    "тізім<",
+    "сөздік<",
+    ">",
+    "жеке",
+    "ортақ",
+    "x",
+    "жаз",
+    "ә",
+];
+
+fn damage(source: &str, rng: &mut Rng) -> String {
+    let mut chars: Vec<char> = source.chars().collect();
+    for _ in 0..1 + rng.below(4) {
+        if chars.is_empty() {
+            break;
+        }
+        let at = rng.below(chars.len());
+        match rng.below(4) {
+            0 => {
+                let end = (at + 1 + rng.below(8)).min(chars.len());
+                chars.drain(at..end);
+            }
+            1 => {
+                let piece: Vec<char> = rng.pick(PIECES).chars().collect();
+                chars.splice(at..at, piece);
+            }
+            2 => {
+                let other = rng.below(chars.len());
+                chars.swap(at, other);
+            }
+            _ => {
+                let end = (at + 1 + rng.below(30)).min(chars.len());
+                let copy: Vec<char> = chars[at..end].to_vec();
+                let to = rng.below(chars.len());
+                chars.splice(to..to, copy);
+            }
+        }
+    }
+    chars.into_iter().collect()
+}
+
+#[test]
+fn broken_programs_get_errors_not_crashes() {
+    let sources = example_sources();
+    let mut rng = Rng(seed());
+    let mut checked = 0;
+    for case in 0..cases(1500) {
+        let source = damage(&sources[case % sources.len()], &mut rng);
+        let result = panic::catch_unwind(|| {
+            let _ = kza::format::format(&source);
+            if let Ok(compiled) = kza::compile(&source) {
+                let sources = kza::Sources::single("fuzz.kza", &source);
+                let _ = kza::codegen_c::generate(&compiled.module, &sources);
+                return true;
+            }
+            false
+        });
+        match result {
+            Ok(passed) => checked += usize::from(passed),
+            Err(_) => panic!("case {case} panicked on:\n{source}"),
+        }
+    }
+    eprintln!("{checked} damaged programs still passed the checks");
+}
+
+// ------------------------------------------------------------------ random programs
+
+/// Writes a random program that the checker accepts. It may fail while running (overflow,
+/// division by zero, an index out of range, ...): both runs must fail the same way.
+struct Generator {
+    rng: Rng,
+    out: String,
+    indent: usize,
+    /// Integer variables in scope: name, and whether it may be assigned to.
+    ints: Vec<(String, bool)>,
+    names: usize,
+}
+
+impl Generator {
+    fn line(&mut self, text: &str) {
+        writeln!(self.out, "{}{text}", "    ".repeat(self.indent)).unwrap();
+    }
+
+    fn fresh(&mut self) -> String {
+        self.names += 1;
+        format!("а{}", self.names)
+    }
+
+    fn int_expr(&mut self, depth: usize) -> String {
+        if depth == 0 || self.rng.chance(30) {
+            return if !self.ints.is_empty() && self.rng.chance(60) {
+                let i = self.rng.below(self.ints.len());
+                self.ints[i].0.clone()
+            } else {
+                let n = self.rng.int();
+                if n < 0 {
+                    format!("({n})")
+                } else {
+                    n.to_string()
+                }
+            };
+        }
+        let a = self.int_expr(depth - 1);
+        let b = self.int_expr(depth - 1);
+        match self.rng.below(12) {
+            0..=2 => format!("({a} + {b})"),
+            3..=4 => format!("({a} - {b})"),
+            5 => format!("({a} * {b})"),
+            6 => format!("({a} / {b})"),
+            7 => format!("({a} % {b})"),
+            8 => format!("-{a}"),
+            9 => format!("ұзындық(мәтінге({a}))"),
+            10 => format!("дөңгелекте(бөлшекке({a}) / 3.0)"),
+            _ => format!("ең_үлкен({a}, {b})"),
+        }
+    }
+
+    fn float_expr(&mut self, depth: usize) -> String {
+        let a = self.int_expr(depth);
+        match self.rng.below(4) {
+            0 => format!("(бөлшекке({a}) / 7.0)"),
+            1 => format!("түбір(модуль(бөлшекке({a})))"),
+            2 => format!("(бөлшекке({a}) * 0.1)"),
+            _ => format!("дәреже(1.5, бөлшекке({a} % 20))"),
+        }
+    }
+
+    fn str_expr(&mut self, depth: usize) -> String {
+        let a = self.int_expr(depth);
+        match self.rng.below(7) {
+            0 => format!("\"сан: \" + {a}"),
+            1 => format!("мәтінге({a}).бас_әріп()"),
+            2 => format!("\"Қазақстан\".кесінді(0, {a} % 10)"),
+            3 => "\"бір,екі,,үш\".бөл(\",\").біріктір(\"-\")".to_string(),
+            4 => format!("\"сәлем әлем\".ауыстыр(\"ә\", мәтінге({a}))"),
+            5 => format!("[\"в\", \"а\", мәтінге({a})].біріктір(\"/\")"),
+            _ => format!("мәтінге({}) + \"!\"", self.float_expr(depth)),
+        }
+    }
+
+    fn bool_expr(&mut self, depth: usize) -> String {
+        let a = self.int_expr(depth);
+        let b = self.int_expr(depth);
+        match self.rng.below(5) {
+            0 => format!("{a} < {b}"),
+            1 => format!("{a} == {b} немесе {a} > 0"),
+            2 => format!("емес ({a} >= {b})"),
+            3 => format!("бүтін_бе(мәтінге({a}))"),
+            _ => format!("\"{a}\" < \"{b}\""),
+        }
+    }
+
+    fn statement(&mut self, depth: usize) {
+        let e = 2 + self.rng.below(2);
+        match self.rng.below(16) {
+            0..=2 => {
+                let name = self.fresh();
+                let value = self.int_expr(e);
+                self.line(&format!("айнымалы {name} = {value};"));
+                self.ints.push((name, true));
+            }
+            3..=4 if self.ints.iter().any(|(_, mutable)| *mutable) => {
+                let mutable: Vec<String> = self
+                    .ints
+                    .iter()
+                    .filter(|(_, m)| *m)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let name = mutable[self.rng.below(mutable.len())].clone();
+                let value = self.int_expr(e);
+                let op = self.rng.pick(&["=", "+=", "-=", "*="]);
+                self.line(&format!("{name} {op} {value};"));
+            }
+            5 => {
+                let value = self.str_expr(e);
+                self.line(&format!("жаз({value});"));
+            }
+            6 => {
+                let value = self.float_expr(e);
+                let other = self.bool_expr(e);
+                self.line(&format!("жаз({value}, {other});"));
+            }
+            7 if depth > 0 => {
+                let cond = self.bool_expr(e);
+                self.line(&format!("егер {cond} {{"));
+                self.block(depth - 1);
+                self.line("} әйтпесе {");
+                self.block(depth - 1);
+                self.line("}");
+            }
+            8 if depth > 0 => {
+                let var = self.fresh();
+                let n = self.rng.below(5);
+                self.line(&format!("үшін {var} ішінде 0..{n} {{"));
+                // The loop variable is a constant.
+                self.ints.push((var.clone(), false));
+                self.block(depth - 1);
+                self.ints.retain(|(v, _)| *v != var);
+                self.line("}");
+            }
+            9 => {
+                let list = self.fresh();
+                let (a, b, c) = (self.int_expr(1), self.int_expr(1), self.int_expr(e));
+                self.line(&format!("айнымалы {list}: тізім<бүтін> = [{a}, {b}];"));
+                self.line(&format!("{list}.қосу({c});"));
+                self.line(&format!("{list}.сұрыпта();"));
+                let index = self.int_expr(1);
+                self.line(&format!(
+                    "жаз({list}, {list}.орны({a}), {list}.бар_ма({b}), {list}[{index} % 4]);"
+                ));
+            }
+            10 => {
+                let dict = self.fresh();
+                let (a, b) = (self.int_expr(e), self.int_expr(1));
+                self.line(&format!(
+                    "айнымалы {dict}: сөздік<мәтін, бүтін> = {{\"а\": {a}}};"
+                ));
+                self.line(&format!("{dict}[мәтінге({b})] = {a};"));
+                self.line(&format!(
+                    "жаз({dict}, {dict}.алу(\"жоқ\", 0), {dict}.кілттер(), ұзындық({dict}));"
+                ));
+            }
+            11 if depth > 0 => {
+                self.line("байқа {");
+                self.block(depth - 1);
+                let value = self.int_expr(e);
+                self.line(&format!("    жаз({value});"));
+                self.line("} ұста (қате) {");
+                self.line("    жаз(\"ұсталды:\", қате);");
+                self.line("}");
+            }
+            12 => {
+                let (a, b) = (self.int_expr(e), self.int_expr(1));
+                self.line(&format!("жаз(f({a}), g({b}));"));
+            }
+            13 => {
+                let a = self.int_expr(e);
+                let name = self.fresh();
+                self.line(&format!("тұрақты {name} = жаңа Бала({a});"));
+                self.line(&format!("жаз({name}.сипат(), {name}, түрі({name}));"));
+            }
+            14 if depth > 0 => {
+                let counter = self.fresh();
+                let n = self.rng.below(4);
+                self.line(&format!("айнымалы {counter} = 0;"));
+                self.line(&format!("әзірге {counter} < {n} {{"));
+                self.line(&format!("    {counter} += 1;"));
+                // Read only: the loop must end.
+                self.ints.push((counter.clone(), false));
+                self.block(depth - 1);
+                self.ints.retain(|(v, _)| *v != counter);
+                self.line("}");
+            }
+            _ => {
+                let value = self.int_expr(e);
+                self.line(&format!("жаз({value});"));
+            }
+        }
+    }
+
+    fn block(&mut self, depth: usize) {
+        self.indent += 1;
+        let saved = self.ints.len();
+        for _ in 0..1 + self.rng.below(3) {
+            self.statement(depth);
+        }
+        self.ints.truncate(saved);
+        self.indent -= 1;
+    }
+
+    fn program(seed: u64) -> String {
+        let mut g = Generator {
+            rng: Rng(seed | 1),
+            out: String::new(),
+            indent: 0,
+            ints: Vec::new(),
+            names: 0,
+        };
+        // Functions and classes the statements may use.
+        let (a, b) = (g.rng.int(), g.rng.below(5) + 1);
+        g.out.push_str(&format!(
+            "функция f(n: бүтін): бүтін {{\n    егер n % 3 == 0 {{ қайтар n / {b}; }}\n    қайтар n * 2 - {a};\n}}\n\
+             функция g(n: бүтін): бүтін {{\n    егер n <= 0 {{ қайтар 0; }}\n    қайтар n % 10 + g(n / 10);\n}}\n\
+             сынып Ата {{\n    сан: бүтін;\n    конструктор(сан: бүтін) {{ бұл.сан = сан; }}\n    \
+             сипат(): мәтін {{ қайтар \"ата \" + бұл.сан; }}\n}}\n\
+             сынып Бала: Ата {{\n    сипат(): мәтін {{ қайтар негіз.сипат() + \" / бала \" + (бұл.сан * {b}); }}\n}}\n"
+        ));
+        for _ in 0..4 + g.rng.below(8) {
+            g.statement(2);
+        }
+        g.out
+    }
+}
+
+/// stdout, stderr and the exit code.
+type Outcome = (String, String, Option<i32>);
+
+fn run(command: &mut Command) -> Outcome {
+    let output = command
+        .env("NO_COLOR", "1")
+        .env("KZA_GC_STRESS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code(),
+    )
+}
+
+fn work_dir() -> PathBuf {
+    let dir = env::temp_dir().join("kza-fuzz");
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn random_programs_behave_the_same_compiled() {
+    let kzrunb = env!("CARGO_BIN_EXE_kzrunb");
+    let dir = work_dir();
+    let mut rng = Rng(seed());
+    let mut errors = 0;
+    for case in 0..cases(12) {
+        let program = Generator::program(rng.next());
+        let path = dir.join(format!("case{case}.kza"));
+        fs::write(&path, &program).unwrap();
+        if let Err(errors) = kza::compile(&program) {
+            panic!(
+                "case {case}: the generator wrote a program with errors:\n{}\n{program}",
+                errors[0].render(&program, "case.kza", false)
+            );
+        }
+        let interpreted = run(Command::new(kzrunb).arg("run").arg(&path));
+        let exe = dir.join(if cfg!(windows) { "case.exe" } else { "case" });
+        let built = run(Command::new(kzrunb)
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe));
+        if built.2 == Some(3) {
+            assert!(env::var_os("KZA_REQUIRE_CC").is_none(), "no C compiler");
+            eprintln!("skipped: no C compiler");
+            return;
+        }
+        assert_eq!(built.2, Some(0), "case {case}: build failed:\n{}", built.1);
+        let native = run(&mut Command::new(&exe));
+        errors += usize::from(interpreted.2 != Some(0));
+        assert_eq!(
+            native, interpreted,
+            "case {case}: native and interpreted runs differ:\n{program}"
+        );
+        let _ = std::io::stderr().flush();
+    }
+    eprintln!("random programs: {errors} stopped with a run-time error, the same both ways");
+}

@@ -427,7 +427,7 @@ fn write_value(
         Value::Bool(true) => write!(f, "ақиқат"),
         Value::Bool(false) => write!(f, "жалған"),
         Value::Null => write!(f, "бос"),
-        Value::Str(s) if quoted => write!(f, "{s:?}"),
+        Value::Str(s) if quoted => f.write_str(&crate::stdlib::quote(s)),
         Value::Str(s) => write!(f, "{s}"),
         Value::List(_) if depth >= MAX_DISPLAY_DEPTH => write!(f, "[...]"),
         Value::List(items) => {

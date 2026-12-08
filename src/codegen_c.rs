@@ -1842,6 +1842,23 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             format!("kza_new_object(sizeof(kza_c{}))", class.0),
         );
         self.line(format!("KZA_CLASS({object}) = &kza_info{};", class.0));
+        // Every field has its type's default value until its initializer runs; numbers,
+        // `бос` and `жалған` are zero bytes already.
+        for (i, field) in info.fields.iter().enumerate() {
+            let value = match &field.ty {
+                Type::Str => "kza_str_lit(\"\", 0)".to_string(),
+                Type::List(elem) => format!("kza_list_new(sizeof({}), 0)", c_type(elem)),
+                Type::Dict(key, value) => format!(
+                    "kza_dict_new({}, sizeof({}), sizeof({}))",
+                    key_kind(key),
+                    c_type(key),
+                    c_type(value)
+                ),
+                _ => continue,
+            };
+            let slot = field_slot(module, &object, class, i);
+            self.line(format!("{slot} = {value};"));
+        }
         let mut init_args = vec![object.clone()];
         if let Some(frame) = self.home.get(&info.field_init) {
             init_args.insert(0, self.frame_expr(*frame));

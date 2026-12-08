@@ -102,6 +102,14 @@ If you add a keyword or a built-in function, also add it to
 `editors/vscode/syntaxes/kza.tmLanguage.json` and to the lists at the top of
 `playground/web/playground.js` so that it is highlighted.
 
+## Fuzzing and benchmarks
+
+`cargo test` also runs `tests/fuzz.rs` with a fixed seed: damaged examples must get errors,
+never a panic, and random well-typed programs must behave the same interpreted and
+compiled. For a longer run: `KZA_FUZZ=300 cargo test --release --test fuzz` (and
+`KZA_FUZZ_SEED=<n>` for other programs). `bench/run.sh [kzrunb]` times the programs in
+`bench/` both ways.
+
 ## Releases
 
 1. Set the new `version` in `Cargo.toml` (and run `cargo build` to update `Cargo.lock`).

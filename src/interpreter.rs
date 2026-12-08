@@ -112,6 +112,26 @@ impl<'a> Interpreter<'a> {
 
     fn exec_block(&mut self, stmts: &[Stmt], env: &Env) -> Result<Flow> {
         // Functions and classes are hoisted: they can be used before their declaration.
+        let declares = stmts
+            .iter()
+            .any(|s| matches!(s.kind, StmtKind::Function(_) | StmtKind::Class(_)));
+        if declares {
+            self.hoist(stmts, env)?;
+        }
+        for stmt in stmts {
+            match self.exec_stmt(stmt, env)? {
+                Flow::Normal => {}
+                flow => return Ok(flow),
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    /// Declares the block's functions and classes before its statements run. (Kept out of
+    /// `exec_block`, like the other rarely used parts below, so that the functions every
+    /// call goes through stay small: recursion then goes deeper, in a browser most of all.)
+    #[inline(never)]
+    fn hoist(&mut self, stmts: &[Stmt], env: &Env) -> Result<()> {
         for stmt in stmts {
             if let StmtKind::Function(decl) = &stmt.kind {
                 let func = Function {
@@ -162,44 +182,12 @@ impl<'a> Interpreter<'a> {
                 decl.span,
             )?;
         }
-        for stmt in stmts {
-            match self.exec_stmt(stmt, env)? {
-                Flow::Normal => {}
-                flow => return Ok(flow),
-            }
-        }
-        Ok(Flow::Normal)
+        Ok(())
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Flow> {
         match &stmt.kind {
-            StmtKind::Var {
-                name,
-                ty,
-                init,
-                mutable,
-            } => {
-                let (value, value_span) = match (init, ty) {
-                    (Some(expr), _) => (self.eval(expr, env)?, expr.span),
-                    (None, Some(ty)) => (Value::default_for(ty), stmt.span),
-                    (None, None) => unreachable!("rejected by the parser"),
-                };
-                let (value, ty) = match ty {
-                    Some(ty) => {
-                        let what = || format!("'{name}' айнымалысы");
-                        (
-                            check_type(value, ty, value_span, env, what)?,
-                            Some(ty.clone()),
-                        )
-                    }
-                    None => {
-                        let inferred = value.inferred_type();
-                        (value, inferred)
-                    }
-                };
-                declare(env, name, value, *mutable, ty, stmt.span)?;
-                Ok(Flow::Normal)
-            }
+            StmtKind::Var { .. } => self.exec_var(stmt, env),
             StmtKind::Function(_) | StmtKind::Class(_) => Ok(Flow::Normal), // hoisted
             StmtKind::Return(expr) => {
                 let value = match expr {
@@ -221,16 +209,7 @@ impl<'a> Interpreter<'a> {
                     Ok(Flow::Normal)
                 }
             }
-            StmtKind::While { cond, body } => {
-                while self.eval_condition(cond, env)? {
-                    match self.exec_block(body, &new_env(Some(env)))? {
-                        Flow::Break => break,
-                        flow @ Flow::Return(..) => return Ok(flow),
-                        Flow::Normal | Flow::Continue => {}
-                    }
-                }
-                Ok(Flow::Normal)
-            }
+            StmtKind::While { cond, body } => self.exec_while(cond, body, env),
             StmtKind::For {
                 var,
                 iterable,
@@ -243,6 +222,64 @@ impl<'a> Interpreter<'a> {
                 self.eval(expr, env)?;
                 Ok(Flow::Normal)
             }
+            StmtKind::Try { .. } | StmtKind::Throw(_) => self.exec_try_throw(stmt, env),
+            // The loader has put the file's statements in its place.
+            StmtKind::Use(_) => Ok(Flow::Normal),
+        }
+    }
+
+    #[inline(never)]
+    fn exec_var(&mut self, stmt: &Stmt, env: &Env) -> Result<Flow> {
+        let StmtKind::Var {
+            name,
+            ty,
+            init,
+            mutable,
+        } = &stmt.kind
+        else {
+            unreachable!("a variable declaration")
+        };
+        {
+            {
+                let (value, value_span) = match (init, ty) {
+                    (Some(expr), _) => (self.eval(expr, env)?, expr.span),
+                    (None, Some(ty)) => (Value::default_for(ty), stmt.span),
+                    (None, None) => unreachable!("rejected by the parser"),
+                };
+                let (value, ty) = match ty {
+                    Some(ty) => {
+                        let what = || format!("'{name}' айнымалысы");
+                        (
+                            check_type(value, ty, value_span, env, what)?,
+                            Some(ty.clone()),
+                        )
+                    }
+                    None => {
+                        let inferred = value.inferred_type();
+                        (value, inferred)
+                    }
+                };
+                declare(env, name, value, *mutable, ty, stmt.span)?;
+                Ok(Flow::Normal)
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn exec_while(&mut self, cond: &Expr, body: &[Stmt], env: &Env) -> Result<Flow> {
+        while self.eval_condition(cond, env)? {
+            match self.exec_block(body, &new_env(Some(env)))? {
+                Flow::Break => break,
+                flow @ Flow::Return(..) => return Ok(flow),
+                Flow::Normal | Flow::Continue => {}
+            }
+        }
+        Ok(Flow::Normal)
+    }
+
+    #[inline(never)]
+    fn exec_try_throw(&mut self, stmt: &Stmt, env: &Env) -> Result<Flow> {
+        match &stmt.kind {
             StmtKind::Try { body, var, handler } => {
                 let depth = self.depth;
                 match self.exec_block(body, &new_env(Some(env))) {
@@ -259,15 +296,15 @@ impl<'a> Interpreter<'a> {
                     }
                 }
             }
-            // The loader has put the file's statements in its place.
-            StmtKind::Use(_) => Ok(Flow::Normal),
             StmtKind::Throw(value) => {
                 let message = self.eval(value, env)?;
                 Err(KzaError::runtime(message.to_string(), value.span))
             }
+            _ => unreachable!("try or throw"),
         }
     }
 
+    #[inline(never)]
     fn exec_for(&mut self, var: &str, iterable: &Expr, body: &[Stmt], env: &Env) -> Result<Flow> {
         // Ranges are iterated lazily instead of being turned into a list first.
         if let ExprKind::Range { start, end } = &iterable.kind {
@@ -333,6 +370,42 @@ impl<'a> Interpreter<'a> {
             ExprKind::Null => Ok(Value::Null),
             ExprKind::Ident(name) => lookup(env, name)
                 .ok_or_else(|| KzaError::runtime(format!("белгісіз атау '{name}'"), expr.span)),
+            ExprKind::Unary { op, operand } => {
+                let value = self.eval(operand, env)?;
+                unary(*op, value, expr.span)
+            }
+            ExprKind::Binary { op, left, right } => {
+                let left = self.eval(left, env)?;
+                let right = self.eval(right, env)?;
+                binary(*op, left, right, expr.span)
+            }
+            ExprKind::Call { callee, args } => {
+                let is_super = |e: &Expr| matches!(e.kind, ExprKind::Super);
+                match &callee.kind {
+                    ExprKind::Super => self.eval_rare(expr, env),
+                    ExprKind::Get { object, .. } if is_super(object) => self.eval_rare(expr, env),
+                    // `obj.method(...)` is dispatched directly, without creating a bound
+                    // method value.
+                    ExprKind::Get { object, name } => {
+                        let object = self.eval(object, env)?;
+                        let args = self.eval_all(args, env)?;
+                        self.call_method(object, name, args, callee.span)
+                    }
+                    _ => {
+                        let callee_value = self.eval(callee, env)?;
+                        let args = self.eval_all(args, env)?;
+                        self.call_value(callee_value, args, callee.span)
+                    }
+                }
+            }
+            _ => self.eval_rare(expr, env),
+        }
+    }
+
+    /// The other expressions (kept out of `eval`: see `hoist`).
+    #[inline(never)]
+    fn eval_rare(&mut self, expr: &Expr, env: &Env) -> Result<Value> {
+        match &expr.kind {
             ExprKind::This => lookup(env, THIS)
                 .ok_or_else(|| KzaError::runtime("'бұл' тек әдіс ішінде қолданылады", expr.span)),
             ExprKind::Super => Err(KzaError::type_error(
@@ -351,15 +424,6 @@ impl<'a> Interpreter<'a> {
             ExprKind::List(items) => {
                 let values = self.eval_all(items, env)?;
                 Ok(Value::list(values))
-            }
-            ExprKind::Unary { op, operand } => {
-                let value = self.eval(operand, env)?;
-                unary(*op, value, expr.span)
-            }
-            ExprKind::Binary { op, left, right } => {
-                let left = self.eval(left, env)?;
-                let right = self.eval(right, env)?;
-                binary(*op, left, right, expr.span)
             }
             ExprKind::Logical { op, left, right } => {
                 let left = self.eval_bool_operand(left, env, *op)?;
@@ -383,25 +447,13 @@ impl<'a> Interpreter<'a> {
             ExprKind::Call { callee, args } => {
                 // `негіз(...)`: the parent's constructor; `негіз.әдіс(...)`: the parent's
                 // method, both for `бұл`.
-                if matches!(callee.kind, ExprKind::Super) {
-                    let args = self.eval_all(args, env)?;
-                    return self.call_super(env, None, args, callee.span);
-                }
-                if let ExprKind::Get { object, name } = &callee.kind {
-                    if matches!(object.kind, ExprKind::Super) {
-                        let args = self.eval_all(args, env)?;
-                        return self.call_super(env, Some(name), args, callee.span);
-                    }
-                }
-                // `obj.method(...)` is dispatched directly, without creating a bound method value.
-                if let ExprKind::Get { object, name } = &callee.kind {
-                    let object = self.eval(object, env)?;
-                    let args = self.eval_all(args, env)?;
-                    return self.call_method(object, name, args, callee.span);
-                }
-                let callee_value = self.eval(callee, env)?;
                 let args = self.eval_all(args, env)?;
-                self.call_value(callee_value, args, callee.span)
+                match &callee.kind {
+                    ExprKind::Get { name, .. } => {
+                        self.call_super(env, Some(name), args, callee.span)
+                    }
+                    _ => self.call_super(env, None, args, callee.span),
+                }
             }
             ExprKind::Get { object, name } => {
                 let object = self.eval(object, env)?;
@@ -448,6 +500,7 @@ impl<'a> Interpreter<'a> {
                 let args = self.eval_all(args, env)?;
                 self.instantiate(class_value, args, expr.span)
             }
+            _ => unreachable!("handled in eval"),
         }
     }
 
@@ -611,37 +664,28 @@ impl<'a> Interpreter<'a> {
         match callee {
             Value::Function(func) => self.call_function(&func, args, span),
             Value::Builtin(builtin) => self.call_builtin(builtin, args, span),
-            Value::Class(class) => Err(KzaError::runtime(
-                format!(
-                    "нысан жасау үшін 'жаңа' сөзін қолданыңыз: жаңа {}(...)",
-                    class.decl.name
-                ),
-                span,
-            )),
-            other => Err(KzaError::type_error(
-                format!("{} түрін шақыруға болмайды", other.type_name()),
-                span,
-            )),
+            other => Err(not_callable(&other, span)),
         }
     }
 
+    /// Runs a function. Its parts that are not needed while a call is going on are in
+    /// separate functions (`bind_call`, `finish_call`), so that each call of a KZA
+    /// function takes little of the native stack.
     fn call_function(&mut self, func: &Function, args: Vec<Value>, span: Span) -> Result<Value> {
-        let decl = &func.decl;
-        if args.len() != decl.params.len() {
-            return Err(KzaError::runtime(
-                format!(
-                    "'{}' {} аргумент күтеді, бірақ {} берілді",
-                    decl.name,
-                    decl.params.len(),
-                    args.len()
-                ),
-                span,
-            ));
+        if args.len() != func.decl.params.len() || self.depth >= MAX_CALL_DEPTH {
+            return Err(call_error(func, args.len(), span));
         }
-        if self.depth >= MAX_CALL_DEPTH {
-            return Err(KzaError::runtime(call_depth_message(), span));
-        }
+        let env = self.bind_call(func, args, span)?;
+        self.depth += 1;
+        let flow = self.exec_block(&func.decl.body, &env);
+        self.depth -= 1;
+        finish_call(&func.decl, flow?, &env)
+    }
 
+    /// A new scope for a call, with `негіз`, `бұл` and the parameters.
+    #[inline(never)]
+    fn bind_call(&mut self, func: &Function, args: Vec<Value>, span: Span) -> Result<Env> {
+        let decl = &func.decl;
         let env = new_env(Some(&func.closure));
         if let Some(parent) = func.class.as_ref().and_then(|c| c.parent.clone()) {
             env.borrow_mut().vars.insert(
@@ -677,33 +721,7 @@ impl<'a> Interpreter<'a> {
             );
         }
 
-        self.depth += 1;
-        let flow = self.exec_block(&decl.body, &env);
-        self.depth -= 1;
-
-        let returned = match flow? {
-            Flow::Return(value, ret_span) => Some((value, ret_span)),
-            _ => None,
-        };
-        match (&decl.ret, returned) {
-            (None | Some(Type::Void), None) => Ok(Value::Null),
-            (None | Some(Type::Void), Some((Value::Null, _))) => Ok(Value::Null),
-            (None | Some(Type::Void), Some((value, ret_span))) => Err(KzaError::type_error(
-                format!(
-                    "'{}' мән қайтармауы керек (қайтару түрі көрсетілмеген), бірақ {} қайтарылды",
-                    decl.name,
-                    value.type_name()
-                ),
-                ret_span,
-            )),
-            (Some(ty), Some((value, ret_span))) => check_type(value, ty, ret_span, &env, || {
-                format!("'{}' қайтаратын мән", decl.name)
-            }),
-            (Some(ty), None) => Err(KzaError::type_error(
-                format!("'{}' {ty} түрінде мән қайтаруы керек", decl.name),
-                decl.span,
-            )),
-        }
+        Ok(env)
     }
 
     fn call_method(
@@ -782,6 +800,14 @@ impl<'a> Interpreter<'a> {
             fields: RefCell::new(HashMap::new()),
         });
 
+        // Every field has its type's default value until its initializer runs (as in a
+        // compiled program), so an initializer may read a field declared after it.
+        for owner in class.chain() {
+            for field in &owner.decl.fields {
+                let value = Value::default_for(&field.ty);
+                inst.fields.borrow_mut().insert(field.name.clone(), value);
+            }
+        }
         // Field initializers run with `бұл` bound, before the constructor: the root
         // ancestor's first, each in the scope its class is declared in.
         for owner in class.chain().into_iter().rev() {
@@ -1513,5 +1539,70 @@ fn binary(op: BinaryOp, left: Value, right: Value, span: Span) -> Result<Value> 
             }
             _ => Err(mismatch(&left, &right)),
         },
+    }
+}
+
+/// The result of a call: the returned value, checked against the return type.
+#[inline(never)]
+fn finish_call(decl: &FnDecl, flow: Flow, env: &Env) -> Result<Value> {
+    let returned = match flow {
+        Flow::Return(value, ret_span) => Some((value, ret_span)),
+        _ => None,
+    };
+    match (&decl.ret, returned) {
+        (None | Some(Type::Void), None) => Ok(Value::Null),
+        (None | Some(Type::Void), Some((Value::Null, _))) => Ok(Value::Null),
+        (None | Some(Type::Void), Some((value, ret_span))) => Err(KzaError::type_error(
+            format!(
+                "'{}' мән қайтармауы керек (қайтару түрі көрсетілмеген), бірақ {} қайтарылды",
+                decl.name,
+                value.type_name()
+            ),
+            ret_span,
+        )),
+        (Some(ty), Some((value, ret_span))) => check_type(value, ty, ret_span, env, || {
+            format!("'{}' қайтаратын мән", decl.name)
+        }),
+        (Some(ty), None) => Err(KzaError::type_error(
+            format!("'{}' {ty} түрінде мән қайтаруы керек", decl.name),
+            decl.span,
+        )),
+    }
+}
+
+/// Why a function cannot be called with these arguments now.
+#[cold]
+#[inline(never)]
+fn call_error(func: &Function, count: usize, span: Span) -> KzaError {
+    let decl = &func.decl;
+    if count != decl.params.len() {
+        return KzaError::runtime(
+            format!(
+                "'{}' {} аргумент күтеді, бірақ {} берілді",
+                decl.name,
+                decl.params.len(),
+                count
+            ),
+            span,
+        );
+    }
+    KzaError::runtime(call_depth_message(), span)
+}
+
+#[cold]
+#[inline(never)]
+fn not_callable(callee: &Value, span: Span) -> KzaError {
+    match callee {
+        Value::Class(class) => KzaError::runtime(
+            format!(
+                "нысан жасау үшін 'жаңа' сөзін қолданыңыз: жаңа {}(...)",
+                class.decl.name
+            ),
+            span,
+        ),
+        other => KzaError::type_error(
+            format!("{} түрін шақыруға болмайды", other.type_name()),
+            span,
+        ),
     }
 }

@@ -754,11 +754,8 @@ static kza_str kza_str_char_at(kza_str s, int64_t index, int line, int col) {
     return kza_str_lit(s.ptr + pos, kza_utf8_len((unsigned char)s.ptr[pos]));
 }
 
-/*
- * A string in quotes, as lists show their elements (Rust's `{:?}`): quotes, backslashes
- * and control characters are escaped. (Rust also escapes a few non-printable Unicode
- * characters, such as combining marks; those are written as they are here.)
- */
+/* A string in quotes, as lists show their elements (`quote` in src/stdlib.rs): quotes,
+ * backslashes and the control characters U+0000-U+001F and U+007F-U+009F are escaped. */
 static kza_str kza_str_debug(kza_str s) {
     kza_buf b;
     int64_t i;
@@ -778,6 +775,12 @@ static kza_str kza_str_debug(kza_str s) {
             if (c < 0x20 || c == 0x7F) {
                 snprintf(escape, sizeof escape, "\\u{%x}", c);
                 kza_buf_add_cstr(&b, escape);
+            } else if (c == 0xC2 && i + 1 < s.len && (unsigned char)s.ptr[i + 1] >= 0x80 &&
+                       (unsigned char)s.ptr[i + 1] <= 0x9F) {
+                /* U+0080-U+009F, two bytes in UTF-8 */
+                snprintf(escape, sizeof escape, "\\u{%x}", (unsigned char)s.ptr[i + 1]);
+                kza_buf_add_cstr(&b, escape);
+                i++;
             } else {
                 kza_buf_add_bytes(&b, (const char *)&c, 1);
             }

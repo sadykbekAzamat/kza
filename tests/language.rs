@@ -838,6 +838,18 @@ fn inheritance_errors() {
     .is_ok());
 }
 
+#[test]
+fn fields_have_default_values_until_set() {
+    let out = run(
+        "сынып А {\n    а: бүтін = бұл.б + 1;\n    т: тізім<мәтін> = бұл.у;\n    б: бүтін = 5;\n    у: тізім<мәтін> = [\"у\"];\n}\nтұрақты а = жаңа А();\nжаз(а.а, а.т, а.б, а.у);",
+    );
+    assert_eq!(out, "1 [] 5 [\"у\"]\n");
+    assert_eq!(
+        run("жаз([\"т\\\"\\\\\", \"\\n\", \"\u{85}\u{200b}е\u{301}\"]);"),
+        "[\"т\\\"\\\\\", \"\\n\", \"\\u{85}\u{200b}е\u{301}\"]\n"
+    );
+}
+
 // ------------------------------------------------------------ tools
 
 /// `kzrunb fmt`: every example is in the standard layout already, and with all its

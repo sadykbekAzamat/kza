@@ -120,7 +120,8 @@ Targets: `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`
 is about 30–120 KB and needs nothing else to run.
 
 A compiled program prints exactly what `kzrunb run` prints, including error messages, and
-runs about 100 times faster. Every language feature is supported: lists, classes, function
+runs 5 to 200 times faster: most for function calls and loops, least where the time goes to
+sorting, dictionaries and text, which the interpreter also does in Rust (`bench/run.sh`). Every language feature is supported: lists, classes, function
 values and closures included. Memory is managed automatically: a garbage collector built into
 the program frees strings, lists and objects that are no longer used, so a long-running loop
 keeps using the same small amount of memory.

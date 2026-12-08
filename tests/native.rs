@@ -1035,6 +1035,36 @@ fn inheritance_and_interfaces() {
     }
 }
 
+/// Once two places where the runs differed: a field initializer that reads a later field
+/// (it gets the default value), and rare characters in strings shown inside lists.
+#[test]
+fn field_defaults_and_quoted_strings() {
+    // Characters that are hard to see are put in by name.
+    let source = r#"
+сынып А {
+    а: бүтін = бұл.б + 1;
+    т: тізім<мәтін> = бұл.у;
+    б: бүтін = 5;
+    м: мәтін = бұл.н + "!";
+    н: мәтін = "кейін";
+    у: тізім<мәтін> = ["у"];
+    с: сөздік<мәтін, бүтін> = {};
+}
+тұрақты а = жаңа А();
+жаз(а.а, а.т, а.б, а.м, а.н, а.у);
+сынып Ата { x: бүтін = бұл.санау(); санау(): бүтін { қайтар 1; } }
+сынып Бала: Ата { сөздер: тізім<мәтін> = ["а"]; санау(): бүтін { қайтар ұзындық(бұл.сөздер) + 10; } }
+жаз(жаңа Бала().x);
+жаз(["тырнақ \" мен \\ ", "жаңа\nжол", "\t", "a"], ["комбинация: е́", "C1:{NEL}{APC}, ZWSP:{ZWSP}, BOM:{BOM}, бос:{BEL}"]);
+"#
+    .replace("{ZWSP}", "\u{200b}")
+    .replace("{BOM}", "\u{feff}")
+    .replace("{NEL}", "\u{85}")
+    .replace("{APC}", "\u{9f}")
+    .replace("{BEL}", "\u{7}");
+    same_behaviour("field_defaults_quotes", &source);
+}
+
 /// How many iterations `garbage_is_collected` runs.
 const GC_LOOPS: u64 = 2_000_000;
 

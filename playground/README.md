@@ -12,7 +12,7 @@ long or endless program never freezes the page and **Stop** can end it. The page
   shared code (the **Бөлісу** button makes such a link); add `&run` to run it at once.
 - `оқы` reads the lines typed in the **Енгізу** box, one per call.
 - Differences from `kzrunb run`: no files (`файл_...` report that the file cannot be read or
-  written), and recursion stops at a few hundred calls (the browser's stack) instead of 3000.
+  written), and recursion stops at about 500 calls in Chrome (the browser's stack) instead of 3000.
 
 ## Build and try it
 
