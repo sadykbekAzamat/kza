@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "kza"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "kza-playground"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "kza",
 ]

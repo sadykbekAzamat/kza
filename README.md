@@ -65,7 +65,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.6.0` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.6.1` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
