@@ -194,6 +194,10 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         comment(file_name)
     )
     .unwrap();
+    if gen.uses_ui {
+        // The program draws: the runtime prepares for a window (on Windows, a GUI program).
+        c.push_str("#define KZA_UI 1\n");
+    }
     c.push_str(&constants(sources));
     c.push('\n');
     c.push_str(RUNTIME);

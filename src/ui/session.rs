@@ -192,7 +192,7 @@ impl Script {
 enum Backend {
     Headless(Script),
     /// A window on the screen, hosted by `kzrunb`'s main thread (`ui::host`).
-    #[allow(dead_code)] // only macOS opens one so far
+    #[allow(dead_code)] // macOS and Windows open one so far
     Window(std::sync::mpsc::Sender<super::host::Request>),
 }
 
@@ -361,7 +361,7 @@ fn real_window(
     title: &str,
     focus: bool,
 ) -> UiResult<(f64, f64, f64, Backend)> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(host) = super::host::sender() {
         let (reply, answer) = std::sync::mpsc::channel();
         let request = super::host::Request::Open {

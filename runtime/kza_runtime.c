@@ -1839,6 +1839,15 @@ static void kza_init(void) {
 #ifdef _WIN32
     HANDLE handle;
     DWORD mode, processes[2];
+#ifdef KZA_UI
+    /* A window program (GUI subsystem) started from a terminal: its output goes there. Output
+     * that is redirected (a file, a pipe) already has its handles. */
+    if (GetStdHandle(STD_OUTPUT_HANDLE) == NULL && AttachConsole((DWORD)-1 /* ATTACH_PARENT_PROCESS */)) {
+        freopen("CONOUT$", "w", stdout);
+        freopen("CONOUT$", "w", stderr);
+        freopen("CONIN$", "r", stdin);
+    }
+#endif
     /* Write "\n" as is (like the interpreter) and show UTF-8 text correctly in the console. */
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);

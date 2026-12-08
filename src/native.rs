@@ -219,13 +219,15 @@ fn find_in_path(name: &OsStr) -> Option<PathBuf> {
 }
 
 /// Compiles `c_file` into the executable `output`. On failure, returns the compiler's output.
-/// Compiles `c_file` into `output`. `resources` is a Windows resource script (icon, version
-/// information) to build in; only Zig can, other compilers ignore it.
+/// `resources` is a Windows resource script (icon, version information) to build in; only Zig
+/// can, other compilers ignore it. `window`: the program opens a window, so on Windows it is
+/// built for the GUI subsystem (no console window behind it) by Zig and MSVC.
 pub fn compile_c(
     compiler: &Compiler,
     c_file: &Path,
     resources: Option<&Path>,
     output: &Path,
+    window: bool,
 ) -> Result<(), String> {
     let mut command = Command::new(compiler.path());
     match compiler {
@@ -237,6 +239,9 @@ pub fn compile_c(
                 .arg(c_file)
                 .arg(format!("/Fo{}\\", objects.display()))
                 .arg(format!("/Fe{}", output.display()));
+            if window {
+                command.args(["/link", "/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"]);
+            }
         }
         Compiler::C { msvc: false, .. } => {
             // -ffp-contract=off: no fused multiply-add, so that floating-point results are the
@@ -261,6 +266,10 @@ pub fn compile_c(
                 .arg(c_file);
             if let Some(resources) = resources {
                 command.arg(resources);
+            }
+            let for_windows = target.as_ref().map_or(cfg!(windows), |t| t.windows);
+            if window && for_windows {
+                command.arg("-Wl,--subsystem,windows");
             }
         }
     }

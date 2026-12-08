@@ -243,6 +243,21 @@ static const char *kza_ui_env(const char *name) {
     return v && *v ? v : NULL;
 }
 
+static void kza_ui_apply(const kza_ui_event *ev);
+
+/* Input from a real window, as the script's events are. */
+static void kza_ui_emit(int kind, double x, double y, int key, const char *text, int64_t len) {
+    kza_ui_event ev;
+    ev.frame = 0;
+    ev.kind = kind;
+    ev.x = x;
+    ev.y = y;
+    ev.key = key;
+    ev.text = text;
+    ev.text_len = len;
+    kza_ui_apply(&ev);
+}
+
 /* ---------------------------------------------------------------- macOS window */
 
 #ifdef __APPLE__
@@ -435,20 +450,6 @@ static int kza_mac_key(unsigned code) {
     return -1;
 }
 
-static void kza_ui_apply(const kza_ui_event *ev);
-
-static void kza_mac_emit(int kind, double x, double y, int key, const char *text, int64_t len) {
-    kza_ui_event ev;
-    ev.frame = 0;
-    ev.kind = kind;
-    ev.x = x;
-    ev.y = y;
-    ev.key = key;
-    ev.text = text;
-    ev.text_len = len;
-    kza_ui_apply(&ev);
-}
-
 /* One event from the system: 1 when it is input for the program. */
 static int kza_mac_event(kza_id ev) {
     unsigned long type = KZA_OBJC(kza_msg_ul)(ev, KZA_SEL("type"));
@@ -457,23 +458,23 @@ static int kza_mac_event(kza_id ev) {
     switch (type) {
     case 1: case 2: case 5: case 6: { /* left down, left up, moved, left dragged */
         kza_cgpoint p = KZA_OBJC(kza_msg_pt)(ev, KZA_SEL("locationInWindow"));
-        kza_mac_emit(KZA_EV_MOUSE, p.x, kza_mac.height - p.y, 0, NULL, 0);
-        if (type == 1) kza_mac_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
-        if (type == 2) kza_mac_emit(KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_MOUSE, p.x, kza_mac.height - p.y, 0, NULL, 0);
+        if (type == 1) kza_ui_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
+        if (type == 2) kza_ui_emit(KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
         KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev); /* the title bar, resizing */
         return 1;
     }
     case 22: /* scroll wheel: up is positive */
-        kza_mac_emit(KZA_EV_SCROLL, KZA_OBJC(kza_msg_d)(ev, KZA_SEL("deltaY")), 0, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_SCROLL, KZA_OBJC(kza_msg_d)(ev, KZA_SEL("deltaY")), 0, 0, NULL, 0);
         return 1;
     case 10: case 11: { /* key down, key up */
         unsigned code = KZA_OBJC(kza_msg_us)(ev, KZA_SEL("keyCode"));
         int key = kza_mac_key(code);
         if (type == 10 && command && (code == 12 || code == 13)) { /* Cmd+Q, Cmd+W */
-            kza_mac_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
             return 1;
         }
-        if (key >= 0) kza_mac_emit(type == 10 ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
+        if (key >= 0) kza_ui_emit(type == 10 ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
         if (type == 10 && !command && !control) {
             kza_id chars = KZA_OBJC(kza_msg_id)(ev, KZA_SEL("characters"));
             const char *text = chars ? KZA_OBJC(kza_msg_s)(chars, KZA_SEL("UTF8String")) : NULL;
@@ -483,7 +484,7 @@ static int kza_mac_event(kza_id ev) {
                 uint32_t c = kza_font_next(&p);
                 /* not control characters, not the private-use codes of arrows and F-keys */
                 if (c >= 0x20 && c != 0x7F && !(c >= 0xF700 && c <= 0xF8FF))
-                    kza_mac_emit(KZA_EV_TEXT, 0, 0, 0, (const char *)start, (int64_t)(p - start));
+                    kza_ui_emit(KZA_EV_TEXT, 0, 0, 0, (const char *)start, (int64_t)(p - start));
             }
         }
         return 1; /* not sent on: an unhandled key would beep */
@@ -491,9 +492,9 @@ static int kza_mac_event(kza_id ev) {
     case 12: { /* modifier keys */
         int shift = (flags & (1ul << 17)) != 0;
         if (shift != (kza_ui.keys_down[KZA_KEY_SHIFT] != 0))
-            kza_mac_emit(shift ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_SHIFT, NULL, 0);
+            kza_ui_emit(shift ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_SHIFT, NULL, 0);
         if (control != (kza_ui.keys_down[KZA_KEY_CTRL] != 0))
-            kza_mac_emit(control ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CTRL, NULL, 0);
+            kza_ui_emit(control ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CTRL, NULL, 0);
         return 1;
     }
     }
@@ -522,7 +523,7 @@ static void kza_mac_pump(int wait, double seconds) {
         if (!ev) break;
         if (kza_mac_event(ev)) got = 1;
         if (!KZA_OBJC(kza_msg_b)(kza_mac.win, KZA_SEL("isVisible"))) {
-            kza_mac_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
             break;
         }
         kza_mac_measure(&w, &h, &scale);
@@ -531,12 +532,330 @@ static void kza_mac_pump(int wait, double seconds) {
             kza_mac.height = h;
             kza_mac.scale = scale;
             KZA_OBJC(kza_msg_v_d)(kza_mac.layer, KZA_SEL("setContentsScale:"), scale);
-            kza_mac_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
+            kza_ui_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
             got = 1;
         }
         if (!kza_ui.open) break;
     }
     kza_mac.pool_pop(pool);
+}
+#endif
+
+/* ---------------------------------------------------------------- Windows window */
+
+#ifdef _WIN32
+/* Win32 and GDI, their functions found with GetProcAddress: no libraries to link, and a
+ * program still starts on a Windows without some of them (the DPI ones are newer). Mirrors
+ * src/ui/windows.rs. */
+
+typedef ATOM(WINAPI *kza_w_RegisterClassExW)(const WNDCLASSEXW *);
+typedef HWND(WINAPI *kza_w_CreateWindowExW)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU,
+                                            HINSTANCE, LPVOID);
+typedef LRESULT(WINAPI *kza_w_DefWindowProcW)(HWND, UINT, WPARAM, LPARAM);
+typedef BOOL(WINAPI *kza_w_PeekMessageW)(LPMSG, HWND, UINT, UINT, UINT);
+typedef BOOL(WINAPI *kza_w_TranslateMessage)(const MSG *);
+typedef LRESULT(WINAPI *kza_w_DispatchMessageW)(const MSG *);
+typedef DWORD(WINAPI *kza_w_MsgWaitForMultipleObjects)(DWORD, const HANDLE *, BOOL, DWORD, DWORD);
+typedef HDC(WINAPI *kza_w_GetDC)(HWND);
+typedef int(WINAPI *kza_w_ReleaseDC)(HWND, HDC);
+typedef HDC(WINAPI *kza_w_BeginPaint)(HWND, LPPAINTSTRUCT);
+typedef BOOL(WINAPI *kza_w_EndPaint)(HWND, const PAINTSTRUCT *);
+typedef BOOL(WINAPI *kza_w_ShowWindow)(HWND, int);
+typedef BOOL(WINAPI *kza_w_SetForegroundWindow)(HWND);
+typedef HCURSOR(WINAPI *kza_w_LoadCursorW)(HINSTANCE, LPCWSTR);
+typedef BOOL(WINAPI *kza_w_GetClientRect)(HWND, LPRECT);
+typedef BOOL(WINAPI *kza_w_AdjustWindowRectEx)(LPRECT, DWORD, BOOL, DWORD);
+typedef BOOL(WINAPI *kza_w_SetWindowPos)(HWND, HWND, int, int, int, int, UINT);
+typedef HWND(WINAPI *kza_w_SetCapture)(HWND);
+typedef BOOL(WINAPI *kza_w_ReleaseCapture)(void);
+typedef BOOL(WINAPI *kza_w_SetProcessDpiAwarenessContext)(HANDLE);
+typedef UINT(WINAPI *kza_w_GetDpiForWindow)(HWND);
+typedef int(WINAPI *kza_w_StretchDIBits)(HDC, int, int, int, int, int, int, int, int, const void *,
+                                        const BITMAPINFO *, UINT, DWORD);
+
+static struct {
+    kza_w_RegisterClassExW RegisterClassExW;
+    kza_w_CreateWindowExW CreateWindowExW;
+    kza_w_DefWindowProcW DefWindowProcW;
+    kza_w_PeekMessageW PeekMessageW;
+    kza_w_TranslateMessage TranslateMessage;
+    kza_w_DispatchMessageW DispatchMessageW;
+    kza_w_MsgWaitForMultipleObjects MsgWaitForMultipleObjects;
+    kza_w_GetDC GetDC;
+    kza_w_ReleaseDC ReleaseDC;
+    kza_w_BeginPaint BeginPaint;
+    kza_w_EndPaint EndPaint;
+    kza_w_ShowWindow ShowWindow;
+    kza_w_SetForegroundWindow SetForegroundWindow;
+    kza_w_LoadCursorW LoadCursorW;
+    kza_w_GetClientRect GetClientRect;
+    kza_w_AdjustWindowRectEx AdjustWindowRectEx;
+    kza_w_SetWindowPos SetWindowPos;
+    kza_w_SetCapture SetCapture;
+    kza_w_ReleaseCapture ReleaseCapture;
+    kza_w_SetProcessDpiAwarenessContext SetProcessDpiAwarenessContext;
+    kza_w_GetDpiForWindow GetDpiForWindow;
+    kza_w_StretchDIBits StretchDIBits;
+    HWND hwnd;
+    int ready, input;
+    double width, height, scale; /* the client area in points, pixels per point */
+    double frequency;
+    WCHAR high; /* the first half of a character from WM_CHAR */
+    const kza_canvas *shown;
+    BITMAPINFO bmi;
+} kza_win;
+
+static double kza_win_now(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / kza_win.frequency;
+}
+
+/* A key by its virtual-key code (the letter keys keep theirs in Kazakh and Russian
+ * layouts); -1 for others. */
+static int kza_win_key(WPARAM vk) {
+    if (vk >= 'A' && vk <= 'Z') return (int)(vk - 'A' + 'a');
+    if (vk >= '0' && vk <= '9') return (int)vk;
+    switch (vk) {
+    case VK_LEFT: return KZA_KEY_LEFT;
+    case VK_RIGHT: return KZA_KEY_RIGHT;
+    case VK_UP: return KZA_KEY_UP;
+    case VK_DOWN: return KZA_KEY_DOWN;
+    case VK_SPACE: return KZA_KEY_SPACE;
+    case VK_RETURN: return KZA_KEY_ENTER;
+    case VK_ESCAPE: return KZA_KEY_ESCAPE;
+    case VK_BACK: return KZA_KEY_BACKSPACE;
+    case VK_DELETE: return KZA_KEY_DELETE;
+    case VK_TAB: return KZA_KEY_TAB;
+    case VK_SHIFT: return KZA_KEY_SHIFT;
+    case VK_CONTROL: return KZA_KEY_CTRL;
+    }
+    return -1;
+}
+
+/* The client area changed (size or scale): a new picture of the new size. */
+static void kza_win_measure(void) {
+    RECT r;
+    double w, h;
+    kza_win.GetClientRect(kza_win.hwnd, &r);
+    if (r.right <= 0 || r.bottom <= 0) return; /* minimized */
+    w = (double)r.right / kza_win.scale;
+    h = (double)r.bottom / kza_win.scale;
+    if (w != kza_win.width || h != kza_win.height) {
+        kza_win.width = w;
+        kza_win.height = h;
+        if (kza_win.ready) {
+            kza_ui_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
+            kza_win.input = 1;
+        }
+    }
+}
+
+static void kza_win_blit(HDC dc) {
+    const kza_canvas *c = kza_win.shown;
+    RECT r;
+    if (!c) return;
+    kza_win.GetClientRect(kza_win.hwnd, &r);
+    kza_win.bmi.bmiHeader.biWidth = (LONG)c->width;
+    kza_win.bmi.bmiHeader.biHeight = -(LONG)c->height; /* top row first */
+    kza_win.StretchDIBits(dc, 0, 0, r.right, r.bottom, 0, 0, (int)c->width, (int)c->height, c->pixels,
+                          &kza_win.bmi, DIB_RGB_COLORS, SRCCOPY);
+}
+
+static LRESULT CALLBACK kza_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (!kza_win.ready) return kza_win.DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_CLOSE:
+        kza_win.ShowWindow(hwnd, SW_HIDE);
+        kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+        kza_win.input = 1;
+        return 0;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+        kza_ui_emit(KZA_EV_MOUSE, (double)(short)LOWORD(lp) / kza_win.scale,
+                    (double)(short)HIWORD(lp) / kza_win.scale, 0, NULL, 0);
+        if (msg == WM_LBUTTONDOWN) {
+            kza_win.SetCapture(hwnd);
+            kza_ui_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
+        }
+        if (msg == WM_LBUTTONUP) {
+            kza_win.ReleaseCapture();
+            kza_ui_emit(KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
+        }
+        kza_win.input = 1;
+        return 0;
+    case WM_MOUSEWHEEL: /* up is positive */
+        kza_ui_emit(KZA_EV_SCROLL, (double)(short)HIWORD(wp) / 120.0, 0, 0, NULL, 0);
+        kza_win.input = 1;
+        return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+        int key = kza_win_key(wp);
+        int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        if (key >= 0) {
+            kza_ui_emit(down ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
+            kza_win.input = 1;
+        }
+        if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) break; /* Alt+F4 */
+        return 0;
+    }
+    case WM_CHAR: {
+        uint32_t c = (uint32_t)wp;
+        char utf8[4];
+        int n;
+        if (c >= 0xD800 && c < 0xDC00) {
+            kza_win.high = (WCHAR)c;
+            return 0;
+        }
+        if (c >= 0xDC00 && c < 0xE000) {
+            if (!kza_win.high) return 0;
+            c = 0x10000 + (((uint32_t)kza_win.high - 0xD800) << 10) + (c - 0xDC00);
+        }
+        kza_win.high = 0;
+        if (c < 0x20 || c == 0x7F) return 0; /* Enter, Backspace, Ctrl+letters */
+        if (c < 0x80) {
+            utf8[0] = (char)c;
+            n = 1;
+        } else if (c < 0x800) {
+            utf8[0] = (char)(0xC0 | (c >> 6));
+            utf8[1] = (char)(0x80 | (c & 0x3F));
+            n = 2;
+        } else if (c < 0x10000) {
+            utf8[0] = (char)(0xE0 | (c >> 12));
+            utf8[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+            utf8[2] = (char)(0x80 | (c & 0x3F));
+            n = 3;
+        } else {
+            utf8[0] = (char)(0xF0 | (c >> 18));
+            utf8[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+            utf8[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+            utf8[3] = (char)(0x80 | (c & 0x3F));
+            n = 4;
+        }
+        kza_ui_emit(KZA_EV_TEXT, 0, 0, 0, utf8, n);
+        kza_win.input = 1;
+        return 0;
+    }
+    case WM_SIZE:
+        kza_win_measure();
+        return 0;
+    case 0x02E0: { /* WM_DPICHANGED: the suggested rectangle for the new scale */
+        const RECT *r = (const RECT *)lp;
+        kza_win.scale = (double)HIWORD(wp) / 96.0;
+        kza_win.width = 0; /* report the size again, at the new scale */
+        kza_win.SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+        kza_win_measure();
+        return 0;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = kza_win.BeginPaint(hwnd, &ps);
+        kza_win_blit(dc);
+        kza_win.EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    }
+    return kza_win.DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* Opens the window; 0 when it cannot. `focus`: come to the front (not test windows). */
+static int kza_win_open(double width, double height, kza_str title, int focus, double *scale) {
+    HMODULE user = LoadLibraryW(L"user32.dll"), gdi = LoadLibraryW(L"gdi32.dll");
+    WNDCLASSEXW wc;
+    WCHAR *wide;
+    int n;
+    RECT r;
+    LARGE_INTEGER f;
+    if (!user || !gdi) return 0;
+#define KZA_LOAD(lib, name) (kza_win.name = (kza_w_##name)(void *)GetProcAddress(lib, #name))
+    if (!KZA_LOAD(user, RegisterClassExW) || !KZA_LOAD(user, CreateWindowExW) || !KZA_LOAD(user, DefWindowProcW) ||
+        !KZA_LOAD(user, PeekMessageW) || !KZA_LOAD(user, TranslateMessage) || !KZA_LOAD(user, DispatchMessageW) ||
+        !KZA_LOAD(user, MsgWaitForMultipleObjects) || !KZA_LOAD(user, GetDC) || !KZA_LOAD(user, ReleaseDC) ||
+        !KZA_LOAD(user, BeginPaint) || !KZA_LOAD(user, EndPaint) || !KZA_LOAD(user, ShowWindow) ||
+        !KZA_LOAD(user, SetForegroundWindow) || !KZA_LOAD(user, LoadCursorW) || !KZA_LOAD(user, GetClientRect) ||
+        !KZA_LOAD(user, AdjustWindowRectEx) || !KZA_LOAD(user, SetWindowPos) || !KZA_LOAD(user, SetCapture) ||
+        !KZA_LOAD(user, ReleaseCapture) || !KZA_LOAD(gdi, StretchDIBits))
+        return 0;
+    KZA_LOAD(user, SetProcessDpiAwarenessContext); /* Windows 10 1703 and later */
+    KZA_LOAD(user, GetDpiForWindow);
+#undef KZA_LOAD
+    if (kza_win.SetProcessDpiAwarenessContext)
+        kza_win.SetProcessDpiAwarenessContext((HANDLE)(intptr_t)-4); /* per monitor, v2 */
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = kza_win_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = kza_win.LoadCursorW(NULL, (LPCWSTR)(uintptr_t)32512); /* IDC_ARROW */
+    wc.lpszClassName = L"kza-window";
+    if (!kza_win.RegisterClassExW(&wc)) return 0;
+    n = MultiByteToWideChar(CP_UTF8, 0, title.ptr, (int)title.len, NULL, 0);
+    wide = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
+    if (!wide) abort();
+    MultiByteToWideChar(CP_UTF8, 0, title.ptr, (int)title.len, wide, n);
+    kza_win.hwnd = kza_win.CreateWindowExW(0, L"kza-window", wide, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                                           100, 100, NULL, NULL, wc.hInstance, NULL);
+    free(wide);
+    if (!kza_win.hwnd) return 0;
+    kza_win.scale = kza_win.GetDpiForWindow ? kza_win.GetDpiForWindow(kza_win.hwnd) / 96.0 : 1.0;
+    if (kza_win.scale <= 0) kza_win.scale = 1.0;
+    r.left = 0;
+    r.top = 0;
+    r.right = (LONG)(width * kza_win.scale + 0.5);
+    r.bottom = (LONG)(height * kza_win.scale + 0.5);
+    kza_win.AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    kza_win.SetWindowPos(kza_win.hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    kza_win_measure();
+    QueryPerformanceFrequency(&f);
+    kza_win.frequency = (double)f.QuadPart;
+    memset(&kza_win.bmi, 0, sizeof kza_win.bmi);
+    kza_win.bmi.bmiHeader.biSize = sizeof kza_win.bmi.bmiHeader;
+    kza_win.bmi.bmiHeader.biPlanes = 1;
+    kza_win.bmi.bmiHeader.biBitCount = 32;
+    kza_win.bmi.bmiHeader.biCompression = BI_RGB;
+    kza_win.ShowWindow(kza_win.hwnd, focus ? SW_SHOW : SW_SHOWNOACTIVATE);
+    if (focus) kza_win.SetForegroundWindow(kza_win.hwnd);
+    kza_win.ready = 1;
+    *scale = kza_win.scale;
+    return 1;
+}
+
+static void kza_win_present(const kza_canvas *c) {
+    HDC dc = kza_win.GetDC(kza_win.hwnd);
+    kza_win.shown = c;
+    if (dc) {
+        kza_win_blit(dc);
+        kza_win.ReleaseDC(kza_win.hwnd, dc);
+    }
+}
+
+/* Handles the window's messages: for `seconds`, or (wait) until some input has come. */
+static void kza_win_pump(int wait, double seconds) {
+    double end = kza_win_now() + seconds;
+    MSG m;
+    kza_win.input = 0;
+    for (;;) {
+        while (kza_win.PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            kza_win.TranslateMessage(&m);
+            kza_win.DispatchMessageW(&m);
+        }
+        if (!kza_ui.open) break;
+        if (wait) {
+            if (kza_win.input) break;
+            kza_win.MsgWaitForMultipleObjects(0, NULL, FALSE, INFINITE, QS_ALLINPUT);
+        } else {
+            double left = end - kza_win_now();
+            if (left <= 0) break;
+            kza_win.MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)(left * 1000.0), QS_ALLINPUT);
+        }
+    }
 }
 #endif
 
@@ -612,13 +931,19 @@ static void kza_ui_open(double width, double height, kza_str title, int line, in
                 scale = s;
         }
     } else {
-#ifdef __APPLE__
+#if defined(__APPLE__)
         /* A test window (KZA_UI_FRAMES) does not take the keyboard from the user. */
         if (!kza_mac_open(width, height, title, !kza_ui.has_limit, &scale))
             kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
         kza_ui.real = 1;
         width = kza_mac.width;
         height = kza_mac.height;
+#elif defined(_WIN32)
+        if (!kza_win_open(width, height, title, !kza_ui.has_limit, &scale))
+            kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
+        kza_ui.real = 1;
+        width = kza_win.width;
+        height = kza_win.height;
 #else
         kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
 #endif
@@ -636,8 +961,10 @@ static bool kza_ui_is_open(void) {
     return kza_ui.exists && kza_ui.open;
 }
 
+static void kza_ui_hide(void);
+
 static void kza_ui_close(void) {
-    kza_ui.open = 0;
+    kza_ui_hide();
 }
 
 static void kza_ui_need(int line, int col) {
@@ -662,11 +989,25 @@ static void kza_ui_type(const char *text, int64_t len) {
 }
 
 static double kza_ui_real_scale(void) {
-#ifdef __APPLE__
+#if defined(__APPLE__)
     return kza_mac.scale;
+#elif defined(_WIN32)
+    return kza_win.scale;
 #else
     return 1.0;
 #endif
+}
+
+/* The program closed the window (terezе_zhap, KZA_UI_FRAMES): it goes from the screen. */
+static void kza_ui_hide(void) {
+    if (kza_ui.real && kza_ui.open) {
+#if defined(__APPLE__)
+        KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("close"));
+#elif defined(_WIN32)
+        kza_win.ShowWindow(kza_win.hwnd, SW_HIDE);
+#endif
+    }
+    kza_ui.open = 0;
 }
 
 static void kza_ui_apply(const kza_ui_event *ev) {
@@ -757,28 +1098,37 @@ static void kza_ui_frame(int wait, int line, int col) {
     }
     kza_ui.typed_len = 0;
     if (kza_ui.real) {
-#ifdef __APPLE__
-        kza_mac_present(&kza_ui.canvas);
         /* A test window (KZA_UI_FRAMES) gets no input to wait for. */
+#if defined(__APPLE__)
+        kza_mac_present(&kza_ui.canvas);
         kza_mac_pump(wait && !kza_ui.has_limit, 1.0 / 60);
+#elif defined(_WIN32)
+        kza_win_present(&kza_ui.canvas);
+        kza_win_pump(wait && !kza_ui.has_limit, 1.0 / 60);
 #endif
     } else {
         for (i = 0; i < kza_ui.event_count; i++)
             if (kza_ui.events[i].frame == n) kza_ui_apply(&kza_ui.events[i]);
         if (n > kza_ui.last_frame) kza_ui.open = 0;
     }
-    if (kza_ui.has_limit && n >= kza_ui.frame_limit) kza_ui.open = 0;
+    if (kza_ui.has_limit && n >= kza_ui.frame_limit) kza_ui_hide();
 }
 
 /* After the program: a real window stays, showing the last picture, until the user closes
  * it (a test window, KZA_UI_FRAMES, does not wait). */
 static void kza_ui_finish(void) {
     if (!kza_ui.real || !kza_ui.open || kza_ui.has_limit) return;
-#ifdef __APPLE__
+#if defined(__APPLE__)
     kza_mac_present(&kza_ui.canvas);
     while (kza_ui.open) {
         kza_mac_pump(1, 0);
         if (kza_ui.open) kza_mac_present(&kza_ui.canvas);
+    }
+#elif defined(_WIN32)
+    kza_win_present(&kza_ui.canvas);
+    while (kza_ui.open) {
+        kza_win_pump(1, 0);
+        if (kza_ui.open) kza_win_present(&kza_ui.canvas);
     }
 #endif
 }

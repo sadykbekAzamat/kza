@@ -430,8 +430,9 @@ text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қы�
 | `енгізілген_мәтін(): мәтін` | Text typed during the last frame, in any keyboard layout |
 
 Drawing or reading input before `терезе`, an unknown colour or key, a second window and a
-size outside 1–8192 are run-time errors. Windows open on macOS today (Windows and Linux
-follow); elsewhere `терезе` is an error. A window still open when the program ends stays
+size outside 1–8192 are run-time errors. Windows open on macOS and Windows (Linux
+follows); elsewhere `терезе` is an error. On Windows a program that draws is a window
+program: no console window behind it. A window still open when the program ends stays
 until the user closes it. `KZA_UI_HEADLESS=<file>` runs a program with an invisible window
 whose input comes from a script (`docs/UI.md`, Testing).
 

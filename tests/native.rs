@@ -1452,7 +1452,7 @@ fn the_font_reads_the_same_in_rust_and_c() {
     let c_file = dir.join("font.c");
     fs::write(&c_file, program).unwrap();
     let exe = dir.join(if cfg!(windows) { "font.exe" } else { "font" });
-    kza::native::compile_c(&compiler, &c_file, None, &exe).unwrap();
+    kza::native::compile_c(&compiler, &c_file, None, &exe, false).unwrap();
     let result = outcome(&mut Command::new(&exe));
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     // C writes `2.2e+01` (`2.2e+001` on Windows), Rust `2.2e1`: compare the numbers as Rust
@@ -1684,7 +1684,7 @@ fn the_renderer_draws_the_same_in_rust_and_c() {
     } else {
         "render"
     });
-    kza::native::compile_c(&compiler, &c_file, None, &exe).unwrap();
+    kza::native::compile_c(&compiler, &c_file, None, &exe, false).unwrap();
     let result = outcome(&mut Command::new(&exe));
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     for (n, (c_line, rust_line)) in result.stdout.lines().zip(expected.lines()).enumerate() {
@@ -1855,8 +1855,8 @@ fn drawing_errors_are_the_same() {
         "{}",
         out.stderr
     );
-    // No headless script: a real window where there is one (macOS; KZA_UI_FRAMES closes it
-    // at once, with no wait for the user), an error elsewhere.
+    // No headless script: a real window where there is one (macOS, Windows; KZA_UI_FRAMES
+    // closes it at once, with no wait for the user), an error elsewhere.
     let out = outcome(
         kzrunb()
             .arg("run")
@@ -1864,24 +1864,23 @@ fn drawing_errors_are_the_same() {
             .env_remove("KZA_UI_HEADLESS")
             .env("KZA_UI_FRAMES", "1"),
     );
-    if cfg!(target_os = "macos") {
-        assert_eq!(out.code, Some(0), "{}", out.stderr);
+    // Also on a machine without a desktop.
+    let no_window = out.code == Some(1) && out.stderr.contains("терезе әлі ашылмайды");
+    if cfg!(any(target_os = "macos", windows)) {
+        assert!(out.code == Some(0) || no_window, "{}", out.stderr);
     } else {
-        assert!(
-            out.stderr.contains("терезе әлі ашылмайды"),
-            "{}",
-            out.stderr
-        );
+        assert!(no_window, "{}", out.stderr);
     }
 }
 
-/// Real windows on macOS, for `KZA_UI_REAL=1` (a machine with a screen): the window opens
-/// without taking the focus, shows 30 frames and closes by itself (`KZA_UI_FRAMES`); the
-/// interpreter's frames are the executable's. `оқиға_күт()` does not wait in a test window.
+/// Real windows on macOS and Windows, for `KZA_UI_REAL=1` (a machine with a screen): the
+/// window opens without taking the focus, shows 30 frames and closes by itself
+/// (`KZA_UI_FRAMES`); the interpreter's frames are the executable's. `оқиға_күт()` does not
+/// wait in a test window.
 #[test]
-fn real_windows_on_macos() {
-    if !cfg!(target_os = "macos") || env::var_os("KZA_UI_REAL").is_none() {
-        eprintln!("skipped: real windows need macOS and KZA_UI_REAL=1");
+fn real_windows() {
+    if !cfg!(any(target_os = "macos", windows)) || env::var_os("KZA_UI_REAL").is_none() {
+        eprintln!("skipped: real windows need macOS or Windows and KZA_UI_REAL=1");
         return;
     }
     let dir = work_dir().join("ui");
@@ -1894,7 +1893,7 @@ fn real_windows_on_macos() {
          әзірге терезе_ашық_па() {\n\
              фон(\"#0d1117\");\n\
              шеңбер(х, 100, 25, \"қызыл\");\n\
-             мәтін_сал(\"Сәлем, macOS!\", 12, 12, 18, \"ақ\", ақиқат);\n\
+             мәтін_сал(\"Сәлем, терезе!\", 12, 12, 18, \"ақ\", ақиқат);\n\
              х = х + 5;\n\
              егер х > 160 { оқиға_күт(); } әйтпесе { кадр(); }\n\
          }\n\

@@ -310,6 +310,8 @@ fn cmd_build(args: &[String]) -> u8 {
         return 0;
     }
 
+    // A program that draws is a window program (`KZA_UI` comes from the generator).
+    let window = c_code.contains("\n#define KZA_UI 1\n");
     let mut out = PathBuf::from(output.unwrap_or_else(|| stem.clone()));
     let windows = target.map_or(cfg!(windows), |t| t.windows);
     if windows && out.extension().is_none() {
@@ -352,7 +354,7 @@ fn cmd_build(args: &[String]) -> u8 {
         return 1;
     }
     let resources = with_resources.then_some(rc_file.as_path());
-    let result = kza::native::compile_c(&compiler, &c_file, resources, &out);
+    let result = kza::native::compile_c(&compiler, &c_file, resources, &out, window);
     let _ = fs::remove_dir_all(&dir);
     match result {
         Ok(()) => {

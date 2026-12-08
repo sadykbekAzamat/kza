@@ -1,6 +1,6 @@
 //! The window's thread. macOS allows windows only on the main thread, while `kzrunb run` runs
 //! the program on a thread of its own (for its large stack). So the main thread hosts the
-//! window: the program asks it over a channel to open the window, show each frame and give
+//! window (on Windows too, the same way): the program asks it over a channel to open the window, show each frame and give
 //! back the input, waiting meanwhile. `kzrunb` calls [`install`] before it starts the program
 //! and [`serve`] instead of joining the program's thread.
 
@@ -9,6 +9,11 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use super::session::Event;
+
+#[cfg(target_os = "macos")]
+use super::macos as platform;
+#[cfg(windows)]
+use super::windows as platform;
 
 /// The pixels of the program's picture. The program waits until the host has shown them, so
 /// the host may read them meanwhile.
@@ -73,9 +78,9 @@ pub fn serve<T>(
     program: JoinHandle<T>,
     ended_well: impl Fn(&T) -> bool,
 ) -> std::thread::Result<T> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        let mut window: Option<super::macos::Window> = None;
+        let mut window: Option<platform::Window> = None;
         let mut open = false;
         while let Ok(request) = requests.recv() {
             match request {
@@ -86,7 +91,7 @@ pub fn serve<T>(
                     focus,
                     reply,
                 } => {
-                    window = super::macos::Window::open(width, height, &title, focus);
+                    window = platform::Window::open(width, height, &title, focus);
                     open = window.is_some();
                     let _ = reply.send(window.as_ref().map(|w| (w.width, w.height, w.scale)));
                 }
@@ -127,7 +132,7 @@ pub fn serve<T>(
         }
         result
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (&requests, &ended_well);
         program.join()
