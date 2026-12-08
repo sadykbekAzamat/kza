@@ -1633,9 +1633,11 @@ static int kza_cmp_int(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* IEEE 754 total order, like Rust's `f64::total_cmp`. */
+/* IEEE 754 total order, like Rust's `f64::total_cmp`, except that every NaN is one value,
+ * after all numbers: the sign of a NaN depends on the processor and the C compiler. */
 static int64_t kza_float_order_key(double d) {
     uint64_t bits;
+    if (d != d) return INT64_MAX;
     memcpy(&bits, &d, sizeof bits);
     if (bits >> 63) bits ^= UINT64_C(0x7FFFFFFFFFFFFFFF);
     return (int64_t)bits;

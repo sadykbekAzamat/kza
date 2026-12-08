@@ -458,6 +458,17 @@ fn list_methods() {
     );
 }
 
+/// Every NaN goes last, whatever its sign: `0.0 / 0` is a negative NaN on x86 and a positive
+/// one on ARM, and `-` turns one into the other. `-0.0` comes before `0.0`.
+#[test]
+fn nan_sorts_last_whatever_its_sign() {
+    let out = run("тұрақты н = 0.0 / 0;\n\
+         айнымалы т = [н, 1.0, -н, 0.0, -1.0 / 0, -0.0, н];\n\
+         т.сұрыпта();\n\
+         жаз(т, т.орны(0.0));");
+    assert_eq!(out, "[-inf, -0.0, 0.0, 1.0, NaN, NaN, NaN] 1\n");
+}
+
 #[test]
 fn files() {
     let path = std::env::temp_dir().join("kza-language-files.txt");

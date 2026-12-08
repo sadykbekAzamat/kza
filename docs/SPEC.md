@@ -383,7 +383,7 @@ Files are read and written as UTF-8 text, byte for byte (no line-ending conversi
 | `т.бар_ма(x)`, `т.орны(x)`  | Whether `x` is in the list (as `==` compares), its first position or `-1` |
 | `т.кесінді(басы, соңы)`     | A new list of the elements from `басы` up to `соңы`    |
 | `т.кері()`                  | Reverses the order                                     |
-| `т.сұрыпта()`               | Sorts a list of numbers or strings (strings by code point; `NaN` last) |
+| `т.сұрыпта()`               | Sorts a list of numbers or strings (strings by code point; `-0.0` before `0.0`; every `NaN` last, whatever its sign) |
 | `т.біріктір(бөлгіш)`        | For `тізім<мәтін>`: one string, the elements with `бөлгіш` between |
 
 **Methods of `сөздік<K, V>`.**

@@ -1226,13 +1226,25 @@ fn str_method(s: &str, name: &str, args: &[Value], span: Span) -> Result<Value> 
 }
 
 /// The order `сұрыпта` puts numbers and strings in: integers and strings as usual, floats
-/// by IEEE 754 total order (so NaN has a place).
+/// by [`float_order`].
 fn sort_order(a: &Value, b: &Value) -> std::cmp::Ordering {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
-        (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
+        (Value::Float(x), Value::Float(y)) => float_order(*x, *y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         _ => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Floats by IEEE 754 total order (`-0.0` before `0.0`), except that every NaN is one value,
+/// after all numbers. The sign of a NaN is not the program's: `0.0 / 0` is negative on x86
+/// and positive on ARM or when the C compiler works it out, so it must not move the NaN.
+fn float_order(x: f64, y: f64) -> std::cmp::Ordering {
+    match (x.is_nan(), y.is_nan()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => x.total_cmp(&y),
     }
 }
 
