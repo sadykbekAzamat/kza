@@ -59,6 +59,9 @@ static void kza_mark_globals(void) {}
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00 /* Windows 10: GetSystemTimePreciseAsFileTime */
+#endif
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -1241,7 +1244,8 @@ static int64_t kza_time_ms(void) {
 #ifdef _WIN32
     FILETIME ft;
     ULARGE_INTEGER t;
-    GetSystemTimeAsFileTime(&ft);
+    /* Precise: GetSystemTimeAsFileTime moves in steps of about 15.6 ms. */
+    GetSystemTimePreciseAsFileTime(&ft);
     t.LowPart = ft.dwLowDateTime;
     t.HighPart = ft.dwHighDateTime;
     return (int64_t)((t.QuadPart - UINT64_C(116444736000000000)) / 10000);
@@ -1273,10 +1277,16 @@ static void kza_sleep_ms(int64_t ms) {
     fflush(stdout);
     if (ms <= 0) return;
 #ifdef _WIN32
-    while (ms > 0) {
-        DWORD step = ms > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)ms;
-        Sleep(step);
-        ms -= step;
+    {
+        /* Sleep wakes on the system tick, sometimes before the time is up: sleep again
+         * until the clock that `uaqyt` reads has moved on by `ms`. */
+        int64_t now = kza_time_ms();
+        int64_t end = ms > INT64_MAX - now ? INT64_MAX : now + ms;
+        while (now < end) {
+            int64_t left = end - now;
+            Sleep(left > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)left);
+            now = kza_time_ms();
+        }
     }
 #else
     {

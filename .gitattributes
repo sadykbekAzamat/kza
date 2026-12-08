@@ -1,5 +1,9 @@
-# Scripts keep LF line endings on every system (install.sh is piped into sh).
-*.sh text eol=lf
+# Text files have LF line endings in every checkout, Windows too: the tests compare lessons,
+# examples and formatted programs byte for byte, and install.sh is piped into sh.
+* text=auto eol=lf
 # Kept as written: the C runtime is embedded byte for byte.
 *.c text eol=lf
 *.ico binary
+*.png binary
+*.vsix binary
+*.wasm binary
