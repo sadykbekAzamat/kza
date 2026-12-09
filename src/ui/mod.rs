@@ -33,3 +33,13 @@ pub mod session;
 pub(crate) mod windows;
 #[cfg(unix)]
 mod x11;
+
+/// The screen's size in points over X11 (Linux, and macOS with `KZA_UI_X11=1`): `Some` when X11
+/// is this system's way and a server answers, `Some((0, 0))` when it is but none does; `None`
+/// where X11 is not used.
+#[cfg(unix)]
+pub(crate) fn x11_screen() -> Option<(i64, i64)> {
+    x11::wanted().then(|| x11::screen_size().unwrap_or((0, 0)))
+}
+#[cfg(unix)]
+pub(crate) mod x11_clip;

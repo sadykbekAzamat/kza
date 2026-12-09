@@ -23,8 +23,16 @@ enum {
     KZA_KEY_END,
     KZA_KEY_PAGE_UP,
     KZA_KEY_PAGE_DOWN,
+    KZA_KEY_CMD, /* macOS */
     KZA_KEY_COUNT
 };
+
+/* `"пәрмен"`: the key shortcuts are made with, Cmd on macOS and Ctrl elsewhere. */
+#ifdef __APPLE__
+#define KZA_KEY_COMMAND KZA_KEY_CMD
+#else
+#define KZA_KEY_COMMAND KZA_KEY_CTRL
+#endif
 
 static const struct {
     const char *name;
@@ -52,6 +60,8 @@ static const struct {
     {"tab", 3, 265},
     {"shift", 5, 266},
     {"ctrl", 4, 267},
+    {"\320\277\323\231\321\200\320\274\320\265\320\275", 12, KZA_KEY_COMMAND}, /* пәрмен */
+    {"cmd", 3, KZA_KEY_COMMAND},
     {"\320\261\320\260\321\201\321\213", 8, 268}, /* басы */
     {"home", 4, 268},
     {"\321\201\320\276\322\243\321\213", 8, 269}, /* соңы */
@@ -84,8 +94,13 @@ enum {
     KZA_EV_KEY_DOWN,
     KZA_EV_KEY_UP,
     KZA_EV_CLOSE,
-    KZA_EV_RESIZE /* a real window: x, y are the new width and height in points */
+    KZA_EV_RESIZE, /* a real window: x, y are the new width and height in points */
+    KZA_EV_CLIPBOARD /* another program copied the text (a script's, with \n and \\) */
 };
+
+#ifdef KZA_CLIP
+static void kza_clip_put(const char *text, int64_t len); /* kza_clip.c */
+#endif
 
 /* What a program asks of its window besides pictures (session::Action). */
 enum { KZA_ACT_TITLE, KZA_ACT_MINIMIZE, KZA_ACT_MAXIMIZE, KZA_ACT_DRAG, KZA_ACT_DARK, KZA_ACT_LIGHT };
@@ -201,11 +216,15 @@ static const char *kza_ui_utf8(uint32_t c, int64_t *len) {
 
 /* One line of the script (without its end); 0 when it does not understand it. */
 static int kza_ui_script_line(const char *s, int64_t len, kza_ui_event *ev) {
-    const char *hash = (const char *)memchr(s, '#', (size_t)len);
     const char *rest, *word, *arg;
     int64_t i, rest_len, word_len, arg_len;
     double x, y;
-    if (hash) len = hash - s;
+    for (i = 0; i < len; i++) { /* a comment: from the first # that is not \# */
+        if (s[i] == '#' && (i == 0 || s[i - 1] != '\\')) {
+            len = i;
+            break;
+        }
+    }
     while (len > 0 && kza_ui_space(s[0])) s++, len--;
     while (len > 0 && kza_ui_space(s[len - 1])) len--;
     ev->text = NULL;
@@ -261,6 +280,12 @@ static int kza_ui_script_line(const char *s, int64_t len, kza_ui_event *ev) {
         if (!kza_ui_number(arg, arg_len, &x)) return 0;
         ev->kind = KZA_EV_SCROLL;
         ev->x = x;
+        return 1;
+    }
+    if (kza_ui_word(word, word_len, "\320\261\321\203\321\204\320\265\321\200")) { /* буфер */
+        ev->kind = KZA_EV_CLIPBOARD;
+        ev->text = arg;
+        ev->text_len = arg_len;
         return 1;
     }
     if (kza_ui_word(word, word_len, "\320\274\323\231\321\202\321\226\320\275")) { /* мәтін */
@@ -366,6 +391,7 @@ static struct {
     void (*ctx_release)(void *);
     kza_id app, win, view, layer, mode;
     kza_id last_down; /* the last left-button press (retained): терезе_сүйре() moves with it */
+    unsigned char command_keys[256]; /* keys pressed with Cmd: their release may never come */
     void *colorspace;
     double width, height, scale; /* the content's size in points, pixels per point */
 } kza_mac;
@@ -577,6 +603,7 @@ static int kza_mac_event(kza_id ev) {
             return 1;
         }
         if (key >= 0) kza_ui_emit(type == 10 ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
+        if (key >= 0 && key < 256 && type == 10 && command) kza_mac.command_keys[key] = 1;
         if (type == 10 && !command && !control) {
             kza_id chars = KZA_OBJC(kza_msg_id)(ev, KZA_SEL("characters"));
             const char *text = chars ? KZA_OBJC(kza_msg_s)(chars, KZA_SEL("UTF8String")) : NULL;
@@ -597,6 +624,16 @@ static int kza_mac_event(kza_id ev) {
             kza_ui_emit(shift ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_SHIFT, NULL, 0);
         if (control != (kza_ui.keys_down[KZA_KEY_CTRL] != 0))
             kza_ui_emit(control ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CTRL, NULL, 0);
+        if (command != (kza_ui.keys_down[KZA_KEY_CMD] != 0)) {
+            int k;
+            kza_ui_emit(command ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CMD, NULL, 0);
+            for (k = 0; !command && k < 256; k++) { /* macOS keeps their release to itself */
+                if (kza_mac.command_keys[k]) {
+                    kza_mac.command_keys[k] = 0;
+                    kza_ui_emit(KZA_EV_KEY_UP, 0, 0, k, NULL, 0);
+                }
+            }
+        }
         return 1;
     }
     }
@@ -1122,17 +1159,7 @@ static void kza_win_pump(int wait, double seconds) {
 /* Linux and other Unix systems: the X11 protocol spoken straight over the X server's socket,
  * as in src/ui/x11.rs (no Xlib: nothing to link or install). Wayland desktops show it
  * through XWayland. On macOS only with KZA_UI_X11=1 (XQuartz, the tests' stand-in server). */
-#include <errno.h>
-#include <netdb.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-
-#ifdef MSG_NOSIGNAL
-#define KZA_X11_SEND MSG_NOSIGNAL /* a closed connection is an error, not a signal */
-#else
-#define KZA_X11_SEND 0
-#endif
+/* kza_x11.c (before this file) has the connection's basics. */
 
 static struct {
     int fd, lost, failed, visible, depth, msb_first, min_keycode, max_keycode, per_keycode;
@@ -1148,56 +1175,10 @@ static struct {
     uint32_t net_wm_name, utf8, move_resize, change_state, state, maximized_vert, maximized_horz, theme_variant;
 } kza_x11;
 
-static int kza_x11_wanted(void) {
-#ifdef __APPLE__
-    const char *v = getenv("KZA_UI_X11");
-    return v && strcmp(v, "1") == 0;
-#else
-    return 1;
-#endif
-}
-
-static double kza_x11_now(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
-
-static unsigned kza_x11_u16(const unsigned char *b) {
-    return (unsigned)b[0] | (unsigned)b[1] << 8;
-}
-
-static uint32_t kza_x11_u32(const unsigned char *b) {
-    return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
-}
-
-static size_t kza_x11_pad(size_t n) {
-    return (4 - n % 4) % 4;
-}
-
-static void kza_x11_grow(unsigned char **buf, size_t *cap, size_t need) {
-    if (need <= *cap) return;
-    *cap = need * 2 + 4096;
-    *buf = (unsigned char *)realloc(*buf, *cap);
-    if (!*buf) abort();
-}
-
 static void kza_x11_put(const void *data, size_t n) {
     kza_x11_grow(&kza_x11.out, &kza_x11.out_cap, kza_x11.out_len + n);
     if (n) memcpy(kza_x11.out + kza_x11.out_len, data, n);
     kza_x11.out_len += n;
-}
-
-/* Little-endian numbers into a request's body. */
-static size_t kza_x11_w16(unsigned char *b, size_t at, unsigned v) {
-    b[at] = (unsigned char)v;
-    b[at + 1] = (unsigned char)(v >> 8);
-    return at + 2;
-}
-
-static size_t kza_x11_w32(unsigned char *b, size_t at, uint32_t v) {
-    at = kza_x11_w16(b, at, v & 0xFFFF);
-    return kza_x11_w16(b, at, v >> 16);
 }
 
 /* Queues a request: its opcode, its one-byte field, then the rest. */
@@ -1386,32 +1367,6 @@ static void kza_x11_load_keymap(void) {
     free(reply);
 }
 
-/* Xft.dpi in the X resources: the screen's scale (1 to 4). */
-static double kza_x11_dpi_scale(const char *text, size_t len) {
-    size_t i = 0;
-    while (i < len) {
-        size_t end = i;
-        while (end < len && text[end] != '\n') end++;
-        if (end - i > 8 && memcmp(text + i, "Xft.dpi:", 8) == 0) {
-            char number[32];
-            size_t a = i + 8, n = 0;
-            char *stop;
-            double dpi;
-            while (a < end && (text[a] == ' ' || text[a] == '\t')) a++;
-            while (a < end && n < sizeof number - 1 && text[a] != ' ' && text[a] != '\t' && text[a] != '\r')
-                number[n++] = text[a++];
-            number[n] = 0;
-            dpi = strtod(number, &stop);
-            if (n > 0 && *stop == 0) {
-                double s = dpi / 96.0;
-                return s < 1.0 ? 1.0 : s > 4.0 ? 4.0 : s;
-            }
-        }
-        i = end + 1;
-    }
-    return 1.0;
-}
-
 static double kza_x11_screen_scale(void) {
     unsigned char b[20], *reply;
     double scale;
@@ -1429,132 +1384,6 @@ static double kza_x11_screen_scale(void) {
     scale = kza_x11_dpi_scale((const char *)reply + 32, len);
     free(reply);
     return scale;
-}
-
-static int kza_x11_unix(const char *path) {
-    struct sockaddr_un a;
-    int fd;
-    if (strlen(path) >= sizeof a.sun_path) return -1;
-    fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    memset(&a, 0, sizeof a);
-    a.sun_family = AF_UNIX;
-    strcpy(a.sun_path, path);
-    if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-static int kza_x11_tcp(const char *host, int port) {
-    struct addrinfo hints, *list, *a;
-    char service[16];
-    int fd = -1;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    snprintf(service, sizeof service, "%d", port);
-    if (getaddrinfo(host, service, &hints, &list) != 0) return -1;
-    for (a = list; a; a = a->ai_next) {
-        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd < 0) continue;
-        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(list);
-    return fd;
-}
-
-/* DISPLAY: ":0", ":0.1", "unix:0", "host:0", or a socket's path ("/.../org.xquartz:0").
- * The socket; the display's number (digits) and the screen. */
-static int kza_x11_connect(const char *display, char *number, size_t cap, int *screen) {
-    const char *colon = strrchr(display, ':'), *p;
-    char host[1024], path[64];
-    size_t host_len, n = 0;
-    int fd;
-    if (!colon) return -1;
-    host_len = (size_t)(colon - display);
-    if (host_len >= sizeof host) return -1;
-    memcpy(host, display, host_len);
-    host[host_len] = 0;
-    for (p = colon + 1; *p >= '0' && *p <= '9' && n < cap - 1; p++) number[n++] = *p;
-    number[n] = 0;
-    if (n == 0 || (*p && *p != '.')) return -1;
-    *screen = *p == '.' ? atoi(p + 1) : 0;
-    if (host[0] == '/') {
-        fd = kza_x11_unix(display);
-        return fd >= 0 ? fd : kza_x11_unix(host);
-    }
-    if (host[0] == 0 || strcmp(host, "unix") == 0) {
-        snprintf(path, sizeof path, "/tmp/.X11-unix/X%s", number);
-        return kza_x11_unix(path);
-    }
-    return kza_x11_tcp(host, 6000 + atoi(number));
-}
-
-/* This display's MIT-MAGIC-COOKIE-1 from XAUTHORITY (or ~/.Xauthority): its length, or -1. */
-static int kza_x11_cookie(const char *number, unsigned char *cookie, size_t cap) {
-    const char *file = kza_ui_env("XAUTHORITY"), *home = getenv("HOME");
-    char path[4096], host[256];
-    unsigned char *data = NULL;
-    size_t len = 0, data_cap = 0, at = 0;
-    int found = -1;
-    FILE *f;
-    if (file)
-        snprintf(path, sizeof path, "%s", file);
-    else if (home)
-        snprintf(path, sizeof path, "%s/.Xauthority", home);
-    else
-        return -1;
-    f = fopen(path, "rb");
-    if (!f) return -1;
-    for (;;) {
-        size_t got;
-        kza_x11_grow(&data, &data_cap, len + 4096);
-        got = fread(data + len, 1, 4096, f);
-        len += got;
-        if (got == 0) break;
-    }
-    fclose(f);
-    memset(host, 0, sizeof host);
-    if (gethostname(host, sizeof host - 1) != 0) host[0] = 0;
-    while (at + 2 <= len) {
-        unsigned family = (unsigned)data[at] << 8 | data[at + 1];
-        size_t fields[4][2], i;
-        int whole = 1;
-        at += 2;
-        for (i = 0; i < 4; i++) {
-            size_t n;
-            if (at + 2 > len) {
-                whole = 0;
-                break;
-            }
-            n = (size_t)data[at] << 8 | data[at + 1];
-            if (at + 2 + n > len) {
-                whole = 0;
-                break;
-            }
-            fields[i][0] = at + 2;
-            fields[i][1] = n;
-            at += 2 + n;
-        }
-        if (!whole) break;
-        /* FamilyWild, or FamilyLocal with this machine's name */
-        if ((family == 0xFFFF ||
-             (family == 256 && fields[0][1] == strlen(host) && memcmp(data + fields[0][0], host, fields[0][1]) == 0)) &&
-            (fields[1][1] == 0 ||
-             (fields[1][1] == strlen(number) && memcmp(data + fields[1][0], number, fields[1][1]) == 0)) &&
-            fields[2][1] == 18 && memcmp(data + fields[2][0], "MIT-MAGIC-COOKIE-1", 18) == 0 &&
-            fields[3][1] <= cap) {
-            memcpy(cookie, data + fields[3][0], fields[3][1]);
-            found = (int)fields[3][1];
-            break;
-        }
-    }
-    free(data);
-    return found;
 }
 
 static int kza_x11_read_all(unsigned char *buf, size_t n) {
@@ -2259,7 +2088,6 @@ static void kza_ui_frameless(int line, int col) {
     kza_ui.frameless = 1;
 }
 
-
 static void kza_ui_hide(void);
 
 static void kza_ui_close(void) {
@@ -2427,6 +2255,11 @@ static void kza_ui_apply(const kza_ui_event *ev) {
         free(kza_ui.canvas.pixels);
         free(kza_ui.canvas.clips);
         kza_canvas_init(&kza_ui.canvas, ev->x, ev->y, kza_ui.real ? kza_ui_real_scale() : kza_ui.canvas.scale);
+        break;
+    case KZA_EV_CLIPBOARD:
+#ifdef KZA_CLIP
+        kza_clip_put(ev->text, ev->text_len);
+#endif
         break;
     default:
         kza_ui.open = 0;

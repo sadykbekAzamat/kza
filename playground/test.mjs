@@ -25,6 +25,12 @@ const scratch = mkdtempSync(join(tmpdir(), 'kza-playground-'));
 for (const [name, code] of [
   ['runtime-error.kza', 'жаз("бір");\nжаз([1, 2][5]);\n'],
   ['type-errors.kza', 'айнымалы x: бүтін = "а";\nжаз(белгісіз);\n'],
+  // A built-in library as a module (0.9), and a name it does not have.
+  [
+    'json-module.kza',
+    'жүкте "@json" ретінде json;\nтұрақты д: json.JSON = json.json_талда("[1, {\\"а\\": true}]");\nжаз(json.json_жаз(д), түрі(д));\n',
+  ],
+  ['module-error.kza', 'жүкте "@json" ретінде json;\njson.талда("1");\n'],
 ]) {
   writeFileSync(join(scratch, name), code);
   programs.push(join(scratch, name));
@@ -265,5 +271,68 @@ console.log(`${noNetOk ? 'ok  ' : 'FAIL'} no http on the page: a clear error`);
 if (!noNetOk) {
   failed++;
   console.log({ noNet });
+}
+// The clipboard (0.9): what the program writes goes to the page; what the user pastes comes
+// as a `буфер` line before ⌘V (the page sends `cmd` for its command key), in the same frame.
+const clipboardProgram = `буферге_жаз("бір\\nекі #1");
+жаз(буферден_оқы());
+терезе(100, 40, "Буфер");
+айнымалы кадрлар = 0;
+әзірге терезе_ашық_па() {
+    кадр();
+    кадрлар = кадрлар + 1;
+    егер перне_басулы("пәрмен") және перне_басылды("v") {
+        жаз(кадрлар, буферден_оқы());
+    }
+}
+`;
+const copied = [];
+let clipOut = '';
+let clipFrames = 0;
+const clipCode = run(module, clipboardProgram, '', {
+  write: (_, text) => (clipOut += text),
+  sleep: busySleep,
+  ui: {
+    open: () => 1,
+    frame() {
+      clipFrames++;
+      if (clipFrames === 2) return 'перне_басу cmd\nбуфер Сәлем\\nәлем \\#2\nперне_басу v';
+      return clipFrames > 3 ? 'жабу' : '';
+    },
+    close() {},
+  },
+  clipboard: (text) => copied.push(text),
+});
+const clipSame =
+  clipCode === 0 &&
+  clipOut === 'бір\nекі #1\n2 Сәлем\nәлем #2\n' &&
+  JSON.stringify(copied) === JSON.stringify(['бір\nекі #1']);
+console.log(`${clipSame ? 'ok  ' : 'FAIL'} the clipboard: a copy to the page, a paste with ⌘V`);
+if (!clipSame) {
+  failed++;
+  console.log({ clipCode, clipOut, copied });
+}
+// The system (0.9): the page's answers; no arguments or variables; жүйеде_аш opens a tab.
+let sysOut = '';
+const sysAsked = [];
+const opened = [];
+const pageSystem = (name) => {
+  sysAsked.push(name);
+  return { батарея_деңгейі: 57, қуатқа_қосулы_ма: 'жалған', желі_бар_ма: 'ақиқат', жүйе_нұсқасы: 'Chrome 131 · macOS', жүйе_тілі: 'kk-KZ', экран_ені: 1512, экран_биіктігі: 982, процессор_саны: 10 }[name];
+};
+pageSystem.open = (address) => opened.push(address);
+run(module, 'жаз(батарея_деңгейі(), қуатқа_қосулы_ма(), желі_бар_ма(), жүйе_нұсқасы(), жүйе_тілі());\nжаз(аргументтер(), "[" + орта_айнымалысы("HOME") + "]");\nжаз("[" + компьютер_аты() + пайдаланушы_аты() + "]", экран_ені(), экран_биіктігі(), процессор_саны(), жад_көлемі());\nбайқа { жаз(бос_орын("main.kza")); } ұста (қ) { жаз(қ); }\nжүйеде_аш("https://kza.kz");\nбайқа { жүйеде_аш("main.kza"); } ұста (қ) { жаз(қ); }\n', '', {
+  write: (_, text) => (sysOut += text),
+  sleep: busySleep,
+  system: pageSystem,
+});
+const sysSame =
+  sysOut === "57 жалған ақиқат Chrome 131 · macOS kk-KZ\n[] []\n[] 1512 982 10 -1\n\"main.kza\" жоқ\n'main.kza' ашылмады: тек http:// не https:// адрес, бар файл не бума ашылады\n" &&
+  new Set(sysAsked).size === 9 &&
+  JSON.stringify(opened) === '["https://kza.kz"]';
+console.log(`${sysSame ? 'ok  ' : 'FAIL'} the system: the page's answers`);
+if (!sysSame) {
+  failed++;
+  console.log({ sysOut, sysAsked, opened });
 }
 process.exit(failed ? 1 : 0);

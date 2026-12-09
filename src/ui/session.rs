@@ -25,7 +25,7 @@ pub const BAD_COLOR: &str = "\" — түс емес: #rrggbb, #rrggbbaa неме
 қызғылт сары, сары, жасыл, көгілдір, көк, күлгін, қызғылт, қоңыр, мөлдір";
 /// After `"<name>`.
 pub const BAD_KEY: &str = "\" — белгісіз перне: сол, оң, жоғары, төмен, бос орын, енгізу, шығу, \
-өшіру, жою, басы, соңы, бет жоғары, бет төмен, tab, shift, ctrl, a–z, 0–9";
+өшіру, жою, басы, соңы, бет жоғары, бет төмен, tab, shift, ctrl, пәрмен, a–z, 0–9";
 pub const NO_BACKEND: &str =
     "бұл жүйеде терезе әлі ашылмайды (сынақ үшін: KZA_UI_HEADLESS=<сценарий файлы>)";
 /// After `KZA_UI_HEADLESS <file>:<line>: `.
@@ -89,6 +89,14 @@ pub const KEY_HOME: Key = 268;
 pub const KEY_END: Key = 269;
 pub const KEY_PAGE_UP: Key = 270;
 pub const KEY_PAGE_DOWN: Key = 271;
+/// ⌘ on macOS (and in the playground, the page's command key).
+pub const KEY_CMD: Key = 272;
+/// `"пәрмен"`: the key shortcuts are made with — ⌘ on macOS, Ctrl elsewhere.
+pub const KEY_COMMAND: Key = if cfg!(any(target_os = "macos", target_family = "wasm")) {
+    KEY_CMD
+} else {
+    KEY_CTRL
+};
 
 /// A key's name, in Kazakh or English.
 pub fn key(name: &str) -> Option<Key> {
@@ -105,6 +113,7 @@ pub fn key(name: &str) -> Option<Key> {
         "tab" => KEY_TAB,
         "shift" => KEY_SHIFT,
         "ctrl" => KEY_CTRL,
+        "пәрмен" | "cmd" => KEY_COMMAND,
         "басы" | "home" => KEY_HOME,
         "соңы" | "end" => KEY_END,
         "бет жоғары" | "pageup" => KEY_PAGE_UP,
@@ -170,6 +179,8 @@ pub enum Event {
     Close,
     /// A real window's new size in points and pixels per point.
     Resize(f64, f64, f64),
+    /// Another program put text on the clipboard (0.9): `буфер <мәтін>`, `\n` a line break.
+    Clipboard(String),
 }
 
 /// A headless window's input: `<frame> <event>` per line, frames counted from 1 (the first
@@ -185,6 +196,8 @@ pub enum Event {
 /// 7 перне енгізу          a key is pressed and let go
 /// 8 перне_басу сол        a key goes down … 9 перне_жіберу сол   … and up
 /// 20 жабу                 the user closes the window
+/// 9 буфер бір\nекі        another program copies text (`\n` a line break, `\\` a `\`,
+///                         `\#` a `#`)
 /// ```
 ///
 /// After the script's last frame the window closes by itself, so that every program ends.
@@ -199,7 +212,7 @@ impl Script {
     pub fn parse(text: &str) -> Result<Script, usize> {
         let mut events = Vec::new();
         for (n, raw) in text.lines().enumerate() {
-            let line = raw.split('#').next().unwrap_or("").trim();
+            let line = without_comment(raw).trim();
             if line.is_empty() {
                 continue;
             }
@@ -237,6 +250,7 @@ impl Script {
                 "перне_басу" => Event::KeyDown(key(arg.trim()).ok_or_else(bad)?),
                 "перне_жіберу" => Event::KeyUp(key(arg.trim()).ok_or_else(bad)?),
                 "жабу" if arg.is_empty() => Event::Close,
+                "буфер" => Event::Clipboard(crate::clipboard::unescape(arg)),
                 _ => return Err(bad()),
             };
             events.push((frame, event));
@@ -270,6 +284,14 @@ static WINDOW_HOST: std::sync::OnceLock<WindowHost> = std::sync::OnceLock::new()
 /// Where windows go when this is not `kzrunb` (the playground). The first call counts.
 pub fn set_window_host(host: WindowHost) {
     let _ = WINDOW_HOST.set(host);
+}
+
+/// A script's line without its comment: from the first `#` that is not `\#` (text another
+/// program copied may have a `#`: `буфер a\#b`).
+fn without_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let at = (0..bytes.len()).find(|&i| bytes[i] == b'#' && (i == 0 || bytes[i - 1] != b'\\'));
+    &line[..at.unwrap_or(line.len())]
 }
 
 /// One event in the script's words, without its frame number: `тінтуір 12 30`, `басу`, `мәтін
@@ -569,6 +591,7 @@ fn apply(input: &mut Input, open: &mut bool, event: &Event) {
         }
         Event::Close => *open = false,
         Event::Resize(..) => {}
+        Event::Clipboard(text) => crate::clipboard::put(text),
     }
 }
 
@@ -605,6 +628,15 @@ mod tests {
         assert_eq!(parse_event("таңба 32"), Some(Event::Text(" ".into())));
         assert_eq!(parse_event("таңба 1241"), Some(Event::Text("ә".into())));
         assert_eq!(parse_event("таңба 10"), None);
+        assert_eq!(
+            parse_event("буфер бір\\nекі \\\\"),
+            Some(Event::Clipboard("бір\nекі \\".into()))
+        );
+        assert_eq!(parse_event("буфер"), Some(Event::Clipboard(String::new())));
+        assert_eq!(
+            parse_event("буфер №1 \\# бар # түсініктеме"),
+            Some(Event::Clipboard("№1 # бар".into()))
+        );
         assert_eq!(parse_event("ұшу"), None);
         assert_eq!(parse_event(""), None);
     }

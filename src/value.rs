@@ -244,10 +244,29 @@ pub enum Builtin {
     JsonTokens,
     JsonQuote,
     System,
+    // The clipboard (0.9).
+    ClipboardRead,
+    ClipboardWrite,
+    // The system (0.9).
+    Battery,
+    OnPower,
+    Online,
+    OsVersion,
+    Language,
+    ComputerName,
+    UserName,
+    ScreenWidth,
+    ScreenHeight,
+    Cpus,
+    Memory,
+    FreeSpace,
+    Args,
+    Env,
+    Open,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 78] = [
+    pub const ALL: [Builtin; 95] = [
         Builtin::Print,
         Builtin::Read,
         Builtin::Len,
@@ -326,6 +345,23 @@ impl Builtin {
         Builtin::JsonTokens,
         Builtin::JsonQuote,
         Builtin::System,
+        Builtin::ClipboardRead,
+        Builtin::ClipboardWrite,
+        Builtin::Battery,
+        Builtin::OnPower,
+        Builtin::Online,
+        Builtin::OsVersion,
+        Builtin::Language,
+        Builtin::ComputerName,
+        Builtin::UserName,
+        Builtin::ScreenWidth,
+        Builtin::ScreenHeight,
+        Builtin::Cpus,
+        Builtin::Memory,
+        Builtin::FreeSpace,
+        Builtin::Args,
+        Builtin::Env,
+        Builtin::Open,
     ];
 
     pub fn name(self) -> &'static str {
@@ -408,6 +444,23 @@ impl Builtin {
             Builtin::JsonTokens => "json_бөлшектер",
             Builtin::JsonQuote => "json_тырнақта",
             Builtin::System => "жүйе",
+            Builtin::ClipboardRead => "буферден_оқы",
+            Builtin::ClipboardWrite => "буферге_жаз",
+            Builtin::Battery => "батарея_деңгейі",
+            Builtin::OnPower => "қуатқа_қосулы_ма",
+            Builtin::Online => "желі_бар_ма",
+            Builtin::OsVersion => "жүйе_нұсқасы",
+            Builtin::Language => "жүйе_тілі",
+            Builtin::ComputerName => "компьютер_аты",
+            Builtin::UserName => "пайдаланушы_аты",
+            Builtin::ScreenWidth => "экран_ені",
+            Builtin::ScreenHeight => "экран_биіктігі",
+            Builtin::Cpus => "процессор_саны",
+            Builtin::Memory => "жад_көлемі",
+            Builtin::FreeSpace => "бос_орын",
+            Builtin::Args => "аргументтер",
+            Builtin::Env => "орта_айнымалысы",
+            Builtin::Open => "жүйеде_аш",
         }
     }
 
@@ -452,7 +505,20 @@ impl Builtin {
             | Builtin::UiMaximize
             | Builtin::UiDrag
             | Builtin::UiFrameless
-            | Builtin::System => Some((0, 0)),
+            | Builtin::System
+            | Builtin::ClipboardRead
+            | Builtin::Battery
+            | Builtin::OnPower
+            | Builtin::Online
+            | Builtin::OsVersion
+            | Builtin::Language
+            | Builtin::ComputerName
+            | Builtin::UserName
+            | Builtin::ScreenWidth
+            | Builtin::ScreenHeight
+            | Builtin::Cpus
+            | Builtin::Memory
+            | Builtin::Args => Some((0, 0)),
             Builtin::UiTitle | Builtin::UiDark => Some((1, 1)),
             Builtin::DataDir
             | Builtin::MakeDir

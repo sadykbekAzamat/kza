@@ -12,9 +12,9 @@
 extern char **environ;
 #endif
 
-/* The method in capitals into `out` (at least 7 bytes); 0 when it is not one of the five. */
+/* The method in capitals into `out` (at least 7 bytes); 0 when it is not one of the six. */
 static int kza_net_method(kza_str m, char *out) {
-    static const char *const methods[] = {"GET", "POST", "PUT", "PATCH", "DELETE"};
+    static const char *const methods[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"};
     int64_t k;
     size_t i;
     if (m.len < 3 || m.len > 6) return 0;
@@ -104,8 +104,9 @@ static kza_str kza_net_config(const char *method, kza_str url, kza_dict *headers
                               const char *dir) {
     kza_buf b;
     char number[64], path[4200];
-    int sends = strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0 ||
-                body.len > 0;
+    int head = strcmp(method, "HEAD") == 0;
+    int sends = !head && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+                          strcmp(method, "PATCH") == 0 || body.len > 0);
     int has_type = 0;
     int64_t i;
     kza_buf_init(&b);
@@ -118,7 +119,10 @@ static kza_str kza_net_config(const char *method, kza_str url, kza_dict *headers
     kza_buf_add_cstr(&b, number);
     kza_net_line(&b, "user-agent", KZA_NET_USER_AGENT, strlen(KZA_NET_USER_AGENT));
     kza_net_line(&b, "url", url.ptr, (size_t)url.len);
-    if (strcmp(method, sends ? "POST" : "GET") != 0) kza_net_line(&b, "request", method, strlen(method));
+    if (head) /* curl's own; the headers it also writes to "output" are not the body */
+        kza_buf_add_cstr(&b, "head\n");
+    else if (strcmp(method, sends ? "POST" : "GET") != 0)
+        kza_net_line(&b, "request", method, strlen(method));
     for (i = 0; i < headers->len; i++) {
         kza_str name = ((kza_str *)headers->keys)[i], value = ((kza_str *)headers->values)[i];
         kza_buf line;
@@ -436,6 +440,7 @@ static kza_str kza_net_encode(kza_str text) {
 typedef struct {
     int64_t id;
     int code; /* curl's exit code; -3 while it runs */
+    int head; /* a HEAD request: its answer has no body */
 #ifdef _WIN32
     HANDLE process;
 #else
@@ -501,6 +506,7 @@ static int64_t kza_net_start(kza_str method_text, kza_str url, kza_dict *headers
     }
     p.id = kza_net_next++;
     p.code = -3;
+    p.head = strcmp(method, "HEAD") == 0;
     memcpy(p.dir, dir, sizeof dir);
     if (kza_net_count == kza_net_cap) {
         kza_net_cap = kza_net_cap ? kza_net_cap * 2 : 4;
@@ -544,7 +550,8 @@ static kza_dict *kza_net_result(int64_t id, int line, int col) {
         dump = kza_net_read(path, 1);
         if (!kza_net_parse_headers(dump, &status, &lines)) problem = KZA_MSG_NET_NO_RESPONSE;
     }
-    if (!problem) {
+    out = kza_str_lit("", 0);
+    if (!problem && !p.head) {
         snprintf(path, sizeof path, "%soutput", p.dir);
         out = kza_net_read(path, 0);
         if (!kza_valid_utf8((const unsigned char *)out.ptr, (size_t)out.len)) problem = KZA_MSG_NET_NOT_TEXT;

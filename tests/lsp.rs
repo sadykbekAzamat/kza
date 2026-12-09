@@ -209,3 +209,114 @@ fn the_language_server_helps_while_typing() {
     client.notify("exit", "null");
     assert!(client.child.wait().unwrap().success());
 }
+
+/// Modules (0.9): after `есеп.` the module's names (not its `жеке` ones), `есеп.қос` goes to
+/// `қос` in the module's file, hovering shows its signature and module, an unknown name is an
+/// error with a hint.
+#[test]
+fn the_language_server_knows_modules() {
+    let dir = std::env::temp_dir().join("kza-lsp-modules");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib/esep.kza"),
+        "тұрақты ЕҢ_КӨП = 100;\nжеке функция тексер(х: бүтін): бүтін { қайтар х; }\nфункция қос(а: бүтін, б: бүтін): бүтін {\n    қайтар тексер(а + б);\n}\nсынып Санауыш { сан: бүтін; }\n",
+    )
+    .unwrap();
+    let main = dir.join("main.kza");
+    std::fs::write(&main, "").unwrap();
+    let uri = format!(
+        "file://{}",
+        std::fs::canonicalize(&main)
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/")
+    );
+    let uri = if uri.starts_with("file:///") {
+        uri
+    } else {
+        uri.replacen("file://", "file:///", 1)
+    };
+    let uri: String = uri
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let at = |line: usize, character: usize| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#
+        )
+    };
+    let mut client = Client::start();
+    client.request("initialize", r#"{"capabilities":{}}"#);
+    client.notify("initialized", "{}");
+    let text =
+        "жүкте \"lib/esep.kza\" ретінде есеп;\nжаз(есеп.қос(1, 2));\nесеп.\nжаз(есеп.қс(1, 2));\n";
+    client.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"kza","version":1,"text":{}}}}}"#,
+            escape(text)
+        ),
+    );
+    let published = client.diagnostics();
+    let messages: Vec<&str> = published
+        .get("diagnostics")
+        .as_array()
+        .iter()
+        .filter_map(|d| d.get("message").as_str())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("'есеп' модулінде 'қс' жоқ ('қос' деп жазғыңыз келді ме?)")),
+        "{messages:?}"
+    );
+
+    // After `есеп.` (line 2): the module's names.
+    let items = client.request("textDocument/completion", &at(2, 5));
+    let labels: Vec<&str> = items
+        .as_array()
+        .iter()
+        .filter_map(|i| i.get("label").as_str())
+        .collect();
+    for wanted in ["ЕҢ_КӨП", "қос", "Санауыш"] {
+        assert!(labels.contains(&wanted), "{wanted} not in {labels:?}");
+    }
+    assert!(!labels.contains(&"тексер"), "{labels:?}");
+    assert!(!labels.contains(&"егер"), "{labels:?}");
+    // Elsewhere the module's own name is offered.
+    let items = client.request("textDocument/completion", &at(1, 0));
+    assert!(items
+        .as_array()
+        .iter()
+        .any(|i| i.get("label").as_str() == Some("есеп")));
+
+    // `есеп.қос` (line 1) goes to `қос` in lib/esep.kza, line 2.
+    let location = client.request("textDocument/definition", &at(1, 10));
+    let target = location.get("uri").as_str().unwrap();
+    assert!(target.ends_with("lib/esep.kza"), "{target}");
+    let start = location.get("range").get("start");
+    assert_eq!(
+        (start.get("line").as_i64(), start.get("character").as_i64()),
+        (Some(2), Some(8))
+    );
+    let hover = client.request("textDocument/hover", &at(1, 10));
+    let shown = hover.get("contents").get("value").as_str().unwrap();
+    assert!(
+        shown.contains("функция қос(а: бүтін, б: бүтін): бүтін") && shown.contains("lib/esep.kza"),
+        "{shown}"
+    );
+    let hover = client.request("textDocument/hover", &at(0, 22));
+    let shown = hover.get("contents").get("value").as_str().unwrap();
+    assert!(shown.contains("ретінде"), "{shown}");
+
+    client.request("shutdown", "null");
+    client.notify("exit", "null");
+    assert!(client.child.wait().unwrap().success());
+}

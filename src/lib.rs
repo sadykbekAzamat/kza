@@ -8,6 +8,7 @@
 
 pub mod ast;
 pub mod checker;
+pub mod clipboard;
 pub mod codegen_c;
 pub mod dialogs;
 pub mod error;
@@ -19,6 +20,7 @@ pub mod ir;
 pub mod json;
 pub mod lexer;
 pub mod lsp;
+pub mod modules;
 pub mod native;
 pub mod net;
 pub mod parser;
@@ -26,13 +28,18 @@ pub mod repl;
 pub mod sha256;
 pub mod stdlib;
 pub mod suggest;
+pub mod system;
 pub mod token;
 pub mod ui;
 pub mod value;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use token::Span;
 
 pub use error::{ErrorKind, KzaError};
 
@@ -117,7 +124,9 @@ impl Sources {
 /// Reads a program: `text` is the file at `path`. Each `жүкте "файл.kza";` at its top
 /// level (and at the top level of the files it uses) is replaced by the statements of that
 /// file, found next to the file that names it. A file is loaded once, however many files
-/// use it; a file that uses itself, directly or not, is an error.
+/// use it; a file that uses itself, directly or not, is an error. `жүкте "файл.kza" ретінде
+/// атау;` loads it as a module (see [`modules`]): its names are renamed to `атау.…`, and the
+/// file's `атау.…` become those names.
 pub fn load(path: &str, text: &str) -> (Sources, Result<ast::Program, Vec<KzaError>>) {
     let mut loader = Loader {
         sources: Sources::single(path, text),
@@ -126,18 +135,21 @@ pub fn load(path: &str, text: &str) -> (Sources, Result<ast::Program, Vec<KzaErr
         errors: Vec::new(),
     };
     let program = match parse_file(text, 0) {
-        Ok(program) => program,
+        Ok((program, _)) => program,
         Err(error) => return (loader.sources, Err(vec![error])),
     };
     if let Ok(canonical) = fs::canonicalize(path) {
-        loader.loaded.push(canonical.clone());
+        loader
+            .loaded
+            .push((canonical.clone(), LoadedAs::Plain(None)));
         loader.loading.push(canonical);
     }
     let dir = Path::new(path)
         .parent()
         .unwrap_or(Path::new(""))
         .to_path_buf();
-    let program = loader.expand(program, &dir);
+    let expanded = loader.expand(program, &dir, None);
+    let program = expanded.stmts.into_iter().map(|(stmt, _)| stmt).collect();
     let result = if loader.errors.is_empty() {
         Ok(program)
     } else {
@@ -173,7 +185,8 @@ pub fn compile_program(path: &str, text: &str) -> (Sources, Result<Compiled, Vec
     (sources, result)
 }
 
-fn parse_file(text: &str, file: usize) -> Result<ast::Program, KzaError> {
+/// A file's statements, and the names of its top-level declarations marked `жеке`.
+fn parse_file(text: &str, file: usize) -> Result<(ast::Program, Vec<String>), KzaError> {
     let in_file = |mut error: KzaError| {
         error.span.file = file;
         error
@@ -183,99 +196,240 @@ fn parse_file(text: &str, file: usize) -> Result<ast::Program, KzaError> {
         token.span.file = file;
         token.end.file = file;
     }
-    parser::Parser::new(tokens).parse_program().map_err(in_file)
+    let mut parser = parser::Parser::new(tokens);
+    let program = parser.parse_program().map_err(in_file)?;
+    Ok((program, parser.private_names().to_vec()))
 }
 
 struct Loader {
     sources: Sources,
-    /// Every file loaded so far (canonical paths).
-    loaded: Vec<PathBuf>,
+    /// Every file loaded so far (canonical paths; a library by its name), and how.
+    loaded: Vec<(PathBuf, LoadedAs)>,
     /// The files whose `жүкте` lines are being followed now.
     loading: Vec<PathBuf>,
     errors: Vec<KzaError>,
 }
 
+/// How a file was loaded.
+#[derive(Clone)]
+enum LoadedAs {
+    /// Its statements went into the program, or into a module (its name).
+    Plain(Option<String>),
+    /// As a module.
+    Module(Rc<modules::ModuleInfo>),
+}
+
+/// Where a statement of a loaded file comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// The file itself: its uses of modules are still to be resolved.
+    File,
+    /// A file it loaded into the same program or module.
+    Namespace,
+    /// A module it loaded: finished.
+    Module,
+}
+
+/// A file's statements after loading, in order, and the `жеке` names of the files it loaded
+/// into its own program or module.
+struct Expanded {
+    stmts: Vec<(ast::Stmt, Origin)>,
+    private: Vec<String>,
+}
+
 impl Loader {
-    fn expand(&mut self, program: ast::Program, dir: &Path) -> ast::Program {
-        let mut statements = Vec::new();
-        for stmt in program {
-            let ast::StmtKind::Use(name) = &stmt.kind else {
-                statements.push(stmt);
-                continue;
-            };
-            let fail = |message: String| KzaError::new(ErrorKind::Name, message, stmt.span);
-            // A library built into kzrunb: no file to read.
-            if name.starts_with('@') {
-                let Some(text) = library(name) else {
-                    let known: Vec<&str> = LIBRARIES.iter().map(|(n, _)| *n).collect();
-                    let message = format!("'{name}' кітапханасы жоқ; бары: {}", known.join(", "));
-                    self.errors.push(fail(message));
-                    continue;
-                };
-                let key = PathBuf::from(name);
-                if self.loading.contains(&key) {
-                    let message = format!("'{name}' өзін-өзі қолданады (тұйық қолдану)");
-                    self.errors.push(fail(message));
-                    continue;
-                }
-                if self.loaded.contains(&key) {
-                    continue;
-                }
-                self.loaded.push(key.clone());
-                let file = self.sources.files.len();
-                self.sources.files.push(SourceFile {
-                    path: name.clone(),
-                    text: text.to_string(),
-                });
-                match parse_file(text, file) {
-                    Ok(program) => {
-                        self.loading.push(key);
-                        let expanded = self.expand(program, dir);
-                        self.loading.pop();
-                        statements.extend(expanded);
-                    }
-                    Err(error) => self.errors.push(error),
-                }
-                continue;
-            }
-            let path = dir.join(name);
-            let Ok(canonical) = fs::canonicalize(&path) else {
-                self.errors.push(fail(format!("'{name}' файлы табылмады")));
-                continue;
-            };
-            if self.loading.contains(&canonical) {
-                let message = format!("'{name}' файлы өзін-өзі қолданады (тұйық қолдану)");
+    /// A file named by `жүкте`: its key, text, path to show and folder; `None` after an
+    /// error.
+    fn find(
+        &mut self,
+        name: &str,
+        dir: &Path,
+        span: Span,
+    ) -> Option<(PathBuf, String, String, PathBuf)> {
+        let fail = |message: String| KzaError::new(ErrorKind::Name, message, span);
+        // A library built into kzrunb: no file to read.
+        if name.starts_with('@') {
+            let Some(text) = library(name) else {
+                let known: Vec<&str> = LIBRARIES.iter().map(|(n, _)| *n).collect();
+                let message = format!("'{name}' кітапханасы жоқ; бары: {}", known.join(", "));
                 self.errors.push(fail(message));
-                continue;
-            }
-            if self.loaded.contains(&canonical) {
-                continue;
-            }
-            self.loaded.push(canonical.clone());
-            let text = match fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(_) => {
-                    let message = format!("'{name}' файлын оқу мүмкін болмады");
-                    self.errors.push(fail(message));
-                    continue;
-                }
+                return None;
             };
-            let file = self.sources.files.len();
-            self.sources.files.push(SourceFile {
-                path: path.display().to_string(),
-                text: text.clone(),
-            });
-            match parse_file(&text, file) {
-                Ok(program) => {
-                    self.loading.push(canonical);
-                    let sub_dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
-                    let expanded = self.expand(program, &sub_dir);
-                    self.loading.pop();
-                    statements.extend(expanded);
-                }
-                Err(error) => self.errors.push(error),
+            return Some((
+                PathBuf::from(name),
+                text.to_string(),
+                name.to_string(),
+                dir.to_path_buf(),
+            ));
+        }
+        let path = dir.join(name);
+        let Ok(canonical) = fs::canonicalize(&path) else {
+            self.errors.push(fail(format!("'{name}' файлы табылмады")));
+            return None;
+        };
+        if self.loading.contains(&canonical) || self.loaded.iter().any(|(k, _)| *k == canonical) {
+            // Read only when it is new.
+            return Some((
+                canonical,
+                String::new(),
+                path.display().to_string(),
+                PathBuf::new(),
+            ));
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            self.errors
+                .push(fail(format!("'{name}' файлын оқу мүмкін болмады")));
+            return None;
+        };
+        let sub_dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        Some((canonical, text, path.display().to_string(), sub_dir))
+    }
+
+    /// Reads a new file of the program: its statements and `жеке` names.
+    fn read(&mut self, text: String, shown: String) -> Option<(ast::Program, Vec<String>)> {
+        let file = self.sources.files.len();
+        self.sources.files.push(SourceFile {
+            path: shown,
+            text: text.clone(),
+        });
+        match parse_file(&text, file) {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                self.errors.push(error);
+                None
             }
         }
-        statements
+    }
+
+    /// The statements of a file of the program or of module `namespace`, its `жүкте` lines
+    /// followed.
+    fn expand(&mut self, program: ast::Program, dir: &Path, namespace: Option<String>) -> Expanded {
+        let mut out: Vec<(ast::Stmt, Origin)> = Vec::new();
+        let mut private = Vec::new();
+        let mut aliases: HashMap<String, Rc<modules::ModuleInfo>> = HashMap::new();
+        let mut alias_spans: Vec<(String, Span)> = Vec::new();
+        for stmt in program {
+            let ast::StmtKind::Use { path: name, alias } = &stmt.kind else {
+                out.push((stmt, Origin::File));
+                continue;
+            };
+            let (name, alias, span) = (name.clone(), alias.clone(), stmt.span);
+            let fail = |message: String| KzaError::new(ErrorKind::Name, message, span);
+            if let Some(alias) = &alias {
+                if alias_spans.iter().any(|(a, _)| a == alias) {
+                    self.errors.push(fail(format!(
+                        "'{alias}' деген модуль атауы бұл файлда бұрыннан бар"
+                    )));
+                    continue;
+                }
+                alias_spans.push((alias.clone(), span));
+            }
+            let Some((key, text, shown, sub_dir)) = self.find(&name, dir, span) else {
+                continue;
+            };
+            if self.loading.contains(&key) {
+                let what = if name.starts_with('@') {
+                    ""
+                } else {
+                    " файлы"
+                };
+                self.errors.push(fail(format!(
+                    "'{name}'{what} өзін-өзі қолданады (тұйық қолдану)"
+                )));
+                continue;
+            }
+            let before = self
+                .loaded
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, how)| how.clone());
+            match (alias, before) {
+                (None, None) => {
+                    self.loaded
+                        .push((key.clone(), LoadedAs::Plain(namespace.clone())));
+                    let Some((program, file_private)) = self.read(text, shown) else {
+                        continue;
+                    };
+                    self.loading.push(key);
+                    let sub = self.expand(program, &sub_dir, namespace.clone());
+                    self.loading.pop();
+                    private.extend(file_private);
+                    private.extend(sub.private);
+                    out.extend(sub.stmts.into_iter().map(|(stmt, origin)| {
+                        let origin = if origin == Origin::File {
+                            Origin::Namespace
+                        } else {
+                            origin
+                        };
+                        (stmt, origin)
+                    }));
+                }
+                (None, Some(LoadedAs::Plain(there))) => {
+                    if there != namespace {
+                        self.errors.push(fail(format!(
+                            "'{name}' бағдарламада да, модульде де жүктелді: оны модуль ретінде жүктеңіз (жүкте \"{name}\" ретінде атау;)"
+                        )));
+                    }
+                }
+                (None, Some(LoadedAs::Module(_))) | (Some(_), Some(LoadedAs::Plain(_))) => {
+                    self.errors.push(fail(format!(
+                        "'{name}' әрі модуль ретінде, әрі онсыз жүктелді: бір бағдарламада бір түрлі жүктеңіз"
+                    )));
+                }
+                (Some(alias), Some(LoadedAs::Module(info))) => {
+                    aliases.insert(alias, info);
+                }
+                (Some(alias), None) => {
+                    let Some((program, file_private)) = self.read(text, shown) else {
+                        continue;
+                    };
+                    self.loading.push(key.clone());
+                    let mut sub = self.expand(program, &sub_dir, Some(alias.clone()));
+                    self.loading.pop();
+                    let mut module_private = file_private;
+                    module_private.extend(sub.private);
+                    let own: Vec<&mut ast::Stmt> = sub
+                        .stmts
+                        .iter_mut()
+                        .filter(|(_, origin)| *origin != Origin::Module)
+                        .map(|(stmt, _)| stmt)
+                        .collect();
+                    let (info, errors) = modules::make_module(own, &alias, &module_private);
+                    self.errors.extend(errors);
+                    self.loaded.push((key, LoadedAs::Module(info.clone())));
+                    aliases.insert(alias, info);
+                    out.extend(
+                        sub.stmts
+                            .into_iter()
+                            .map(|(stmt, _)| (stmt, Origin::Module)),
+                    );
+                }
+            }
+        }
+        if !aliases.is_empty() {
+            let own_names = modules::top_level_names(
+                out.iter()
+                    .filter(|(_, o)| *o != Origin::Module)
+                    .map(|(s, _)| s),
+            );
+            for (alias, span) in &alias_spans {
+                if own_names.contains(alias) {
+                    self.errors.push(KzaError::new(
+                        ErrorKind::Name,
+                        format!("'{alias}' — бұл файлда әрі модуль, әрі өз атауы: модульге басқа атау беріңіз"),
+                        *span,
+                    ));
+                }
+            }
+            let mine = out
+                .iter_mut()
+                .filter(|(_, o)| *o == Origin::File)
+                .map(|(s, _)| s);
+            self.errors.extend(modules::resolve_aliases(mine, &aliases));
+        }
+        Expanded {
+            stmts: out,
+            private,
+        }
     }
 }

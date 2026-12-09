@@ -283,6 +283,38 @@ loads itself, directly or through others, is an error. `жүкте` is written a
 of a file only, and works when the program is run from a file (`kzrunb run`, `check`,
 `build`); errors are shown in the file they are in.
 
+**Modules (0.9).** `жүкте "<файл>" ретінде <атау>;` loads the file as a module: its
+top-level names stay its own and are reached through the module's name.
+
+```kza
+жүкте "esep.kza" ретінде есеп;
+
+жаз(есеп.қос(2, 3));                     // a function
+тұрақты с: есеп.Санауыш = жаңа есеп.Санауыш();   // a class, as a type and with жаңа
+жаз(есеп.ЕҢ_КӨП);                        // a constant
+```
+
+- `ретінде` means something only after `жүкте "…"`; elsewhere it is an ordinary name.
+- A module sees its own names, the built-in functions and the modules it loads itself — not
+  the names of the program that loads it. Its top-level code runs once, where it is first
+  loaded; its variables exist once, however many files load it and under whatever names.
+- Two modules may have names in common; a program may have the same names as its modules.
+- `жеке` before a top-level function, class, variable or constant of a module keeps it inside
+  that file: `есеп.көмекші` is an error. Outside a module, a top-level `жеке` means nothing.
+- The module's name is a name of the file that loads it (not of the files that file loads);
+  it is not a value: `есеп` alone, `есеп = …` are errors. A local name hides it, as any other.
+- A file is loaded either as a module or not: both in one program is an error. Built-in
+  libraries can be modules too: `жүкте "@json" ретінде json;`.
+- Inside a module its names are `есеп.қос`, `есеп.Санауыш`: so they appear in error messages,
+  `түрі(...)` and printed objects.
+- Errors (before running, in the file they are in): `'есеп' модулінде 'қс' жоқ ('қос' деп
+  жазғыңыз келді ме?)`; `'есеп.тексер': 'тексер' — жеке, ол тек өз файлында көрінеді`;
+  `'есеп' — модуль: оның ішіндегісін есеп.атау деп жазыңыз`; `'а' — бұл файлда модуль емес`;
+  a name given to two modules in one file; a module's name that is also a top-level name of
+  the file; in a module, `белгісіз атау 'х': модуль тек өз атауларын және кірістірілген
+  функцияларды көреді` (and the same for a class); a file loaded both as a module and not,
+  or into the program and into a module.
+
 A name that starts with `@` is a **library built into `kzrunb`** (and the playground): no file
 is read. `жүкте "@терезе";` gives the widgets of `docs/UI.md` — `Қосымша`, `Жазу`,
 `Батырма`, `Өріс`, `Құсбелгі`, `Жүгірткі`, `ТаңдауТізімі`, `Сурет`, `АйналмаАймақ`,
@@ -316,6 +348,9 @@ _ ~` as `%XX`. In the background: `фонда(әдіс, адрес, тақыры
 give a `Сұрау` — `дайын_ба()`, `жауап()` (waits), `орындалғанда(функция(ж: Жауап) {…})`,
 `қате_болғанда(функция(қате: мәтін) {…})`; a `Қосымша` runs these each frame by itself, other
 programs call `фондағыларды_тексер()` (it gives the number still running).
+`қолжетімді_ма(адрес, күту_мс): логикалық` (0.9) asks whether a server answers: a `HEAD`
+request; any answer (404 and 500 too) is `ақиқат`, none within `күту_мс` (no network, no
+server, too slow) is `жалған`; a wrong address or timeout is an error.
 
 `жүкте "@кадр";` is the link between the two: `кадр_сайын(функция() {…})` registers a function
 that `Қосымша` (or `кадр_сайынғыларды_шақыр()`) calls each frame.
@@ -431,6 +466,18 @@ Windows, `zenity` or `kdialog` on Linux (without either they are an error). In t
 paths under `/жүктеу`, whose files the browser downloads. `KZA_DIALOG_ANSWERS=<file>` answers
 them line by line without opening any (tests).
 
+**Clipboard (0.9).** `буферден_оқы(): мәтін` gives the text on the system's clipboard (`""`
+when it holds none); `буферге_жаз(мәтін)` puts text there. Text only, with or without a window.
+Lines end in `\n` (`\r\n` and `\r` read back become `\n`; Windows gets `\r\n`); a NUL is left
+out. An error says why the clipboard cannot be used (another program keeps it open, the
+system refused the text, no X server on Linux, a text longer than one X11 request — about
+256 KB) and `байқа` catches it. With
+`KZA_UI_HEADLESS` the clipboard is the program's own, in memory (tests); see `docs/UI.md`.
+In `@терезе`, `Өріс` and `МәтінАлаңы` copy, cut, paste and undo with ⌘/Ctrl (the key
+`"пәрмен"`) + C, X, V, Z, select all with + A, and have a right-click menu. In the playground
+the program has a clipboard of its own: what it writes the page copies to the system's
+clipboard (if the browser allows), and what the user pastes with ⌘V / Ctrl+V comes in.
+
 **Methods of `мәтін`.** Positions count characters, not bytes, and start at 0.
 
 | Method                      | Description                                            |
@@ -509,7 +556,7 @@ text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қы�
 | `тінтуір_басулы()`, `тінтуір_басылды()`, `тінтуір_жіберілді()`: логикалық | The left button: held, pressed / released during the last frame |
 | `тінтуір_оң_басылды(): логикалық` | The right button was pressed during the last frame (0.8; a context menu) |
 | `айналдыру(): бөлшек` | How far the wheel turned during the last frame |
-| `перне_басулы(перне)`, `перне_басылды(перне)`: логикалық | A key held / pressed during the last frame (`"сол"`, `"оң"`, `"жоғары"`, `"төмен"`, `"бос орын"`, `"енгізу"`, `"шығу"`, `"өшіру"`, `"жою"`, `"басы"`, `"соңы"`, `"бет жоғары"`, `"бет төмен"`, `"tab"`, `"shift"`, `"ctrl"`, `"a"`–`"z"`, `"0"`–`"9"`, or the English names) |
+| `перне_басулы(перне)`, `перне_басылды(перне)`: логикалық | A key held / pressed during the last frame (`"сол"`, `"оң"`, `"жоғары"`, `"төмен"`, `"бос орын"`, `"енгізу"`, `"шығу"`, `"өшіру"`, `"жою"`, `"басы"`, `"соңы"`, `"бет жоғары"`, `"бет төмен"`, `"tab"`, `"shift"`, `"ctrl"`, `"пәрмен"` (0.9: ⌘ on macOS, Ctrl elsewhere), `"a"`–`"z"`, `"0"`–`"9"`, or the English names) |
 | `енгізілген_мәтін(): мәтін` | Text typed during the last frame, in any keyboard layout |
 
 Drawing or reading input before `терезе`, an unknown colour or key, a second window and a
@@ -532,11 +579,12 @@ A program makes HTTP and HTTPS requests through the system's `curl` (part of mac
 | `желі_дайын_ба(нөмір): логикалық` | Whether it has finished |
 | `желі_нәтиже(нөмір): сөздік<мәтін, мәтін>` | Its answer, waiting for it if need be; a number is used once (then, or if it never was, an error) |
 
-- `әдіс`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, in any case. `адрес`: `http://…` or
-  `https://…`, without spaces. `тақырыптар`: header names (ASCII letters, digits and
-  `!#$%&'*+-.^_`|~`) and values without line breaks; `{}` for none. `дене`: POST, PUT and
-  PATCH always send it, GET and DELETE when it is not empty; without a `Content-Type` header
-  it is `text/plain; charset=utf-8`. `күту_мс`: 1–600000, 30000 when left out.
+- `әдіс`: `GET`, `HEAD` (0.9), `POST`, `PUT`, `PATCH` or `DELETE`, in any case. `адрес`:
+  `http://…` or `https://…`, without spaces. `тақырыптар`: header names (ASCII letters,
+  digits and `!#$%&'*+-.^_`|~`) and values without line breaks; `{}` for none. `дене`: POST,
+  PUT and PATCH always send it, GET and DELETE when it is not empty, HEAD never (and its
+  answer has no body: `"дене"` is `""`); without a `Content-Type` header it is
+  `text/plain; charset=utf-8`. `күту_мс`: 1–600000, 30000 when left out.
 - Redirects are followed (at most 10; a POST answered with 301, 302 or 303 goes on as a GET).
   A 4xx or 5xx answer is not an error. A header line that is not UTF-8 has its bytes above
   127 shown as `?`.
@@ -549,6 +597,37 @@ A program makes HTTP and HTTPS requests through the system's `curl` (part of mac
   `curl`; an unknown host, a refused connection, a timeout, a TLS failure, too many
   redirects, a body over 100 MB or one that is not UTF-8 text — each with its own message
   starting `желі:`.
+
+### The system (0.9)
+
+What a program learns about where it runs; each call asks the system again (a battery
+drains, a network comes and goes).
+
+| Function | Answer |
+|---|---|
+| `батарея_деңгейі(): бүтін` | The battery's charge, 0–100; `-1` without a battery (a desktop computer) |
+| `қуатқа_қосулы_ма(): логикалық` | The computer runs from the mains (charging or full); `ақиқат` without a battery |
+| `желі_бар_ма(): логикалық` | There is a network connection: an interface that is up, not loopback, with an IPv4 or a global IPv6 address. It asks no server: whether a server answers is `@желі`'s `қолжетімді_ма(адрес, күту_мс)` |
+| `жүйе_нұсқасы(): мәтін` | «macOS 26.4.1», «Windows 11 (26100)», «Ubuntu 24.04.1 LTS» |
+| `компьютер_аты(): мәтін`, `пайдаланушы_аты(): мәтін` | The computer's and the user's names (`""` when unknown) |
+| `жүйе_тілі(): мәтін` | The system's language, like `kk-KZ`, `ru-RU`, `en-US` (`""` when unknown) |
+| `экран_ені(): бүтін`, `экран_биіктігі(): бүтін` | The main screen's size in points, as windows count them (a 2560×1600 Retina screen is 1440×900 or so at its scale; on X11 the pixels over `Xft.dpi`'s scale); `0` without a screen |
+| `процессор_саны(): бүтін` | Processors (logical cores) online, at least 1 |
+| `жад_көлемі(): бүтін` | The memory in MB (1 MB = 1 048 576 bytes); `-1` when unknown |
+| `бос_орын(жол): бүтін` | Free space for the user on the disk that holds `жол` (a file or folder that must exist, else the error `"жол" жоқ`), in MB; `-1` when unknown |
+| `аргументтер(): тізім<мәтін>` | The program's arguments: `kzrunb run main.kza а б`, `./main а б` |
+| `орта_айнымалысы(атау): мәтін` | An environment variable, `""` when it is not set |
+| `жүйеде_аш(адрес_не_жол)` | Opens an `http(s)://` address in the browser, or a file or folder with its program (`open`, `ShellExecuteW`, `xdg-open`, without a shell). Anything else is an error, and so are files that would run rather than open (`.exe`, `.bat`, `.cmd`, `.ps1`, `.js`, `.msi`, `.lnk`, `.app`, `.desktop`, …) |
+
+The computer's and the user's names are personal: a program should not send them anywhere
+without the user knowing. `компьютер_аты()` drops mDNS's `.local`. In the playground the
+answers are the browser's (names, arguments and variables are empty; the screen is the
+page's; processors are `hardwareConcurrency`; memory is Chrome's `deviceMemory`, `-1`
+elsewhere; `бос_орын` is `-1`; `жүйеде_аш` opens a new tab). `KZA_SYSTEM=<file>` gives fixed
+answers for tests (lines `<функция> = <мән>`); with `KZA_UI_HEADLESS` `жүйеде_аш` opens
+nothing and `KZA_UI_TRACE` prints it (`ашу …`); `KZA_OPEN_PROGRAM=<program>` opens with that
+program instead. Built programs get their arguments from the command line (on Windows as
+UTF-8, any letters); `kzrunb run main.kza а б` gives `["а", "б"]`.
 
 ## 8. Errors
 

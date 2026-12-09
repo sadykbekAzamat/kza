@@ -258,7 +258,8 @@ pub fn compile_c(
             command.args(extra_flags());
             command.arg("-o").arg(output).arg(c_file);
             if !cfg!(windows) {
-                command.arg("-lm");
+                // The clipboard's X11 thread (runtime/kza_clip.c) needs pthreads.
+                command.args(["-lm", "-lpthread"]);
             }
         }
         Compiler::Zig { target, .. } => {

@@ -89,4 +89,4 @@ kzrunb build санауыш.kza --icon белгіше.png --app       # macOS: �
 
 ---
 
-[← 18-сабақ](18-zheli.md) · [Мазмұны →](README.md)
+[← 18-сабақ](18-zheli.md) · [20-сабақ →](20-modulder.md)

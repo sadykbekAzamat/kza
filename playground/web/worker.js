@@ -78,7 +78,47 @@ function pageHttp({ method, url, headers, body, timeout }) {
   return { status: x.status, headers: lines.map((l) => l + '\n').join(''), body: x.responseText };
 }
 
-onmessage = async ({ data: { source, input, window: canDraw, events, scale, files, dialogs } }) => {
+/** The browser's name and version, and the system it runs on: «Chrome 131 · macOS». */
+function browserVersion() {
+  const data = navigator.userAgentData;
+  if (data) {
+    const brand = data.brands.find((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand)) || data.brands[0];
+    return `${brand ? `${brand.brand} ${brand.version}` : 'Браузер'} · ${data.platform}`;
+  }
+  const ua = navigator.userAgent;
+  const found = ua.match(/(Firefox|Edg|OPR|Chrome|Version)\/(\d+)/);
+  const name = found ? { Edg: 'Edge', OPR: 'Opera', Version: 'Safari' }[found[1]] || found[1] : 'Браузер';
+  const system = /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS'
+    : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return `${name}${found ? ` ${found[2]}` : ''}${system ? ` · ${system}` : ''}`;
+}
+
+/** What the program learns about the system: the worker's own navigator, and what only the
+ * page knows (the battery, the screen), sent with the program. Nobody's name: компьютер_аты
+ * and пайдаланушы_аты are "" (the program does not ask). */
+function pageSystem(facts) {
+  const yes = (v) => (v ? 'ақиқат' : 'жалған');
+  const answer = (name) => {
+    switch (name) {
+      case 'батарея_деңгейі': return facts.battery ?? -1;
+      case 'қуатқа_қосулы_ма': return yes(facts.charging ?? true);
+      case 'желі_бар_ма': return yes(navigator.onLine);
+      case 'жүйе_нұсқасы': return browserVersion();
+      case 'жүйе_тілі': return navigator.language || '';
+      case 'экран_ені': return facts.screenWidth ?? 0;
+      case 'экран_биіктігі': return facts.screenHeight ?? 0;
+      case 'процессор_саны': return navigator.hardwareConcurrency || 1;
+      // Chrome's estimate in GB (0.25 to 8); other browsers do not say.
+      case 'жад_көлемі': return navigator.deviceMemory ? Math.round(navigator.deviceMemory * 1024) : -1;
+      default: return '';
+    }
+  };
+  // жүйеде_аш: the page opens a new tab (a worker cannot).
+  answer.open = (address) => postMessage({ type: 'open', address });
+  return answer;
+}
+
+onmessage = async ({ data: { source, input, window: canDraw, events, scale, files, dialogs, facts } }) => {
   const module = await modulePromise;
   const queue = events ? new Events(events) : null;
   const write = (stream, text) => postMessage({ type: 'write', stream, text });
@@ -94,6 +134,9 @@ onmessage = async ({ data: { source, input, window: canDraw, events, scale, file
         load: () => files || {},
         save: (path, data) => postMessage({ type: 'file', path, data }),
       },
+      system: pageSystem(facts || {}),
+      // буферге_жаз: the page copies the text to the system's clipboard.
+      clipboard: (text) => postMessage({ type: 'clipboard', text }),
       // файл_ашу_терезесі: the page asks the user; the program waits for the answer.
       dialog: (kind, argument) => {
         if (!dialogs) return { unavailable: true };

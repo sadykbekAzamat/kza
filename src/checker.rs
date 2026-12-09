@@ -1246,7 +1246,7 @@ impl Checker {
                 let handler = self.check_block(handler, &handler_scope, false);
                 Stmt::Try { body, var, handler }
             }
-            StmtKind::Use(_) => {
+            StmtKind::Use { .. } => {
                 self.report(
                     ErrorKind::Name,
                     "'жүкте' файлдың жоғарғы деңгейінде ғана жазылады (және бағдарлама файлдан іске қосылғанда)",
@@ -2580,6 +2580,23 @@ impl Checker {
             )),
             Builtin::JsonQuote => Some((LibOp::JsonQuote, vec![Type::Str], Type::Str)),
             Builtin::System => Some((LibOp::System, vec![], Type::Str)),
+            Builtin::ClipboardRead => Some((LibOp::ClipboardRead, vec![], Type::Str)),
+            Builtin::Battery => Some((LibOp::Battery, vec![], Type::Int)),
+            Builtin::OnPower => Some((LibOp::OnPower, vec![], Type::Bool)),
+            Builtin::Online => Some((LibOp::Online, vec![], Type::Bool)),
+            Builtin::OsVersion => Some((LibOp::OsVersion, vec![], Type::Str)),
+            Builtin::Language => Some((LibOp::Language, vec![], Type::Str)),
+            Builtin::ComputerName => Some((LibOp::ComputerName, vec![], Type::Str)),
+            Builtin::UserName => Some((LibOp::UserName, vec![], Type::Str)),
+            Builtin::ScreenWidth => Some((LibOp::ScreenWidth, vec![], Type::Int)),
+            Builtin::ScreenHeight => Some((LibOp::ScreenHeight, vec![], Type::Int)),
+            Builtin::Cpus => Some((LibOp::Cpus, vec![], Type::Int)),
+            Builtin::Memory => Some((LibOp::Memory, vec![], Type::Int)),
+            Builtin::FreeSpace => Some((LibOp::FreeSpace, vec![Type::Str], Type::Int)),
+            Builtin::Args => Some((LibOp::Args, vec![], Type::List(Box::new(Type::Str)))),
+            Builtin::Env => Some((LibOp::Env, vec![Type::Str], Type::Str)),
+            Builtin::Open => Some((LibOp::Open, vec![Type::Str], Type::Null)),
+            Builtin::ClipboardWrite => Some((LibOp::ClipboardWrite, vec![Type::Str], Type::Null)),
             Builtin::UrlEncode => Some((LibOp::UrlEncode, vec![Type::Str], Type::Str)),
             Builtin::NetDone => Some((LibOp::NetDone, vec![Type::Int], Type::Bool)),
             Builtin::NetResult => Some((

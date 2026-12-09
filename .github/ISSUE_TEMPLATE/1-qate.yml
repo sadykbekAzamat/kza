@@ -54,4 +54,4 @@ body:
     attributes:
       label: "Нұсқа · Версия · Version"
       description: "`kzrunb --version`"
-      placeholder: "kzrunb 0.8.0"
+      placeholder: "kzrunb 0.9.0"

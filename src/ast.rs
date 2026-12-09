@@ -126,8 +126,13 @@ pub enum StmtKind {
     /// `лақтыр "хабар";`: a run-time error with this message.
     Throw(Expr),
     /// `жүкте "көмекші.kza";`: the statements of that file, loaded in its place (see
-    /// `kza::load`). Left in a program only where it is not allowed.
-    Use(String),
+    /// `kza::load`); `жүкте "есеп.kza" ретінде есеп;` (0.9) loads it as a module whose names
+    /// are reached as `есеп.атау` (see `kza::modules`). Left in a program only where it is
+    /// not allowed.
+    Use {
+        path: String,
+        alias: Option<String>,
+    },
 }
 
 /// The name an anonymous function goes by in messages.

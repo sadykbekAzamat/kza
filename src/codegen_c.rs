@@ -82,6 +82,9 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         uses_net: false,
         uses_json: false,
         uses_dialog: false,
+        uses_clipboard: false,
+        uses_system: false,
+        uses_args: false,
     };
     // Functions in order: a function's enclosing function comes first, and records where the
     // functions it declares live (their `env`).
@@ -202,9 +205,17 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         // The program draws: the runtime prepares for a window (on Windows, a GUI program).
         c.push_str("#define KZA_UI 1\n");
     }
+    if gen.uses_clipboard {
+        // A headless window's script can put text on the program's own clipboard.
+        c.push_str("#define KZA_CLIP 1\n");
+    }
     c.push_str(&constants(sources));
     c.push('\n');
     c.push_str(RUNTIME);
+    if gen.uses_ui || gen.uses_clipboard || gen.uses_system {
+        // The X11 connection: windows, the clipboard and the screen's size on Linux.
+        c.push_str(X11_RUNTIME);
+    }
     if gen.uses_ui {
         c.push_str(&ui_runtime());
     }
@@ -216,6 +227,12 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
     }
     if gen.uses_dialog {
         c.push_str(&dialog_runtime());
+    }
+    if gen.uses_clipboard {
+        c.push_str(&clipboard_runtime());
+    }
+    if gen.uses_system {
+        c.push_str(&system_runtime());
     }
     c.push_str(
         "\n/* ---------------------------------------------------------------- program */\n\n",
@@ -233,18 +250,27 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         c.push_str(part);
         c.push('\n');
     }
+    // `аргументтер()`: main keeps argc and argv; other programs take none.
+    let (params, keep) = if gen.uses_args {
+        (
+            "int argc, char **argv",
+            "    kza_sys_argc = argc;\n    kza_sys_argv = argv;\n",
+        )
+    } else {
+        ("void", "")
+    };
     if gen.uses_ui {
         // A window still open when the program ends stays until the user closes it.
         writeln!(
             c,
-            "int main(void) {{\n    int code = kza_main({});\n    kza_ui_finish();\n    return code;\n}}",
+            "int main({params}) {{\n{keep}    int code = kza_main({});\n    kza_ui_finish();\n    return code;\n}}",
             fn_name(MAIN)
         )
         .unwrap();
     } else {
         writeln!(
             c,
-            "int main(void) {{\n    return kza_main({});\n}}",
+            "int main({params}) {{\n{keep}    return kza_main({});\n}}",
             fn_name(MAIN)
         )
         .unwrap();
@@ -369,6 +395,7 @@ fn ui_runtime() -> String {
 }
 
 const UI_RUNTIME: &str = include_str!("../runtime/kza_ui.c");
+const X11_RUNTIME: &str = include_str!("../runtime/kza_x11.c");
 const IMAGE_RUNTIME: &str = include_str!("../runtime/kza_image.c");
 
 const ICON_START: &str = "/* the program's icon (PNG) */\n";
@@ -488,6 +515,62 @@ fn dialog_runtime() -> String {
 }
 
 const DIALOG_RUNTIME: &str = include_str!("../runtime/kza_dialog.c");
+
+/// The clipboard: the messages of `src/clipboard.rs`, then `runtime/kza_clip.c`.
+fn clipboard_runtime() -> String {
+    use crate::clipboard;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- clipboard */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_CLIP_BUSY", clipboard::BUSY),
+        ("KZA_MSG_CLIP_NOT_WRITTEN", clipboard::NOT_WRITTEN),
+        ("KZA_MSG_CLIP_UNAVAILABLE", clipboard::UNAVAILABLE),
+        ("KZA_MSG_CLIP_NO_SERVER", clipboard::NO_SERVER),
+        ("KZA_MSG_CLIP_TOO_LONG", clipboard::TOO_LONG),
+        ("KZA_WORD_CLIP", "буфер "),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    c.push_str(CLIPBOARD_RUNTIME);
+    c
+}
+
+const CLIPBOARD_RUNTIME: &str = include_str!("../runtime/kza_clip.c");
+
+/// The system: the names `KZA_SYSTEM` knows and the messages of `src/system.rs`, then
+/// `runtime/kza_system.c`.
+fn system_runtime() -> String {
+    use crate::system;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- system */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_SYS_NO_FAKES", system::NO_FAKES),
+        ("KZA_MSG_SYS_BAD_FAKE", system::BAD_FAKE),
+        ("KZA_MSG_SYS_NOT_INT", system::NOT_INT),
+        ("KZA_MSG_SYS_NOT_BOOL", system::NOT_BOOL),
+        ("KZA_MSG_SYS_OPEN_BAD", system::OPEN_BAD),
+        ("KZA_MSG_SYS_OPEN_PROGRAM", system::OPEN_PROGRAM),
+        ("KZA_MSG_SYS_OPEN_FAILED", system::OPEN_FAILED),
+        ("KZA_WORD_SYS_OPEN", "ашу "),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    c.push_str("static const char *const kza_sys_facts[] = {\n");
+    for name in system::FACTS {
+        writeln!(c, "    {},", c_string(name)).unwrap();
+    }
+    c.push_str("};\nstatic const char *const kza_sys_programs[] = {\n");
+    for name in system::PROGRAMS {
+        writeln!(c, "    {},", c_string(name)).unwrap();
+    }
+    c.push_str("};\n");
+    c.push_str(SYSTEM_RUNTIME);
+    c
+}
+
+const SYSTEM_RUNTIME: &str = include_str!("../runtime/kza_system.c");
 
 fn fn_name(id: FnId) -> String {
     format!("f{}", id.0)
@@ -728,6 +811,12 @@ struct Gen<'a> {
     uses_json: bool,
     /// File dialogs: runtime/kza_dialog.c.
     uses_dialog: bool,
+    /// The clipboard: runtime/kza_clip.c.
+    uses_clipboard: bool,
+    /// The system: runtime/kza_system.c.
+    uses_system: bool,
+    /// `аргументтер()`: main() keeps argc and argv.
+    uses_args: bool,
 }
 
 impl Gen<'_> {
@@ -1813,6 +1902,80 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 ("kza_str", format!("kza_net_encode({})", arg(0)))
             }
             LibOp::System => ("kza_str", "kza_system_name()".to_string()),
+            LibOp::Args => {
+                self.uses_system = true;
+                self.uses_args = true;
+                ("kza_list *", "kza_sys_args()".to_string())
+            }
+            LibOp::Env => {
+                self.uses_system = true;
+                ("kza_str", format!("kza_sys_env({})", arg(0)))
+            }
+            LibOp::Open => {
+                self.uses_system = true;
+                self.line(format!("kza_sys_open({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::Battery => {
+                self.uses_system = true;
+                ("int64_t", format!("kza_sys_battery({line}, {col})"))
+            }
+            LibOp::OnPower => {
+                self.uses_system = true;
+                ("bool", format!("kza_sys_on_power({line}, {col})"))
+            }
+            LibOp::Online => {
+                self.uses_system = true;
+                ("bool", format!("kza_sys_online_now({line}, {col})"))
+            }
+            LibOp::OsVersion => {
+                self.uses_system = true;
+                ("kza_str", format!("kza_sys_version({line}, {col})"))
+            }
+            LibOp::Language => {
+                self.uses_system = true;
+                ("kza_str", format!("kza_sys_language_now({line}, {col})"))
+            }
+            LibOp::ComputerName => {
+                self.uses_system = true;
+                ("kza_str", format!("kza_sys_computer_name({line}, {col})"))
+            }
+            LibOp::UserName => {
+                self.uses_system = true;
+                ("kza_str", format!("kza_sys_user_name({line}, {col})"))
+            }
+            LibOp::ScreenWidth => {
+                self.uses_system = true;
+                ("int64_t", format!("kza_sys_screen_now(0, {line}, {col})"))
+            }
+            LibOp::ScreenHeight => {
+                self.uses_system = true;
+                ("int64_t", format!("kza_sys_screen_now(1, {line}, {col})"))
+            }
+            LibOp::Cpus => {
+                self.uses_system = true;
+                ("int64_t", format!("kza_sys_cpus_now({line}, {col})"))
+            }
+            LibOp::Memory => {
+                self.uses_system = true;
+                ("int64_t", format!("kza_sys_memory_now({line}, {col})"))
+            }
+            LibOp::FreeSpace => {
+                self.uses_system = true;
+                (
+                    "int64_t",
+                    format!("kza_sys_free_space_now({}, {line}, {col})", arg(0)),
+                )
+            }
+            LibOp::ClipboardRead => {
+                self.uses_clipboard = true;
+                ("kza_str", format!("kza_clip_read({line}, {col})"))
+            }
+            LibOp::ClipboardWrite => {
+                self.uses_clipboard = true;
+                self.line(format!("kza_clip_write({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
             LibOp::JsonTokens => {
                 self.uses_json = true;
                 (

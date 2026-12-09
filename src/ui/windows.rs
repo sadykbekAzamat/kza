@@ -162,6 +162,11 @@ extern "system" {
     fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> HANDLE;
     fn GetMonitorInfoW(monitor: HANDLE, info: *mut MONITORINFO) -> BOOL;
     fn GetActiveWindow() -> HWND;
+    fn OpenClipboard(owner: HWND) -> BOOL;
+    fn CloseClipboard() -> BOOL;
+    fn EmptyClipboard() -> BOOL;
+    fn GetClipboardData(format: UINT) -> HANDLE;
+    fn SetClipboardData(format: UINT, memory: HANDLE) -> HANDLE;
 }
 
 #[link(name = "gdi32")]
@@ -188,6 +193,11 @@ extern "system" {
     fn GetModuleHandleW(name: *const u16) -> HANDLE;
     fn GetProcAddress(module: HANDLE, name: *const u8) -> *mut c_void;
     fn LoadLibraryW(name: *const u16) -> HANDLE;
+    fn GlobalAlloc(flags: UINT, bytes: usize) -> HANDLE;
+    fn GlobalLock(memory: HANDLE) -> *mut c_void;
+    fn GlobalUnlock(memory: HANDLE) -> BOOL;
+    fn GlobalSize(memory: HANDLE) -> usize;
+    fn GlobalFree(memory: HANDLE) -> HANDLE;
 }
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF_0000;
@@ -922,5 +932,75 @@ pub fn dialog(dialog: &crate::dialogs::Dialog) -> Option<String> {
         // or OFN_FILEMUSTEXIST (opening)
         ofn.Flags = 0x0008_0000 | 0x0008 | 0x0800 | if save { 0x0002 } else { 0x1000 };
         (function(&mut ofn) != 0).then(|| from_wide(&file))
+    }
+}
+
+const CF_UNICODETEXT: UINT = 13;
+const GMEM_MOVEABLE: UINT = 0x0002;
+
+/// Opens the clipboard with no owner window (nothing is ever sent to this program), waiting a
+/// little while another program has it open.
+unsafe fn open_clipboard() -> bool {
+    for _ in 0..20 {
+        if OpenClipboard(std::ptr::null_mut()) != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// `буферден_оқы()`: the clipboard's text (`None`: it holds none); `Err` when another program
+/// keeps it open.
+pub fn clipboard_read() -> Result<Option<String>, ()> {
+    unsafe {
+        if !open_clipboard() {
+            return Err(());
+        }
+        let mut text = None;
+        let data = GetClipboardData(CF_UNICODETEXT);
+        if !data.is_null() {
+            let p = GlobalLock(data) as *const u16;
+            if !p.is_null() {
+                let units = std::slice::from_raw_parts(p, GlobalSize(data) / 2);
+                text = Some(from_wide(units));
+                GlobalUnlock(data);
+            }
+        }
+        CloseClipboard();
+        Ok(text)
+    }
+}
+
+/// `буферге_жаз(мәтін)` (lines already end in `\r\n`): the clipboard holds the text and
+/// nothing else after; the error says why not.
+pub fn clipboard_write(text: &str) -> Result<(), String> {
+    unsafe {
+        let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+        if memory.is_null() {
+            return Err(crate::clipboard::NOT_WRITTEN.into());
+        }
+        let p = GlobalLock(memory) as *mut u16;
+        if p.is_null() {
+            GlobalFree(memory);
+            return Err(crate::clipboard::NOT_WRITTEN.into());
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+        GlobalUnlock(memory);
+        if !open_clipboard() {
+            GlobalFree(memory);
+            return Err(crate::clipboard::BUSY.into());
+        }
+        EmptyClipboard();
+        // Once set, the memory is the system's.
+        let set = !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+        CloseClipboard();
+        if set {
+            Ok(())
+        } else {
+            GlobalFree(memory);
+            Err(crate::clipboard::NOT_WRITTEN.into())
+        }
     }
 }

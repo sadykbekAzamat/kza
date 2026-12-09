@@ -197,7 +197,18 @@ impl Server {
         };
         let program = crate::parse(text).ok().unwrap_or_default();
         let declarations = declarations(&program);
-        if after_dot {
+        let modules = modules(uri, text);
+        // `есеп.`: the names of the module (0.9).
+        let owner = after_dot.then(|| {
+            let rest = before.trim_end_matches(is_word_char).trim_end_matches('.');
+            let start = rest.trim_end_matches(is_word_char).len();
+            rest[start..].to_string()
+        });
+        if let Some(module) = owner.as_ref().and_then(|o| modules.get(o)) {
+            for declaration in &module.declarations {
+                add(&declaration.name, declaration.kind, &declaration.detail);
+            }
+        } else if after_dot {
             for (name, detail) in BUILTIN_METHODS {
                 add(name, KIND_METHOD, detail);
             }
@@ -218,15 +229,46 @@ impl Server {
                     add(&declaration.name, declaration.kind, &declaration.detail);
                 }
             }
+            for (alias, module) in &modules {
+                add(alias, KIND_MODULE, &format!("модуль: {}", module.path));
+            }
         }
         Json::Array(items)
     }
 
     fn definition(&self, uri: &str, position: &Json) -> Json {
         let text = self.text(uri);
-        let Some(word) = word_at(text, position) else {
+        let Some((word, owner)) = qualified_word_at(text, position) else {
             return Json::Null;
         };
+        // `есеп.қос` goes to `қос` in the module's file; `есеп` to the file itself. A library
+        // built into kzrunb has no file to go to.
+        let modules = modules(uri, text);
+        if let Some(module) = owner.as_ref().and_then(|o| modules.get(o)) {
+            let found = module.declarations.iter().find(|d| d.name == word);
+            return match (found, &module.uri) {
+                (Some(found), Some(file_uri)) => Json::object([
+                    ("uri", Json::str(file_uri)),
+                    ("range", name_range(&module.text, found.span, &found.name)),
+                ]),
+                _ => Json::Null,
+            };
+        }
+        if let (None, Some(module)) = (&owner, modules.get(&word)) {
+            return match &module.uri {
+                Some(file_uri) => Json::object([
+                    ("uri", Json::str(file_uri)),
+                    (
+                        "range",
+                        Json::object([
+                            ("start", self::position(0, 0)),
+                            ("end", self::position(0, 0)),
+                        ]),
+                    ),
+                ]),
+                None => Json::Null,
+            };
+        }
         let (sources, _) = crate::load(&uri_to_path(uri), text);
         for (i, file) in sources.files.iter().enumerate() {
             let file_text = if i == 0 { text } else { file.text.as_str() };
@@ -250,10 +292,28 @@ impl Server {
 
     fn hover(&self, uri: &str, position: &Json) -> Json {
         let text = self.text(uri);
-        let Some(word) = word_at(text, position) else {
+        let Some((word, owner)) = qualified_word_at(text, position) else {
             return Json::Null;
         };
-        let info = if let Some((keyword, meaning)) = KEYWORDS.iter().find(|(k, _)| *k == word) {
+        let modules = modules(uri, text);
+        let member = owner
+            .as_ref()
+            .and_then(|o| modules.get(o).map(|m| (o, m)))
+            .and_then(|(o, m)| {
+                let found = m.declarations.iter().find(|d| d.name == word)?;
+                Some(format!(
+                    "```kza\n{}\n```\n{o} модулі: `{}`",
+                    found.detail, m.path
+                ))
+            });
+        let info = if let Some(member) = member {
+            member
+        } else if let (None, Some(module)) = (&owner, modules.get(&word)) {
+            format!("**{word}** — модуль: `{}`", module.path)
+        } else if word == "ретінде" {
+            "**ретінде** — модуль атауы: `жүкте \"файл.kza\" ретінде атау;` / as (a module's name)"
+                .to_string()
+        } else if let Some((keyword, meaning)) = KEYWORDS.iter().find(|(k, _)| *k == word) {
             format!("**{keyword}** — {meaning}")
         } else if let Some(builtin) = Builtin::ALL.iter().find(|b| b.name() == word) {
             format!("**{word}** — {}", builtin_doc(*builtin))
@@ -393,7 +453,8 @@ fn name_range(text: &str, span: Span, name: &str) -> Json {
 }
 
 /// The identifier under the cursor.
-fn word_at(text: &str, position: &Json) -> Option<String> {
+/// The word at a position and, when it follows `атау.`, that name: (`қос`, `Some("есеп")`).
+fn qualified_word_at(text: &str, position: &Json) -> Option<(String, Option<String>)> {
     let (line, column) = position_to_chars(text, position);
     let chars: Vec<char> = text.lines().nth(line)?.chars().collect();
     let mut start = column.min(chars.len());
@@ -404,7 +465,21 @@ fn word_at(text: &str, position: &Json) -> Option<String> {
     while end < chars.len() && is_word_char(chars[end]) {
         end += 1;
     }
-    (start < end).then(|| chars[start..end].iter().collect())
+    if start >= end {
+        return None;
+    }
+    let word = chars[start..end].iter().collect();
+    let mut owner = None;
+    if start > 0 && chars[start - 1] == '.' {
+        let mut first = start - 1;
+        while first > 0 && is_word_char(chars[first - 1]) {
+            first -= 1;
+        }
+        if first < start - 1 {
+            owner = Some(chars[first..start - 1].iter().collect());
+        }
+    }
+    Some((word, owner))
 }
 
 // ------------------------------------------------------------------ paths
@@ -468,6 +543,7 @@ const KIND_FIELD: usize = 5;
 const KIND_VARIABLE: usize = 6;
 const KIND_CLASS: usize = 7;
 const KIND_INTERFACE: usize = 8;
+const KIND_MODULE: usize = 9;
 const KIND_KEYWORD: usize = 14;
 
 /// Something a program declares, as completion and "go to definition" see it.
@@ -491,6 +567,89 @@ fn signature(keyword: &str, decl: &FnDecl) -> String {
         .map(|t| format!(": {t}"))
         .unwrap_or_default();
     format!("{keyword}{}({}){ret}", decl.name, params.join(", "))
+}
+
+/// A module a document loads (`жүкте "…" ретінде атау;`, 0.9): its path as written, its file
+/// (`None` for a library built into kzrunb), text and public top-level declarations.
+struct ModuleView {
+    path: String,
+    uri: Option<String>,
+    text: String,
+    declarations: Vec<Declaration>,
+}
+
+/// The modules a document loads, by the names it gives them.
+fn modules(uri: &str, text: &str) -> HashMap<String, ModuleView> {
+    let mut out = HashMap::new();
+    let Ok(program) = crate::parse(text) else {
+        return out;
+    };
+    let path = uri_to_path(uri);
+    let dir = std::path::Path::new(&path)
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .to_path_buf();
+    for stmt in &program {
+        let StmtKind::Use {
+            path: name,
+            alias: Some(alias),
+        } = &stmt.kind
+        else {
+            continue;
+        };
+        let (file_uri, file_text) = if name.starts_with('@') {
+            match crate::library(name) {
+                Some(library) => (None, library.to_string()),
+                None => continue,
+            }
+        } else {
+            let file = dir.join(name);
+            match std::fs::read_to_string(&file) {
+                Ok(file_text) => (Some(path_to_uri(&file.display().to_string())), file_text),
+                Err(_) => continue,
+            }
+        };
+        let Ok(tokens) = crate::lexer::tokenize(&file_text) else {
+            continue;
+        };
+        let mut parser = crate::parser::Parser::new(tokens);
+        let Ok(module) = parser.parse_program() else {
+            continue;
+        };
+        let private = parser.private_names().to_vec();
+        let declarations = top_declarations(&module)
+            .into_iter()
+            .filter(|d| !private.contains(&d.name))
+            .collect();
+        out.insert(
+            alias.clone(),
+            ModuleView {
+                path: name.clone(),
+                uri: file_uri,
+                text: file_text,
+                declarations,
+            },
+        );
+    }
+    out
+}
+
+/// A file's top-level declarations (not their members, parameters or locals).
+fn top_declarations(program: &[Stmt]) -> Vec<Declaration> {
+    program
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.kind,
+                StmtKind::Var { .. } | StmtKind::Function(_) | StmtKind::Class(_)
+            )
+        })
+        .filter_map(|s| {
+            let mut out = Vec::new();
+            collect(std::slice::from_ref(s), &mut out);
+            out.into_iter().next()
+        })
+        .collect()
 }
 
 /// Every declaration of a program, in source order.
@@ -673,6 +832,23 @@ fn builtin_doc(builtin: Builtin) -> &'static str {
         Builtin::UrlEncode => "адрес_кодта(мәтін): мәтін — адрестің бөлігін %XX етіп кодтайды / percent-encode",
         Builtin::JsonTokens => "json_бөлшектер(мәтін): тізім<мәтін> — JSON лексемалары мен орындары (@json үшін) / JSON tokens",
         Builtin::System => "жүйе(): мәтін — бағдарлама қай жүйеде: \"macos\", \"windows\", \"linux\", \"unix\" не \"веб\" / the system",
+        Builtin::ClipboardRead => "буферден_оқы(): мәтін — алмасу буферіндегі мәтін (мәтін болмаса \"\") / the clipboard's text",
+        Builtin::ClipboardWrite => "буферге_жаз(мәтін) — мәтінді алмасу буферіне салады / put text on the clipboard",
+        Builtin::Battery => "батарея_деңгейі(): бүтін — батареяның заряды 0–100, батарея жоқ болса -1 / battery level",
+        Builtin::OnPower => "қуатқа_қосулы_ма(): логикалық — компьютер желіден (қуаттан) жұмыс істей ме / on mains power",
+        Builtin::Online => "желі_бар_ма(): логикалық — желіге қосылу бар ма (серверге сұрамайды) / is there a network connection",
+        Builtin::OsVersion => "жүйе_нұсқасы(): мәтін — «macOS 26.4.1», «Windows 11 (26100)», «Ubuntu 24.04» / the system's version",
+        Builtin::Language => "жүйе_тілі(): мәтін — жүйенің тілі: kk-KZ, ru-RU, en-US / the system's language",
+        Builtin::ComputerName => "компьютер_аты(): мәтін — компьютердің аты / the computer's name",
+        Builtin::UserName => "пайдаланушы_аты(): мәтін — пайдаланушының аты / the user's name",
+        Builtin::ScreenWidth => "экран_ені(): бүтін — негізгі экранның ені (нүкте), экран жоқ болса 0 / the main screen's width in points",
+        Builtin::ScreenHeight => "экран_биіктігі(): бүтін — негізгі экранның биіктігі (нүкте), экран жоқ болса 0 / the main screen's height in points",
+        Builtin::Cpus => "процессор_саны(): бүтін — процессор (ядро) саны / the number of processors",
+        Builtin::Memory => "жад_көлемі(): бүтін — жад көлемі, МБ; белгісіз болса -1 / the memory, MB",
+        Builtin::FreeSpace => "бос_орын(жол): бүтін — жол тұрған дискідегі бос орын, МБ; белгісіз болса -1 / free disk space, MB",
+        Builtin::Args => "аргументтер(): тізім<мәтін> — бағдарламаның аргументтері (kzrunb run main.kza а б) / the program's arguments",
+        Builtin::Env => "орта_айнымалысы(атау): мәтін — орта айнымалысы, жоқ болса \"\" / an environment variable",
+        Builtin::Open => "жүйеде_аш(адрес_не_жол) — http(s) адресті браузерде, файлды не буманы өз бағдарламасында ашады / open with the system",
         Builtin::UiTitle => "терезе_атауы(мәтін) — терезенің атауын өзгертеді / set the window's title",
         Builtin::UiMinimize => "терезе_кішірейт() — терезені жасырады (тапсырмалар жолағына) / minimize",
         Builtin::UiMaximize => "терезе_үлкейт() — терезені бүкіл экранға жаяды не қайтарады / maximize or restore",

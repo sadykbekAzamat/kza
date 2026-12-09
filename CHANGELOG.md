@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.9.0 — 2026-12-09
+
+The clipboard, modules and the system: a KZA program can copy and paste, be split into
+modules with names of their own, and learn about the computer it runs on.
+
+- **The clipboard:** `буферге_жаз(мәтін)` and `буферден_оқы()` use the system's clipboard —
+  macOS (`NSPasteboard`), Windows, Linux (X11: the `CLIPBOARD` selection on a connection of
+  its own, long texts read in pieces) — and the browser's in the playground. Line ends are
+  `\n` everywhere. Without a window (`KZA_UI_HEADLESS`) the clipboard is the program's own,
+  so tests never touch the user's.
+- **Text fields in `@терезе`:** `Өріс` and `МәтінАлаңы` select with the mouse and Shift, copy,
+  cut and paste with ⌘C / ⌘X / ⌘V (Ctrl on Windows and Linux), select all, undo (⌘Z) and have a
+  right-click menu. The key `"пәрмен"` / `"cmd"` is ⌘ on macOS and Ctrl elsewhere. «Жазбалар»
+  gets all this without a change of its own.
+- **Modules:** `жүкте "есеп.kza" ретінде есеп;` loads a file as a module: its names are
+  `есеп.қос`, `жаңа есеп.Санауыш()`, `есеп.Санауыш` as a type, so two files may use the same
+  names. A module sees only its own names and the built-ins; `жеке` before a top-level
+  declaration keeps it inside the file. A module loaded twice is one module, run once. Errors
+  name the module and suggest the right member. The language server completes after `есеп.`,
+  goes to definitions and shows hovers inside modules.
+- **The system:** `батарея_деңгейі()`, `қуатқа_қосулы_ма()`, `желі_бар_ма()`, `жүйе_нұсқасы()`,
+  `жүйе_тілі()`, `компьютер_аты()`, `пайдаланушы_аты()`, `экран_ені()`, `экран_биіктігі()`
+  (points, as windows count them), `процессор_саны()`, `жад_көлемі()` and `бос_орын(жол)` (MB)
+  — on macOS, Windows and Linux, and in the playground what the browser knows. Each call asks
+  the system again.
+- **Arguments, variables, opening:** `аргументтер()` (`kzrunb run main.kza а б`, `./main а б`;
+  on Windows any letters), `орта_айнымалысы(атау)`, `жүйеде_аш(адрес_не_жол)` — an `http(s)://`
+  address in the browser, a file or folder with its program, never a program itself (`.exe`,
+  `.bat`, `.app`, … are refused).
+- **Networking:** `желі_сұрау` takes `HEAD` (no body either way); `@желі`'s
+  `қолжетімді_ма(адрес, күту_мс)` says whether a server answers.
+- **Examples and lessons:** «Жүйе туралы» (`examples/zhuie.kza`, a window updated every
+  second), the shop project of several files (`examples/dukan`); lesson 20 (modules), the
+  clipboard in lesson 16, the system in lesson 18 of the tutorial.
+- **Testing:** `KZA_SYSTEM=<file>` gives fixed answers for the system functions, the same
+  interpreted and compiled; `KZA_OPEN_PROGRAM` replaces the opener; the stand-in X server
+  serves selections and screen sizes; a property test runs random programs as modules; the
+  clipboard is tested on a named pasteboard of its own on macOS.
+- VS Code extension 0.9.0: modules (`ретінде`, `жаңа есеп.Санауыш`), highlighting for every new
+  built-in, snippets `модуль`, `буфер`, `қолжетімді`, `аргументтер`, `жүйе_туралы`.
+
 ## 0.8.0 — 2026-12-09
 
 Networking and desktop applications: a KZA program can talk to web services and be a real

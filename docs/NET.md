@@ -1,6 +1,7 @@
 # KZA networking and JSON — design (KZA 0.8)
 
-Status: implemented for 0.8.0 (PLAN.md, stage 25, December 2026); this document describes
+Status: implemented for 0.8.0 (PLAN.md, stage 25, December 2026), `HEAD` and `қолжетімді_ма`
+in 0.9.0; this document describes
 how. The Kazakh names may still change before 1.0.
 
 A KZA program — a console program or an app with a window — calls a REST API over HTTP or
@@ -34,10 +35,12 @@ in the playground.
 | `желі_дайын_ба(нөмір): логикалық` | Whether that request has finished |
 | `желі_нәтиже(нөмір): сөздік<мәтін, мәтін>` | Its answer (waits if it has not finished); a number is used once |
 
-- `әдіс`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE` (any case). `адрес`: `http://…` or
-  `https://…`. `тақырыптар`: `сөздік<мәтін, мәтін>` of header names (ASCII tokens) and
-  values (no line breaks). `дене`: the body; POST, PUT and PATCH always send it, GET and DELETE
-  only when it is not empty. Without a `Content-Type` header a body is
+- `әдіс`: `GET`, `HEAD` (0.9), `POST`, `PUT`, `PATCH` or `DELETE` (any case). `адрес`:
+  `http://…` or `https://…`. `тақырыптар`: `сөздік<мәтін, мәтін>` of header names (ASCII
+  tokens) and values (no line breaks). `дене`: the body; POST, PUT and PATCH always send it,
+  GET and DELETE only when it is not empty, HEAD never. A HEAD answer has the status and the
+  headers, and `"дене"` is `""` (curl gets `head`, not `request = "HEAD"`, with which it
+  would wait for a body that never comes). Without a `Content-Type` header a body is
   `text/plain; charset=utf-8`. `күту_мс`: 1–600000, default 30000.
 - The answer: `{"мәртебе": "200", "тақырыптар": "Content-Type: …\n…", "дене": "…"}` —
   the status as text, the final response's header lines, the body (UTF-8 text). Redirects
@@ -92,6 +95,11 @@ in the playground.
 - In the background: `фонда(...)` → `Сұрау` with `дайын_ба()`, `жауап()`,
   `орындалғанда(функция(ж: Жауап) { … })`, `қате_болғанда(функция(қате: мәтін) { … })`;
   `фонда_ал(адрес)`; `фондағыларды_тексер()`.
+- `қолжетімді_ма(адрес, күту_мс): логикалық` (0.9): whether a server answers — a `HEAD`
+  request in the background, then its result: any answer (404, 500 too) is `ақиқат`; no
+  answer within `күту_мс` (no network, no server, a timeout, TLS) is `жалған`. A wrong
+  address or timeout is an error, as `желі_бастау` checks them first. `желі_бар_ма()` asks no
+  server; this does.
 
 ## Transport: curl
 
@@ -110,7 +118,7 @@ proto = "=http,https"
 proto-redir = "=http,https"
 max-time = 30.000
 max-filesize = 104857600
-user-agent = "KZA/0.8.0"
+user-agent = "KZA/0.9.0"
 url = "https://api.example.kz/rates?from=KZT"
 request = "PUT"                                  # only when curl would not choose it
 header = "Content-Type: application/json"

@@ -100,6 +100,8 @@ pub enum Request {
     Act(Action),
     /// A file dialog (`dialogs::ask`), shown on this thread; its answer.
     Dialog(crate::dialogs::Dialog, Sender<Result<String, String>>),
+    /// Read the clipboard (`None`) or write the text (`clipboard`), on this thread.
+    Clipboard(Option<String>, Sender<Result<String, String>>),
     /// Show the picture, then the input of the next frame (`wait`: until there is some).
     Frame {
         pixels: Pixels,
@@ -197,6 +199,9 @@ pub fn serve<T>(
                 }
                 Request::Dialog(dialog, reply) => {
                     let _ = reply.send(crate::dialogs::show(&dialog));
+                }
+                Request::Clipboard(text, reply) => {
+                    let _ = reply.send(crate::clipboard::here(text.as_deref()));
                 }
                 Request::Done => break,
             }

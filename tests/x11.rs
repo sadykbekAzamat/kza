@@ -201,42 +201,49 @@ impl Server {
                 .push("setup: another authorization".into());
         }
         self.report.auth = data[..d].to_vec();
-        let mut s = Vec::new();
-        s.extend(1u32.to_le_bytes()); // release
-        s.extend(0x0040_0000u32.to_le_bytes()); // resource ids
-        s.extend(0x001f_ffffu32.to_le_bytes());
-        s.extend(0u32.to_le_bytes());
-        s.extend(8u16.to_le_bytes()); // vendor
-        s.extend((MAX_REQUEST as u16).to_le_bytes());
-        s.extend([1, 2, 0, 0, 32, 32, 8, 255, 0, 0, 0, 0]);
-        s.extend(b"KZA test");
-        s.extend([1, 1, 32, 0, 0, 0, 0, 0]); // formats: depth 1, depth 24 in 32 bits
-        s.extend([24, 32, 32, 0, 0, 0, 0, 0]);
-        s.extend(ROOT.to_le_bytes());
-        s.extend(0x20u32.to_le_bytes());
-        s.extend(0xff_ffffu32.to_le_bytes());
-        s.extend(0u32.to_le_bytes());
-        s.extend(0u32.to_le_bytes());
-        for v in [1920u16, 1080, 508, 286, 1, 1] {
-            s.extend(v.to_le_bytes());
-        }
-        s.extend(VISUAL.to_le_bytes());
-        s.extend([0, 0, 24, 1]); // root depth 24, one depth
-        s.extend([24, 0, 1, 0, 0, 0, 0, 0]);
-        s.extend(VISUAL.to_le_bytes());
-        s.extend([4, 8, 0, 1]); // TrueColor
-        for mask in [0xff0000u32, 0xff00, 0xff, 0] {
-            s.extend(mask.to_le_bytes());
-        }
-        let mut hello = vec![1, 0, 11, 0, 0, 0];
-        hello.extend(((s.len() / 4) as u16).to_le_bytes());
-        hello.extend(s);
+        let hello = server_hello();
         self.stream.write_all(&hello).ok()?;
         for (name, atom) in [("RESOURCE_MANAGER", 23), ("WM_NAME", 39), ("WM_CLASS", 67)] {
             self.atoms.insert(name.into(), atom);
         }
         Some(())
     }
+}
+
+/// The server's answer to a connection's setup: one screen of 1920×1080, TrueColor 24 bits in
+/// 32-bit pixels, requests up to `MAX_REQUEST`.
+fn server_hello() -> Vec<u8> {
+    let mut s = Vec::new();
+    s.extend(1u32.to_le_bytes()); // release
+    s.extend(0x0040_0000u32.to_le_bytes()); // resource ids
+    s.extend(0x001f_ffffu32.to_le_bytes());
+    s.extend(0u32.to_le_bytes());
+    s.extend(8u16.to_le_bytes()); // vendor
+    s.extend((MAX_REQUEST as u16).to_le_bytes());
+    s.extend([1, 2, 0, 0, 32, 32, 8, 255, 0, 0, 0, 0]);
+    s.extend(b"KZA test");
+    s.extend([1, 1, 32, 0, 0, 0, 0, 0]); // formats: depth 1, depth 24 in 32 bits
+    s.extend([24, 32, 32, 0, 0, 0, 0, 0]);
+    s.extend(ROOT.to_le_bytes());
+    s.extend(0x20u32.to_le_bytes());
+    s.extend(0xff_ffffu32.to_le_bytes());
+    s.extend(0u32.to_le_bytes());
+    s.extend(0u32.to_le_bytes());
+    for v in [1920u16, 1080, 508, 286, 1, 1] {
+        s.extend(v.to_le_bytes());
+    }
+    s.extend(VISUAL.to_le_bytes());
+    s.extend([0, 0, 24, 1]); // root depth 24, one depth
+    s.extend([24, 0, 1, 0, 0, 0, 0, 0]);
+    s.extend(VISUAL.to_le_bytes());
+    s.extend([4, 8, 0, 1]); // TrueColor
+    for mask in [0xff0000u32, 0xff00, 0xff, 0] {
+        s.extend(mask.to_le_bytes());
+    }
+    let mut hello = vec![1, 0, 11, 0, 0, 0];
+    hello.extend(((s.len() / 4) as u16).to_le_bytes());
+    hello.extend(s);
+    hello
 }
 
 /// Serves one program, sending `plan` after its frames; what it saw.
@@ -1021,5 +1028,678 @@ fn background_requests_wake_a_waiting_window() {
         );
         assert!(report.problems.is_empty(), "{way}: {:?}", report.problems);
         assert!(report.frames.len() > 1, "{way}");
+    }
+}
+
+// ------------------------------------------------------------ the clipboard (0.9)
+
+/// «Another program»'s window in the clipboard server.
+const OTHER: u32 = 0x0f00_0001;
+/// What «another program» has on the clipboard at first, and after it takes it back (sent in
+/// pieces with INCR, cut in the middle of letters).
+const OTHER_TEXT: &str = "Сәлем,\nәлем! 🙂";
+const INCR_PIECE: usize = 4001;
+
+fn other_big_text() -> String {
+    "ә".repeat(30_000) + "соңы"
+}
+
+/// What the clipboard server saw.
+#[derive(Default, Debug)]
+struct ClipReport {
+    /// The program's answers to «another program»: the target, the answer's type (`""`:
+    /// refused) and its bytes.
+    answers: Vec<(String, String, Vec<u8>)>,
+    /// SetSelectionOwner requests.
+    owners: usize,
+    /// INCR pieces the program took.
+    pieces: usize,
+    problems: Vec<String>,
+}
+
+/// A stand-in X server with selections, for any number of connections: «another program»
+/// owns the clipboard and answers `ConvertSelection` (a long text with INCR); when the program
+/// takes the clipboard, it asks for `TARGETS`, `UTF8_STRING`, `STRING` and a target nobody
+/// has, then takes the clipboard back with a long text (`SelectionClear`).
+#[derive(Default)]
+struct ClipServer {
+    atoms: HashMap<String, u32>,
+    /// A program's window: its connection and event mask.
+    windows: HashMap<u32, (usize, u32)>,
+    properties: HashMap<(u32, u32), (u32, u8, Vec<u8>)>,
+    /// The clipboard's owner (OTHER, or a window of the program) and OTHER's text.
+    owner: u32,
+    other_text: Vec<u8>,
+    /// An INCR transfer: the window, the property, the pieces still to send.
+    incr: Option<(u32, u32, std::collections::VecDeque<Vec<u8>>)>,
+    /// What «another program» asks for, in turn, once the program owns the clipboard.
+    asking: Vec<&'static str>,
+    streams: HashMap<usize, UnixStream>,
+    report: ClipReport,
+}
+
+impl ClipServer {
+    fn atom(&mut self, name: &str) -> u32 {
+        let next = 100 + self.atoms.len() as u32;
+        *self.atoms.entry(name.to_string()).or_insert(next)
+    }
+
+    fn name(&self, atom: u32) -> String {
+        match atom {
+            4 => "ATOM".into(),
+            31 => "STRING".into(),
+            _ => self
+                .atoms
+                .iter()
+                .find(|(_, &v)| v == atom)
+                .map(|(k, _)| k.clone())
+                .unwrap_or_else(|| format!("atom {atom}")),
+        }
+    }
+
+    fn send(&mut self, conn: usize, bytes: &[u8]) {
+        if let Some(s) = self.streams.get_mut(&conn) {
+            let _ = s.write_all(bytes);
+        }
+    }
+
+    fn send_to_window(&mut self, window: u32, e: [u8; 32]) {
+        match self.windows.get(&window) {
+            Some(&(conn, _)) => self.send(conn, &e),
+            None => self.report.problems.push(format!("event to {window:#x}")),
+        }
+    }
+
+    /// «Another program» asks the owner for the next target, or takes the clipboard back.
+    fn ask_owner(&mut self) {
+        let owner = self.owner;
+        let clipboard = self.atom("CLIPBOARD");
+        match self.asking.pop() {
+            Some(target) => {
+                let (target, property) = (self.atom(target), self.atom("OTHER_PROPERTY"));
+                let e = event(
+                    30,
+                    0,
+                    &[
+                        (8, owner, 4),
+                        (12, OTHER, 4),
+                        (16, clipboard, 4),
+                        (20, target, 4),
+                        (24, property, 4),
+                    ],
+                );
+                self.send_to_window(owner, e);
+            }
+            None => {
+                self.owner = OTHER;
+                self.other_text = other_big_text().into_bytes();
+                let e = event(29, 0, &[(8, owner, 4), (12, clipboard, 4)]);
+                self.send_to_window(owner, e);
+            }
+        }
+    }
+
+    /// The property was taken: the next INCR piece (the last one empty), if it is waited for.
+    fn property_taken(&mut self, window: u32, property: u32) {
+        let Some((w, p, pieces)) = &mut self.incr else {
+            return;
+        };
+        if (*w, *p) != (window, property) {
+            return;
+        }
+        let Some(piece) = pieces.pop_front() else {
+            self.incr = None;
+            return;
+        };
+        let utf8 = self.atom("UTF8_STRING");
+        self.properties.insert((window, property), (utf8, 8, piece));
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.1 & (1 << 22) != 0)
+        {
+            self.send_to_window(window, event(28, 0, &[(4, window, 4), (8, property, 4)]));
+        } else {
+            self.report.problems.push("INCR: no PropertyChange".into());
+        }
+    }
+
+    /// One request from connection `conn`; its reply, if it has one.
+    fn request(&mut self, conn: usize, opcode: u8, byte: u8, b: &[u8]) -> Option<Vec<u8>> {
+        let mut body = vec![0u8; 24];
+        match opcode {
+            16 => {
+                let name = String::from_utf8_lossy(&b[4..4 + u16_at(b, 0) as usize]).into_owned();
+                let atom = self.atom(&name);
+                body[0..4].copy_from_slice(&atom.to_le_bytes());
+                return Some(reply(0, &body));
+            }
+            1 => {
+                let mask = if u32_at(b, 24) == 0x800 {
+                    u32_at(b, 28)
+                } else {
+                    0
+                };
+                if u16_at(b, 18) != 2 || u32_at(b, 4) != ROOT {
+                    self.report
+                        .problems
+                        .push("CreateWindow: not InputOnly".into());
+                }
+                self.windows.insert(u32_at(b, 0), (conn, mask));
+            }
+            22 => {
+                if u32_at(b, 4) == self.atom("CLIPBOARD") {
+                    self.owner = u32_at(b, 0);
+                    self.report.owners += 1;
+                    self.asking = vec!["image/png", "STRING", "UTF8_STRING", "TARGETS"];
+                    self.ask_owner();
+                }
+            }
+            23 => {
+                let owner = if u32_at(b, 0) == self.atom("CLIPBOARD") {
+                    self.owner
+                } else {
+                    0
+                };
+                body[0..4].copy_from_slice(&owner.to_le_bytes());
+                return Some(reply(0, &body));
+            }
+            24 => {
+                let (requestor, target, property) = (u32_at(b, 0), u32_at(b, 8), u32_at(b, 12));
+                let utf8 = self.atom("UTF8_STRING");
+                let mut given = 0;
+                if self.owner == OTHER && u32_at(b, 4) == self.atom("CLIPBOARD") && target == utf8 {
+                    given = property;
+                    let text = self.other_text.clone();
+                    if text.len() <= 1000 {
+                        self.properties
+                            .insert((requestor, property), (utf8, 8, text));
+                    } else {
+                        let incr = self.atom("INCR");
+                        let size = (text.len() as u32).to_le_bytes().to_vec();
+                        self.properties
+                            .insert((requestor, property), (incr, 32, size));
+                        let mut pieces: std::collections::VecDeque<Vec<u8>> =
+                            text.chunks(INCR_PIECE).map(|c| c.to_vec()).collect();
+                        pieces.push_back(Vec::new());
+                        self.incr = Some((requestor, property, pieces));
+                    }
+                } else if self.owner != OTHER {
+                    self.report
+                        .problems
+                        .push("ConvertSelection while owning".into());
+                }
+                let clipboard = self.atom("CLIPBOARD");
+                let e = event(
+                    31,
+                    0,
+                    &[
+                        (8, requestor, 4),
+                        (12, clipboard, 4),
+                        (16, target, 4),
+                        (20, given, 4),
+                    ],
+                );
+                self.send_to_window(requestor, e);
+            }
+            20 => {
+                let (window, property) = (u32_at(b, 0), u32_at(b, 4));
+                let (kind, format, data) = self
+                    .properties
+                    .get(&(window, property))
+                    .cloned()
+                    .unwrap_or((0, 0, Vec::new()));
+                if byte == 1 && self.properties.remove(&(window, property)).is_some() {
+                    if self.incr.is_some() && kind == self.atom("UTF8_STRING") {
+                        self.report.pieces += 1;
+                    }
+                    self.property_taken(window, property);
+                }
+                body[0..4].copy_from_slice(&kind.to_le_bytes());
+                let units = if format == 0 {
+                    0
+                } else {
+                    data.len() * 8 / format as usize
+                };
+                body[8..12].copy_from_slice(&(units as u32).to_le_bytes());
+                body.extend(&data);
+                body.resize(24 + data.len().div_ceil(4) * 4, 0);
+                return Some(reply(format, &body));
+            }
+            19 => {
+                let (window, property) = (u32_at(b, 0), u32_at(b, 4));
+                if self.properties.remove(&(window, property)).is_some() {
+                    self.property_taken(window, property);
+                }
+            }
+            18 => {
+                let key = (u32_at(b, 0), u32_at(b, 4));
+                let (kind, format) = (u32_at(b, 8), b[12]);
+                let n = u32_at(b, 16) as usize * format as usize / 8;
+                let data = b[20..20 + n].to_vec();
+                match byte {
+                    0 => {
+                        self.properties.insert(key, (kind, format, data));
+                    }
+                    _ => self
+                        .report
+                        .problems
+                        .push("ChangeProperty: not replace".into()),
+                }
+            }
+            25 => {
+                let e = &b[8..40];
+                if u32_at(b, 0) != OTHER || e[0] != 31 || u32_at(e, 8) != OTHER {
+                    self.report.problems.push("SendEvent: unexpected".into());
+                    return None;
+                }
+                let (target, property) = (u32_at(e, 16), u32_at(e, 20));
+                let answer = match property {
+                    0 => (self.name(target), String::new(), Vec::new()),
+                    p => {
+                        let (kind, _, mut data) =
+                            self.properties
+                                .remove(&(OTHER, p))
+                                .unwrap_or((0, 0, Vec::new()));
+                        if kind == 4 {
+                            // Atoms by name (as numbers they depend on the order asked).
+                            let names: Vec<String> = data
+                                .chunks(4)
+                                .map(|c| self.name(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+                                .collect();
+                            data = names.join(" ").into_bytes();
+                        }
+                        (self.name(target), self.name(kind), data)
+                    }
+                };
+                self.report.answers.push(answer);
+                self.ask_owner();
+            }
+            _ => self.report.problems.push(format!("request {opcode}")),
+        }
+        None
+    }
+}
+
+/// A reply to the connection's last request (its number is filled in by the caller).
+fn reply(byte: u8, body: &[u8]) -> Vec<u8> {
+    let mut r = vec![1, byte, 0, 0];
+    let extra = body.len().saturating_sub(24);
+    r.extend(((extra / 4) as u32).to_le_bytes());
+    r.extend(body);
+    r.resize(32 + extra, 0);
+    r
+}
+
+/// Serves the clipboard until `done`; what it saw.
+fn serve_clipboard(
+    listener: UnixListener,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> ClipReport {
+    use std::sync::{atomic::Ordering, Arc, Mutex};
+    let server = Arc::new(Mutex::new(ClipServer {
+        // Predefined atoms keep their numbers.
+        atoms: [("PRIMARY", 1), ("ATOM", 4), ("STRING", 31)]
+            .map(|(n, a)| (n.to_string(), a))
+            .into(),
+        owner: OTHER,
+        other_text: OTHER_TEXT.as_bytes().to_vec(),
+        ..ClipServer::default()
+    }));
+    listener.set_nonblocking(true).unwrap();
+    let mut threads = Vec::new();
+    let mut conn = 0;
+    while !done.load(Ordering::SeqCst) {
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        };
+        conn += 1;
+        stream.set_nonblocking(false).unwrap();
+        let server = server.clone();
+        let id = conn;
+        threads.push(thread::spawn(move || {
+            let mut head = [0u8; 12];
+            if stream.read_exact(&mut head).is_err() {
+                return;
+            }
+            let (n, d) = (u16_at(&head, 6) as usize, u16_at(&head, 8) as usize);
+            let mut rest = vec![0u8; n + (4 - n % 4) % 4 + d + (4 - d % 4) % 4];
+            if stream.read_exact(&mut rest).is_err() {
+                return;
+            }
+            stream.write_all(&server_hello()).unwrap();
+            server
+                .lock()
+                .unwrap()
+                .streams
+                .insert(id, stream.try_clone().unwrap());
+            let mut seq: u16 = 0;
+            loop {
+                let mut h = [0u8; 4];
+                if stream.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let len = u16_at(&h, 2) as usize * 4;
+                let mut b = vec![0u8; len.saturating_sub(4)];
+                if len < 4 || stream.read_exact(&mut b).is_err() {
+                    break;
+                }
+                seq = seq.wrapping_add(1);
+                let mut s = server.lock().unwrap();
+                if let Some(mut r) = s.request(id, h[0], h[1], &b) {
+                    r[2..4].copy_from_slice(&seq.to_le_bytes());
+                    s.send(id, &r);
+                }
+            }
+            server.lock().unwrap().streams.remove(&id);
+        }));
+    }
+    for t in threads {
+        let _ = t.join();
+    }
+    let mut s = server.lock().unwrap();
+    std::mem::take(&mut s.report)
+}
+
+const CLIPBOARD_PROGRAM: &str = r#"жаз(буферден_оқы());
+буферге_жаз("KZA: ә\nжол");
+айнымалы м = буферден_оқы();
+айнымалы күттім = 0;
+әзірге м == "KZA: ә\nжол" және күттім < 300 {
+    күт(10);
+    күттім = күттім + 1;
+    м = буферден_оқы();
+}
+жаз(ұзындық(м), м[0], м[ұзындық(м) - 1]);
+айнымалы ұзын = "";
+әзірге ұзындық(ұзын) < 20000 {
+    ұзын = ұзын + "0123456789";
+}
+байқа {
+    буферге_жаз(ұзын);
+} ұста (қате) {
+    жаз(қате);
+}
+"#;
+
+/// The clipboard over X11 (`src/ui/x11_clip.rs`, `runtime/kza_clip.c`): reading another
+/// program's text (also in INCR pieces), owning the clipboard and answering other programs
+/// (`TARGETS`, `UTF8_STRING`, `STRING` in Latin-1, a refusal), giving it up when another takes
+/// it, a text too long for one request; interpreted and compiled the same. No server: an
+/// error that `байқа` catches.
+#[test]
+fn x11_clipboard_with_a_stand_in_server() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let source = work_dir().join("x11-clipboard.kza");
+    std::fs::write(&source, CLIPBOARD_PROGRAM).unwrap();
+    let mut commands = vec![("run", {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+        c.arg("run").arg(&source);
+        c
+    })];
+    if let Some(exe) = build(&source, "x11-clipboard") {
+        commands.push(("exe", Command::new(exe)));
+    }
+    for (how, mut command) in commands {
+        let socket = work_dir().join(format!("clip-{how}:0"));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let server = {
+            let done = done.clone();
+            thread::spawn(move || serve_clipboard(listener, done))
+        };
+        let output = command
+            .env("DISPLAY", &socket)
+            .env("XAUTHORITY", work_dir().join("no.Xauthority"))
+            .env("KZA_UI_X11", "1")
+            // Should anything miss X11 on macOS: a pasteboard of its own, not the user's.
+            .env("KZA_CLIPBOARD_NAME", "kz.kza.test")
+            .env("NO_COLOR", "1")
+            .env_remove("KZA_UI_HEADLESS")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        let report = server.join().unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout,
+            format!("{OTHER_TEXT}\n30004 ә ы\nмәтін алмасу буфері үшін тым ұзын\n"),
+            "{how}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // Nothing on standard error: no complaint (sanitizers' reports included).
+        assert!(
+            output.stderr.is_empty(),
+            "{how}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(report.problems.is_empty(), "{how}: {:?}", report.problems);
+        assert_eq!(report.owners, 1, "{how}");
+        // Every piece, and the empty one that ends them.
+        assert_eq!(
+            report.pieces,
+            other_big_text().len().div_ceil(INCR_PIECE) + 1,
+            "{how}"
+        );
+        let answers: Vec<(&str, &str, &[u8])> = report
+            .answers
+            .iter()
+            .map(|(t, k, d)| (t.as_str(), k.as_str(), d.as_slice()))
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                (
+                    "TARGETS",
+                    "ATOM",
+                    b"TARGETS UTF8_STRING TEXT text/plain;charset=utf-8 STRING".as_slice()
+                ),
+                ("UTF8_STRING", "UTF8_STRING", "KZA: ә\nжол".as_bytes()),
+                ("STRING", "STRING", b"KZA: ?\n???".as_slice()),
+                ("image/png", "", b"".as_slice()),
+            ],
+            "{how}"
+        );
+    }
+
+    // No X server: an error, caught.
+    let source = work_dir().join("x11-clipboard-none.kza");
+    std::fs::write(
+        &source,
+        "байқа { буферге_жаз(\"а\"); } ұста (қ) { жаз(қ); }\nбайқа { жаз(буферден_оқы()); } ұста (қ) { жаз(қ); }\n",
+    )
+    .unwrap();
+    let mut commands = vec![{
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+        c.arg("run").arg(&source);
+        c
+    }];
+    if let Some(exe) = build(&source, "x11-clipboard-none") {
+        commands.push(Command::new(exe));
+    }
+    for mut command in commands {
+        let out = command
+            .env("DISPLAY", work_dir().join("nobody:0"))
+            .env("KZA_UI_X11", "1")
+            .env("KZA_CLIPBOARD_NAME", "kz.kza.test")
+            .env_remove("KZA_UI_HEADLESS")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "алмасу буфері ашылмады: X сервері жоқ (DISPLAY)\n".repeat(2)
+        );
+    }
+}
+
+/// What a screen-size server saw of one connection: the cookie it was given and each request's
+/// opcode, window and property.
+type ScreenAsks = Vec<(Vec<u8>, Vec<(u8, u32, u32)>)>;
+
+/// Serves `экран_ені()` / `экран_биіктігі()` until `done`: the setup (one screen of 1920×1080),
+/// then `GetProperty` of the resources — `Xft.dpi: <dpi>`, or an error when `dpi` is 0.
+fn serve_screen(
+    listener: UnixListener,
+    dpi: u32,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> ScreenAsks {
+    use std::sync::{atomic::Ordering, Arc, Mutex};
+    let seen = Arc::new(Mutex::new(ScreenAsks::new()));
+    listener.set_nonblocking(true).unwrap();
+    let mut threads = Vec::new();
+    while !done.load(Ordering::SeqCst) {
+        let Ok((mut stream, _)) = listener.accept() else {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        stream.set_nonblocking(false).unwrap();
+        let seen = seen.clone();
+        threads.push(thread::spawn(move || {
+            let mut head = [0u8; 12];
+            if stream.read_exact(&mut head).is_err() {
+                return;
+            }
+            let (n, d) = (u16_at(&head, 6) as usize, u16_at(&head, 8) as usize);
+            let mut rest = vec![0u8; n + (4 - n % 4) % 4 + d + (4 - d % 4) % 4];
+            if stream.read_exact(&mut rest).is_err() {
+                return;
+            }
+            let at = n + (4 - n % 4) % 4;
+            let cookie = rest[at..at + d].to_vec();
+            stream.write_all(&server_hello()).unwrap();
+            let mut asks = Vec::new();
+            let mut seq: u16 = 0;
+            loop {
+                let mut h = [0u8; 4];
+                if stream.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let len = u16_at(&h, 2) as usize * 4;
+                let mut b = vec![0u8; len.saturating_sub(4)];
+                if len < 4 || stream.read_exact(&mut b).is_err() {
+                    break;
+                }
+                seq = seq.wrapping_add(1);
+                let (window, property) = if b.len() >= 8 {
+                    (u32_at(&b, 0), u32_at(&b, 4))
+                } else {
+                    (0, 0)
+                };
+                asks.push((h[0], window, property));
+                let mut answer = if h[0] != 20 || dpi == 0 {
+                    // BadAtom: no such property.
+                    let mut e = vec![0u8, 5, 0, 0];
+                    e.extend(property.to_le_bytes());
+                    e.resize(32, 0);
+                    e
+                } else {
+                    // An event first, which the program must pass over.
+                    stream.write_all(&[28u8; 32]).unwrap();
+                    let text = format!("Xft.antialias:\t1\nXft.dpi:\t{dpi}\n");
+                    let mut body = Vec::new();
+                    body.extend(31u32.to_le_bytes()); // STRING
+                    body.extend(0u32.to_le_bytes());
+                    body.extend((text.len() as u32).to_le_bytes());
+                    body.extend([0u8; 12]);
+                    body.extend(text.as_bytes());
+                    body.resize(24 + text.len().div_ceil(4) * 4, 0);
+                    reply(8, &body)
+                };
+                answer[2..4].copy_from_slice(&seq.to_le_bytes());
+                stream.write_all(&answer).unwrap();
+            }
+            seen.lock().unwrap().push((cookie, asks));
+        }));
+    }
+    for t in threads {
+        let _ = t.join();
+    }
+    let mut seen = seen.lock().unwrap();
+    std::mem::take(&mut *seen)
+}
+
+/// `экран_ені()` and `экран_биіктігі()` over X11 (`ui::x11::screen_size` and
+/// `kza_sys_x11_screen`), the same in `kzrunb run` and the compiled program: each asks on a
+/// connection of its own, with the display's cookie — the setup's 1920×1080 over `Xft.dpi`'s
+/// scale; the pixels when the server has no resources; 0 without a server.
+#[test]
+fn x11_screen_size_with_a_stand_in_server() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let source = work_dir().join("x11-screen.kza");
+    std::fs::write(&source, "жаз(экран_ені(), экран_биіктігі());\n").unwrap();
+    let exe = build(&source, "x11-screen");
+    let commands = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+        c.arg("run").arg(&source);
+        let mut commands = vec![("run", c)];
+        if let Some(exe) = &exe {
+            commands.push(("exe", Command::new(exe)));
+        }
+        commands
+    };
+    let xauthority = work_dir().join("screen.Xauthority");
+    let mut entry = vec![0xff, 0xff, 0, 0, 0, 1, b'0', 0, 18];
+    entry.extend(b"MIT-MAGIC-COOKIE-1");
+    entry.extend(16u16.to_be_bytes());
+    entry.extend(b"screen-secret-16");
+    std::fs::write(&xauthority, entry).unwrap();
+    let run = |command: &mut Command, display: &Path| {
+        command
+            .env("DISPLAY", display)
+            .env("XAUTHORITY", &xauthority)
+            .env("KZA_UI_X11", "1")
+            .env("NO_COLOR", "1")
+            .env_remove("KZA_SYSTEM")
+            .env_remove("KZA_UI_HEADLESS")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for (dpi, expected) in [(144, "1280 720\n"), (192, "960 540\n"), (0, "1920 1080\n")] {
+        for (how, mut command) in commands() {
+            let socket = work_dir().join(format!("screen-{dpi}-{how}:0"));
+            let _ = std::fs::remove_file(&socket);
+            let listener = UnixListener::bind(&socket).unwrap();
+            let done = std::sync::Arc::new(AtomicBool::new(false));
+            let server = {
+                let done = done.clone();
+                thread::spawn(move || serve_screen(listener, dpi, done))
+            };
+            let output = run(&mut command, &socket);
+            done.store(true, Ordering::SeqCst);
+            let seen = server.join().unwrap();
+            let _ = std::fs::remove_file(&socket);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{how} {dpi}: {stderr}"
+            );
+            assert!(output.stderr.is_empty(), "{how} {dpi}: {stderr}");
+            // Two connections, each asking for the root window's resources once.
+            assert_eq!(
+                seen,
+                vec![(b"screen-secret-16".to_vec(), vec![(20, ROOT, 23)]); 2],
+                "{how} {dpi}"
+            );
+        }
+    }
+    // Nobody listens: 0 × 0, no error.
+    for (how, mut command) in commands() {
+        let output = run(&mut command, &work_dir().join("nobody-screen:0"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "0 0\n",
+            "{how}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{how}");
     }
 }

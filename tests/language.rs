@@ -735,6 +735,191 @@ fn programs_of_several_files() {
     assert_eq!(compile_errors("жүкте \"a.kza\";")[0].kind, ErrorKind::Name);
 }
 
+/// Two modules with a name in common, `жеке` members, classes as types, parents and with
+/// `жаңа`, a module's variable kept once (0.9).
+const ESEP: &str = "тұрақты ЕҢ_КӨП = 100;
+айнымалы шақырулар = 0;
+жеке функция тексер(х: бүтін): бүтін {
+    қайтар ең_кіші(х, ЕҢ_КӨП);
+}
+функция қос(а: бүтін, б: бүтін): бүтін {
+    шақырулар = шақырулар + 1;
+    қайтар тексер(а + б);
+}
+сынып Санауыш {
+    сан: бүтін;
+    арттыр(): Санауыш {
+        бұл.сан = қос(бұл.сан, 1);
+        қайтар бұл;
+    }
+    ортақ жаса(бастау: бүтін): Санауыш {
+        тұрақты с = жаңа Санауыш();
+        с.сан = бастау;
+        қайтар с;
+    }
+}
+жаз(\"есеп жүктелді\");
+";
+
+#[test]
+fn modules_with_names_of_their_own() {
+    let main = "жүкте \"lib/esep.kza\" ретінде есеп;
+жүкте \"lib/matin.kza\" ретінде мәтіндер;
+жүкте \"lib/qolda.kza\";
+функция қос(а: бүтін): бүтін { қайтар а * 2; }
+жаз(есеп.қос(2, 3), есеп.қос(90, 50), мәтіндер.қос(\"сәлем\", \"әлем\"), қос(21));
+тұрақты с: есеп.Санауыш = жаңа есеп.Санауыш();
+с.арттыр().арттыр();
+жаз(с.сан, есеп.Санауыш.жаса(7).арттыр().сан, есеп.ЕҢ_КӨП, есеп.шақырулар, қолдан());
+тұрақты тізбе: тізім<есеп.Санауыш> = [с];
+жаз(ұзындық(тізбе), түрі(с), с);
+сынып Менікі: есеп.Санауыш { }
+жаз(жаңа Менікі().арттыр().сан);
+функция жасыр(есеп: бүтін): бүтін { қайтар есеп + 1; }
+жаз(жасыр(1));
+";
+    let (sources, compiled) = load_files(
+        "kza-modules-named",
+        &[
+            ("main.kza", main),
+            ("lib/esep.kza", ESEP),
+            (
+                "lib/matin.kza",
+                "функция қос(а: мәтін, б: мәтін): мәтін { қайтар а + \" \" + б; }",
+            ),
+            // A file loaded into the program uses the module by a name of its own.
+            (
+                "lib/qolda.kza",
+                "жүкте \"esep.kza\" ретінде е;\nфункция қолдан(): бүтін { қайтар е.қос(1, 1) + е.шақырулар; }",
+            ),
+        ],
+    );
+    let compiled = compiled.unwrap_or_else(|e| panic!("{}", sources.render(&e[0], false)));
+    let mut out = Vec::new();
+    kza::interpreter::Interpreter::new(&mut out)
+        .run(&compiled.program)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "есеп жүктелді\n5 100 сәлем әлем 42\n2 8 100 5 8\n1 есеп.Санауыш <есеп.Санауыш нысаны>\n1\n2\n"
+    );
+
+    // Errors, each in the file it is in.
+    let module_errors = |main: &str, lib: &str| {
+        let (sources, compiled) = load_files(
+            "kza-modules-wrong",
+            &[
+                ("main.kza", main),
+                ("lib/esep.kza", ESEP),
+                ("lib/bad.kza", lib),
+            ],
+        );
+        let errors = compiled.err().expect("errors");
+        errors
+            .iter()
+            .map(|e| {
+                let file = &sources.files[e.span.file].path;
+                let file = file.rsplit(['/', '\\']).next().unwrap().to_string();
+                (file, e.message.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let use_esep = "жүкте \"lib/esep.kza\" ретінде есеп;\n";
+    for (main, lib, file, words) in [
+        (
+            format!("{use_esep}жаз(есеп.қс(1, 2));"),
+            "",
+            "main.kza",
+            "'есеп' модулінде 'қс' жоқ ('қос' деп жазғыңыз келді ме?)",
+        ),
+        (
+            format!("{use_esep}жаз(есеп.тексер(1));"),
+            "",
+            "main.kza",
+            "'тексер' — жеке, ол тек өз файлында көрінеді",
+        ),
+        (
+            format!("{use_esep}жаз(есеп);"),
+            "",
+            "main.kza",
+            "'есеп' — модуль: оның ішіндегісін есеп.атау деп жазыңыз",
+        ),
+        (
+            format!("{use_esep}есеп = 5;"),
+            "",
+            "main.kza",
+            "'есеп' — модуль",
+        ),
+        (
+            format!("{use_esep}жүкте \"lib/bad.kza\" ретінде есеп;"),
+            "",
+            "main.kza",
+            "'есеп' деген модуль атауы бұл файлда бұрыннан бар",
+        ),
+        (
+            format!("{use_esep}айнымалы есеп = 1;"),
+            "",
+            "main.kza",
+            "'есеп' — бұл файлда әрі модуль, әрі өз атауы",
+        ),
+        (
+            format!("{use_esep}айнымалы с: есеп.Жоқ = бос;"),
+            "",
+            "main.kza",
+            "'есеп' модулінде 'Жоқ' жоқ",
+        ),
+        (
+            format!("{use_esep}жүкте \"lib/bad.kza\" ретінде б;\nайнымалы с: а.Б = бос;"),
+            "",
+            "main.kza",
+            "'а' — бұл файлда модуль емес",
+        ),
+        (
+            format!("{use_esep}жүкте \"lib/esep.kza\";"),
+            "",
+            "main.kza",
+            "әрі модуль ретінде, әрі онсыз жүктелді",
+        ),
+        // A module sees only its own names and the built-in functions.
+        (
+            "айнымалы ғаламдық = 5;\nжүкте \"lib/bad.kza\" ретінде жаман;".to_string(),
+            "функция ф(): бүтін { қайтар ғаламдық; }",
+            "bad.kza",
+            "белгісіз атау 'ғаламдық': модуль тек өз атауларын және кірістірілген функцияларды көреді",
+        ),
+        (
+            "сынып Адам { }\nжүкте \"lib/bad.kza\" ретінде жаман;".to_string(),
+            "сынып К: Адам { }",
+            "bad.kza",
+            "белгісіз түр 'Адам'",
+        ),
+        // A file loaded into the program, then as a module: shown where it clashes.
+        (
+            "жүкте \"lib/bad.kza\";\nжүкте \"lib/esep.kza\" ретінде есеп;".to_string(),
+            "жүкте \"esep.kza\";",
+            "main.kza",
+            "әрі модуль ретінде, әрі онсыз жүктелді",
+        ),
+    ] {
+        let errors = module_errors(&main, lib);
+        assert!(
+            errors.iter().any(|(f, m)| f == file && m.contains(words)),
+            "{main}: {errors:?}"
+        );
+    }
+
+    // `ретінде` and `жеке` are ordinary names elsewhere; a top-level `жеке` outside a module
+    // means nothing; inside a block it is an error.
+    assert_eq!(
+        run("айнымалы ретінде = 1;\nайнымалы жеке = 2;\nжеке = ретінде + жеке;\nжаз(жеке);\nжеке функция ф(): бүтін { қайтар 3; }\nжаз(ф());"),
+        "3\n3\n"
+    );
+    let errors = compile_errors("функция ф() { жеке функция г() { } }");
+    assert!(errors[0]
+        .message
+        .contains("'жеке' файлдың жоғарғы деңгейінде"));
+}
+
 // ------------------------------------------------------------ inheritance
 
 #[test]
@@ -1118,11 +1303,25 @@ fn tutorial_examples_and_code_blocks() {
         if draws(&example) {
             continue;
         }
-        // `оқы` gets the end of input at once, not this process's standard input.
-        let mut out = Vec::new();
-        let mut input: &[u8] = b"";
-        if let Err(e) = kza::run_source_with_input(&example, &mut out, &mut input) {
-            panic!("{}", e.render(&example, &name, false));
+        // `оқы` gets the end of input at once, not this process's standard input. Loaded like a
+        // file, so that built-in libraries (`жүкте "@json" ретінде json;`) load.
+        let source = example.clone();
+        let result = std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn(move || {
+                let (sources, compiled) = kza::compile_program("main.kza", &source);
+                let compiled = compiled.map_err(|e| sources.render(&e[0], false))?;
+                let mut out = Vec::new();
+                let mut input: &[u8] = b"";
+                kza::interpreter::Interpreter::with_input(&mut out, &mut input)
+                    .run(&compiled.program)
+                    .map_err(|e| sources.render(&e, false))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        if let Err(shown) = result {
+            panic!("{name}:\n{shown}");
         }
     }
     assert!(lessons >= 12, "expected the lessons in {}", dir.display());
@@ -1162,6 +1361,8 @@ fn draws(source: &str) -> bool {
         || source.contains("\"@желі\"")
         || source.contains("желі_сұрау(")
         || source.contains("желі_бастау(")
+        || source.contains("буферден_оқы(")
+        || source.contains("буферге_жаз(")
 }
 
 /// Drawing built-ins: argument counts and types are checked before running; `түс` and
@@ -1254,6 +1455,122 @@ fn drawing_built_ins() {
         (
             "қию(\"а\", 1, 2, 3);",
             "бөлшек күтілді, бірақ мәтін берілді",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The clipboard (0.9): arguments and types are checked before running; the names can be a
+/// program's own. Running them is in tests/native.rs (here it would be the user's clipboard).
+#[test]
+fn clipboard_built_ins() {
+    for (source, words) in [
+        (
+            "буферден_оқы(1);",
+            "'буферден_оқы' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "буферге_жаз();",
+            "'буферге_жаз' 1 аргумент күтеді, бірақ 0 берілді",
+        ),
+        ("буферге_жаз(1);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "айнымалы с: бүтін = буферден_оқы();",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "айнымалы с: мәтін = буферге_жаз(\"а\");",
+            "мәтін күтілді, бірақ бос берілді",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        run("функция буферге_жаз(м: мәтін): бүтін { қайтар ұзындық(м); } айнымалы буферден_оқы = 2; жаз(буферге_жаз(\"абв\") + буферден_оқы);"),
+        "5\n"
+    );
+}
+
+/// The system (0.9): argument counts and types are checked before running.
+#[test]
+fn system_built_ins() {
+    for (source, words) in [
+        (
+            "батарея_деңгейі(1);",
+            "'батарея_деңгейі' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "айнымалы б: мәтін = батарея_деңгейі();",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "айнымалы қ: бүтін = қуатқа_қосулы_ма();",
+            "бүтін күтілді, бірақ логикалық берілді",
+        ),
+        (
+            "айнымалы ж: мәтін = желі_бар_ма();",
+            "мәтін күтілді, бірақ логикалық берілді",
+        ),
+        (
+            "айнымалы н: бүтін = жүйе_нұсқасы();",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "жүйе_тілі(\"kk\");",
+            "'жүйе_тілі' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "айнымалы а: тізім<бүтін> = аргументтер();",
+            "тізім<бүтін> күтілді, бірақ тізім<мәтін> берілді",
+        ),
+        ("орта_айнымалысы(1);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "жүйеде_аш();",
+            "'жүйеде_аш' 1 аргумент күтеді, бірақ 0 берілді",
+        ),
+        (
+            "айнымалы а: мәтін = жүйеде_аш(\"x\");",
+            "мәтін күтілді, бірақ бос берілді",
+        ),
+        (
+            "айнымалы к: бүтін = компьютер_аты();",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "айнымалы п: логикалық = пайдаланушы_аты();",
+            "логикалық күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "айнымалы е: мәтін = экран_ені();",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "экран_биіктігі(0);",
+            "'экран_биіктігі' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "айнымалы п: логикалық = процессор_саны();",
+            "логикалық күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "айнымалы ж: мәтін = жад_көлемі();",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        ("бос_орын(1);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "бос_орын();",
+            "'бос_орын' 1 аргумент күтеді, бірақ 0 берілді",
         ),
     ] {
         let errors = compile_errors(source);

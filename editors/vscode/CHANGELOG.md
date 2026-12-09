@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0
+
+- KZA 0.9, modules: `жүкте "есеп.kza" ретінде есеп;` is highlighted (`ретінде` as a keyword
+  there only, the module's name), so is `жаңа есеп.Санауыш(...)`
+- With `kzrunb` 0.9: completion after `есеп.` offers the module's names (not its `жеке`
+  ones), go to definition (F12) and hover reach into the module's file
+- KZA 0.9, the clipboard: highlighting for `буферден_оқы`, `буферге_жаз`
+- New snippets: `модуль` / `module` (load a file as a module), `буфер` / `clipboard`
+- KZA 0.9, the system: highlighting for `батарея_деңгейі`, `қуатқа_қосулы_ма`, `желі_бар_ма`,
+  `жүйе_нұсқасы`, `жүйе_тілі`, `компьютер_аты`, `пайдаланушы_аты`, `экран_ені`,
+  `экран_биіктігі`, `процессор_саны`, `жад_көлемі`, `бос_орын`, `аргументтер`,
+  `орта_айнымалысы`, `жүйеде_аш`
+- New snippets: `қолжетімді` / `reachable` (is there a network, does a server answer),
+  `аргументтер` / `args` (the program's arguments), `жүйе_туралы` / `sysinfo`
+
 ## 0.8.0
 
 - KZA 0.8, networking: highlighting for `желі_сұрау`, `желі_бастау`, `желі_дайын_ба`,

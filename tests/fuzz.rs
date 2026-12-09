@@ -485,6 +485,87 @@ fn random_programs_behave_the_same_compiled() {
     eprintln!("random programs: {errors} stopped with a run-time error, the same both ways");
 }
 
+/// Runs a program of files in this process (a big stack, as `kzrunb run`): what it printed,
+/// and whether it ended well.
+fn interpret(main: &Path) -> (String, bool) {
+    let main = main.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || {
+            let text = fs::read_to_string(&main).unwrap();
+            let (sources, compiled) = kza::compile_program(&main.display().to_string(), &text);
+            let compiled = compiled.unwrap_or_else(|errors| {
+                panic!("{}", sources.render(&errors[0], false));
+            });
+            let mut out = Vec::new();
+            let mut input: &[u8] = &[];
+            let ended = kza::interpreter::Interpreter::with_input(&mut out, &mut input)
+                .run(&compiled.program)
+                .is_ok();
+            (String::from_utf8(out).unwrap(), ended)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Modules (0.9): a random program loaded as a module (`жүкте "m.kza" ретінде м;`) — all its
+/// names renamed to `м.…` where nothing local hides them — prints the same and ends the same
+/// as itself (but for its classes' names, `м.Бала`).
+#[test]
+fn random_programs_run_the_same_as_modules() {
+    let dir = work_dir().join("as-module");
+    fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(seed() ^ 0x6d6f_6475_6c65);
+    for case in 0..cases(40) {
+        let program = Generator::program(rng.next());
+        let alone = dir.join("alone.kza");
+        fs::write(&alone, &program).unwrap();
+        fs::write(dir.join("m.kza"), &program).unwrap();
+        let main = dir.join("main.kza");
+        fs::write(&main, "жүкте \"m.kza\" ретінде м;\n").unwrap();
+        let by_itself = interpret(&alone);
+        let (printed, ended) = interpret(&main);
+        // A module's classes are `м.Бала` (printed objects, `түрі`): the only difference.
+        let as_module = (printed.replace("м.", ""), ended);
+        assert_eq!(
+            as_module, by_itself,
+            "case {case}: as a module it runs otherwise:\n{program}"
+        );
+    }
+    // The examples and the tutorial's programs: real programs, with locals that hide
+    // globals, closures, classes. Not those that draw, use the network, read input, or
+    // print random numbers and the time.
+    let mut tried = 0;
+    for program in example_sources() {
+        let skip = [
+            "терезе",
+            "@желі",
+            "желі_",
+            "оқы(",
+            "кездейсоқ",
+            "уақыт",
+            "жүкте",
+        ];
+        if skip.iter().any(|word| program.contains(word)) {
+            continue;
+        }
+        fs::write(dir.join("alone.kza"), &program).unwrap();
+        fs::write(dir.join("m.kza"), &program).unwrap();
+        fs::write(dir.join("main.kza"), "жүкте \"m.kza\" ретінде м;\n").unwrap();
+        let by_itself = interpret(&dir.join("alone.kza"));
+        let (printed, ended) = interpret(&dir.join("main.kza"));
+        assert_eq!(
+            (printed.replace("м.", ""), ended),
+            by_itself,
+            "as a module this runs otherwise:\n{program}"
+        );
+        tried += 1;
+    }
+    assert!(tried >= 10, "only {tried} examples");
+    eprintln!("as modules: the random programs and {tried} examples run the same");
+}
+
 // ------------------------------------------------------------------ random drawings
 
 /// A random program that draws: shapes and text with odd numbers (negative, huge, tiny,

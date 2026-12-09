@@ -6,8 +6,9 @@
 //! the response's headers and body, and curl's messages are files too. `runtime/kza_net.c` does
 //! the same for compiled programs; both must agree.
 
-/// Methods a request may use.
-pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+/// Methods a request may use. `HEAD` (0.9) sends no body and gets none: only the status and
+/// the headers.
+pub const METHODS: [&str; 6] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 
 /// How long a request may take when the program does not say: 30 seconds.
 pub const DEFAULT_TIMEOUT_MS: i64 = 30_000;
@@ -17,7 +18,7 @@ pub const MAX_BODY: u64 = 100 * 1024 * 1024;
 
 pub const NO_CURL: &str =
     "желі: curl табылмады — оны орнатыңыз (Windows 10/11 мен macOS-та ол бар)";
-pub const BAD_METHOD: &str = "желі: әдіс GET, POST, PUT, PATCH не DELETE болуы керек";
+pub const BAD_METHOD: &str = "желі: әдіс GET, HEAD, POST, PUT, PATCH не DELETE болуы керек";
 pub const BAD_URL: &str = "желі: адрес http:// не https:// деп басталуы керек";
 pub const BAD_HEADER: &str = "желі: тақырып аты тек латын әріптері, цифрлар мен '-' болуы керек, \
 мәнінде жол ауысуы болмауы керек";
@@ -91,10 +92,10 @@ fn quote(text: &str) -> String {
     out
 }
 
-/// Whether the request sends its body: always for POST, PUT and PATCH, otherwise if there
-/// is one.
+/// Whether the request sends its body: always for POST, PUT and PATCH, never for HEAD,
+/// otherwise if there is one.
 pub fn sends_body(method: &str, body: &str) -> bool {
-    matches!(method, "POST" | "PUT" | "PATCH") || !body.is_empty()
+    method != "HEAD" && (matches!(method, "POST" | "PUT" | "PATCH") || !body.is_empty())
 }
 
 /// The curl config file for a request already [`check`]ed; `method` is the checked method.
@@ -130,9 +131,13 @@ pub fn curl_config(request: &Request, method: &str, files: &Files) -> String {
     );
     line("url", Some(quote(request.url)));
     let body = sends_body(method, request.body);
-    // curl chooses GET, or POST when there is a body; anything else is said.
+    // curl chooses GET, or POST when there is a body; anything else is said. HEAD is curl's
+    // `head` (with `request`, curl would wait for a body that never comes); the headers it
+    // then also writes to `output` are not the body.
     let implied = if body { "POST" } else { "GET" };
-    if method != implied {
+    if method == "HEAD" {
+        line("head", None);
+    } else if method != implied {
         line("request", Some(quote(method)));
     }
     let mut has_type = false;
@@ -275,6 +280,8 @@ pub const NO_SUCH_AFTER: &str = " нөмірлі сұрау жоқ (не нәт�
 #[cfg(not(target_arch = "wasm32"))]
 struct Pending {
     id: i64,
+    /// A HEAD request: its answer has no body.
+    head: bool,
     child: std::process::Child,
     dir: TempDir,
     code: Option<i32>,
@@ -315,6 +322,7 @@ pub fn start(request: &Request) -> Result<i64, String> {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     pending().push(Pending {
         id,
+        head: method == "HEAD",
         child,
         dir,
         code: None,
@@ -358,7 +366,11 @@ pub fn result(id: i64) -> Result<Response, String> {
         return Err(failure(code, &text(read("errors"))));
     }
     let (status, headers) = parse_headers(&text(read("headers"))).ok_or(NO_RESPONSE)?;
-    let body = String::from_utf8(read("output")).map_err(|_| NOT_TEXT.to_string())?;
+    let body = if p.head {
+        String::new()
+    } else {
+        String::from_utf8(read("output")).map_err(|_| NOT_TEXT.to_string())?
+    };
     Ok(Response {
         status,
         headers,
@@ -669,7 +681,11 @@ mod tests {
             Ok("GET".into())
         );
         assert_eq!(
-            check(&request("HEAD", "https://a.kz", &none)),
+            check(&request("head", "https://a.kz", &none)),
+            Ok("HEAD".into())
+        );
+        assert_eq!(
+            check(&request("OPTIONS", "https://a.kz", &none)),
             Err(BAD_METHOD)
         );
         assert_eq!(
@@ -731,6 +747,15 @@ mod tests {
         assert!(delete.contains("request = \"DELETE\"\n") && !delete.contains("data-binary"));
         let put = curl_config(&request("PUT", "http://a.kz", &[]), "PUT", &files);
         assert!(put.contains("request = \"PUT\"\n") && put.contains("data-binary"));
+        let mut head = request("HEAD", "http://a.kz", &[]);
+        head.body = "ескерілмейді";
+        let head = curl_config(&head, "HEAD", &files);
+        assert!(
+            head.contains("\nhead\n")
+                && !head.contains("request =")
+                && !head.contains("data-binary"),
+            "{head}"
+        );
     }
 
     #[test]

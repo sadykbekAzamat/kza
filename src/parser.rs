@@ -30,6 +30,8 @@ pub struct Parser {
     fn_depth: usize,
     loop_depth: usize,
     class_depth: usize,
+    /// The top-level declarations marked `жеке` (0.9): a module's own.
+    private: Vec<String>,
 }
 
 impl Parser {
@@ -41,15 +43,63 @@ impl Parser {
             fn_depth: 0,
             loop_depth: 0,
             class_depth: 0,
+            private: Vec::new(),
         }
     }
 
     pub fn parse_program(&mut self) -> Result<Program> {
         let mut program = Vec::new();
         while !self.check(&TokenKind::Eof) {
-            program.push(self.statement()?);
+            // `жеке функция ...` at the top level: the declaration is the module's own.
+            let private = self.before_declaration("жеке");
+            if private {
+                self.advance();
+            }
+            let stmt = self.statement()?;
+            if private {
+                self.private
+                    .extend(crate::modules::top_level_names(std::slice::from_ref(&stmt)));
+            }
+            program.push(stmt);
         }
         Ok(program)
+    }
+
+    /// The names of the top-level declarations marked `жеке`.
+    pub fn private_names(&self) -> &[String] {
+        &self.private
+    }
+
+    /// The next token is the word `word`, before `функция`, `сынып`, `интерфейс`,
+    /// `айнымалы` or `тұрақты` (`жеке` is not a reserved word).
+    fn before_declaration(&self, word: &str) -> bool {
+        matches!(&self.peek().kind, TokenKind::Ident(w) if w == word)
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(
+                    TokenKind::Fn
+                        | TokenKind::Class
+                        | TokenKind::Interface
+                        | TokenKind::Let
+                        | TokenKind::Const
+                )
+            )
+    }
+
+    /// A name, or a module's name and one of its own: `Санауыш`, `есеп.Санауыш` (0.9).
+    fn dotted(&mut self, what: &str) -> Result<(String, Span)> {
+        let (mut name, span) = self.identifier(what)?;
+        if self.check(&TokenKind::Dot)
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(TokenKind::Ident(_))
+            )
+        {
+            self.advance();
+            let (member, _) = self.identifier(what)?;
+            name = format!("{name}.{member}");
+        }
+        Ok((name, span))
     }
 
     // ---------------------------------------------------------------- helpers
@@ -149,10 +199,9 @@ impl Parser {
                 self.expect_closing_angle()?;
                 Ok(Type::List(Box::new(elem)))
             }
-            TokenKind::Ident(name) => {
-                let ty = Type::from_name(name);
-                self.advance();
-                Ok(ty)
+            TokenKind::Ident(_) => {
+                let (name, _) = self.dotted("түр атауы")?;
+                Ok(Type::from_name(&name))
             }
             TokenKind::Null => {
                 self.advance();
@@ -198,6 +247,12 @@ impl Parser {
     fn statement(&mut self) -> Result<Stmt> {
         use TokenKind as T;
         let span = self.peek().span;
+        if self.before_declaration("жеке") {
+            return Err(KzaError::syntax(
+                "'жеке' файлдың жоғарғы деңгейінде (не сынып мүшесінің алдында) ғана жазылады",
+                span,
+            ));
+        }
         let kind = match self.peek().kind {
             T::Let => return self.var_decl(true),
             T::Const => return self.var_decl(false),
@@ -290,8 +345,15 @@ impl Parser {
                     _ => return Err(self.expected("файл атауы (мысалы, \"көмекші.kza\")")),
                 };
                 self.advance();
+                // `ретінде` is a word only here: `жүкте "есеп.kza" ретінде есеп;`.
+                let alias = if matches!(&self.peek().kind, T::Ident(w) if w == "ретінде") {
+                    self.advance();
+                    Some(self.identifier("модуль атауы (мысалы, есеп)")?.0)
+                } else {
+                    None
+                };
                 self.expect_semicolon()?;
-                StmtKind::Use(path)
+                StmtKind::Use { path, alias }
             }
             T::Throw => {
                 self.advance();
@@ -410,7 +472,7 @@ impl Parser {
         let mut parents = Vec::new();
         if self.eat(&TokenKind::Colon) {
             loop {
-                parents.push(self.identifier("ата сынып не интерфейс атауы")?);
+                parents.push(self.dotted("ата сынып не интерфейс атауы")?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -879,7 +941,7 @@ impl Parser {
             }
             T::New => {
                 self.advance();
-                let (class, _) = self.identifier("сынып атауы")?;
+                let (class, _) = self.dotted("сынып атауы")?;
                 self.expect(&T::LParen, "'('")?;
                 let args = self.arguments(&T::RParen, "')'")?;
                 return Ok(Expr {

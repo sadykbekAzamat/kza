@@ -8,7 +8,7 @@
 use std::ffi::{c_char, c_void, CString};
 use std::time::{Duration, Instant};
 
-use super::session::{Action, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
+use super::session::{Action, KEY_CMD, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
 use super::session::{Event, Key, KEY_BACKSPACE, KEY_CTRL, KEY_DELETE, KEY_DOWN, KEY_ENTER};
 use super::session::{KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_UP};
 
@@ -78,6 +78,9 @@ pub struct Window {
     pub scale: f64,
     shift: bool,
     control: bool,
+    /// ⌘ is down; the keys pressed with it (their release may never come: it goes up with ⌘).
+    command: bool,
+    command_keys: Vec<Key>,
     /// The last left-button press (retained): `терезе_сүйре()` moves the window with it.
     last_down: Id,
 }
@@ -189,6 +192,8 @@ impl Window {
                 scale: 1.0,
                 shift: false,
                 control: false,
+                command: false,
+                command_keys: Vec::new(),
                 last_down: std::ptr::null_mut(),
             };
             w.app = w.m0(w.class("NSApplication"), "sharedApplication");
@@ -461,6 +466,9 @@ impl Window {
                     } else {
                         Event::KeyUp(k)
                     });
+                    if kind == 10 && command && !self.command_keys.contains(&k) {
+                        self.command_keys.push(k);
+                    }
                 }
                 if kind == 10 && !command && !control {
                     let chars: Id = self.m0(ev, "characters");
@@ -501,6 +509,18 @@ impl Window {
                         Event::KeyUp(KEY_CTRL)
                     });
                     self.control = control;
+                }
+                if command != self.command {
+                    out.push(if command {
+                        Event::KeyDown(KEY_CMD)
+                    } else {
+                        Event::KeyUp(KEY_CMD)
+                    });
+                    if !command {
+                        // macOS keeps the release of a key pressed with ⌘ to itself.
+                        out.extend(self.command_keys.drain(..).map(Event::KeyUp));
+                    }
+                    self.command = command;
                 }
                 true
             }
@@ -543,11 +563,13 @@ fn key(code: u16) -> Option<Key> {
     })
 }
 
-/// Objective-C's three functions, for code that has no window (`dialog`).
+/// Objective-C's functions, for code that has no window (`dialog`, the clipboard).
 struct Objc {
     get_class: extern "C" fn(*const c_char) -> Id,
     sel_name: extern "C" fn(*const c_char) -> Sel,
     msg: *mut c_void,
+    pool_push: extern "C" fn() -> *mut c_void,
+    pool_pop: extern "C" fn(*mut c_void),
 }
 
 impl Objc {
@@ -559,7 +581,11 @@ impl Objc {
             sym(objc, "sel_registerName"),
             sym(objc, "objc_msgSend"),
         );
-        if class.is_null() || sel.is_null() || msg.is_null() {
+        let (push, pop) = (
+            sym(objc, "objc_autoreleasePoolPush"),
+            sym(objc, "objc_autoreleasePoolPop"),
+        );
+        if class.is_null() || sel.is_null() || msg.is_null() || push.is_null() || pop.is_null() {
             return None;
         }
         // SAFETY: the libobjc functions with their C signatures.
@@ -568,6 +594,8 @@ impl Objc {
                 get_class: std::mem::transmute(class),
                 sel_name: std::mem::transmute(sel),
                 msg,
+                pool_push: std::mem::transmute(push),
+                pool_pop: std::mem::transmute(pop),
             })
         }
     }
@@ -614,15 +642,7 @@ pub fn dialog(dialog: &crate::dialogs::Dialog) -> Option<String> {
         .ok()
         .and_then(|v| v.parse().ok());
     unsafe {
-        let pool_push: extern "C" fn() -> *mut c_void = std::mem::transmute(sym(
-            open_lib("/usr/lib/libobjc.A.dylib"),
-            "objc_autoreleasePoolPush",
-        ));
-        let pool_pop: extern "C" fn(*mut c_void) = std::mem::transmute(sym(
-            open_lib("/usr/lib/libobjc.A.dylib"),
-            "objc_autoreleasePoolPop",
-        ));
-        let pool = pool_push();
+        let pool = (o.pool_push)();
         let app: Id = o.m0(o.class("NSApplication"), "sharedApplication");
         let none = std::ptr::null_mut::<c_void>();
         let panel: Id = match dialog {
@@ -681,7 +701,83 @@ pub fn dialog(dialog: &crate::dialogs::Dialog) -> Option<String> {
                 }
             }
         }
-        pool_pop(pool);
+        (o.pool_pop)(pool);
         path
+    }
+}
+
+/// The pasteboard's type for text (`NSPasteboardTypeString`).
+const PASTEBOARD_TEXT: &str = "public.utf8-plain-text";
+
+impl Objc {
+    /// The general pasteboard, or one of that name (tests: the user's stays as it was).
+    unsafe fn pasteboard(&self, name: Option<&str>) -> Id {
+        match name {
+            None => self.m0(self.class("NSPasteboard"), "generalPasteboard"),
+            Some(name) => self.m1(
+                self.class("NSPasteboard"),
+                "pasteboardWithName:",
+                self.string(name),
+            ),
+        }
+    }
+}
+
+/// `буферден_оқы()`: the text on the general pasteboard (or the one named); `None` when it
+/// holds none.
+pub fn clipboard_read(name: Option<&str>) -> Option<String> {
+    let o = Objc::load()?;
+    unsafe {
+        let pool = (o.pool_push)();
+        let board = o.pasteboard(name);
+        let mut text = None;
+        if !board.is_null() {
+            let string: Id = o.m1(board, "stringForType:", o.string(PASTEBOARD_TEXT));
+            if !string.is_null() {
+                let c: *const c_char = o.m0(string, "UTF8String");
+                if !c.is_null() {
+                    text = Some(std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned());
+                }
+            }
+        }
+        (o.pool_pop)(pool);
+        text
+    }
+}
+
+/// `буферге_жаз(мәтін)`: the general pasteboard (or the one named) holds the text, and nothing
+/// else, after.
+pub fn clipboard_write(name: Option<&str>, text: &str) -> bool {
+    let Some(o) = Objc::load() else {
+        return false;
+    };
+    unsafe {
+        let pool = (o.pool_push)();
+        let board = o.pasteboard(name);
+        let mut done = false;
+        if !board.is_null() {
+            let _: i64 = o.m0(board, "clearContents");
+            let f: extern "C" fn(Id, Sel, Id, Id) -> i8 = std::mem::transmute(o.msg);
+            done = f(
+                board,
+                o.sel("setString:forType:"),
+                o.string(text),
+                o.string(PASTEBOARD_TEXT),
+            ) != 0;
+        }
+        (o.pool_pop)(pool);
+        done
+    }
+}
+
+/// Forgets the pasteboard of that name (made by a test).
+#[cfg(test)]
+pub fn clipboard_release(name: &str) {
+    if let Some(o) = Objc::load() {
+        unsafe {
+            let pool = (o.pool_push)();
+            let _: () = o.m0(o.pasteboard(Some(name)), "releaseGlobally");
+            (o.pool_pop)(pool);
+        }
     }
 }

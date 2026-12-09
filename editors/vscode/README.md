@@ -27,12 +27,15 @@ open-source programming language with Kazakh syntax.
 - With [`kzrunb`](https://github.com/sadykbekAzamat/kza#install) installed (the extension
   runs `kzrunb lsp`):
   - errors while you type, in Kazakh, with "did you mean" hints for misspelled names;
-  - completion of keywords, built-in functions, methods and the program's own names;
-  - go to definition (F12), also into files loaded with `жүкте`;
-  - hover: what a keyword means, a function's parameters;
+  - completion of keywords, built-in functions, methods and the program's own names; after
+    `есеп.`, the names of a module (`жүкте "есеп.kza" ретінде есеп;`, KZA 0.9);
+  - go to definition (F12), also into files loaded with `жүкте` and into modules
+    (`есеп.қос`);
+  - hover: what a keyword means, a function's parameters, a module's names;
   - formatting (Shift+Alt+F): indentation and spaces, as `kzrunb fmt`.
 - Syntax highlighting for `.kza` files: keywords, types, classes, functions, methods,
-  anonymous functions, built-in functions (drawing, windows and networking too), strings,
+  anonymous functions, modules (`ретінде`, `жаңа есеп.Санауыш`), built-in functions (drawing,
+  windows, networking, the clipboard and the system too), strings,
   numbers, comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
 - Snippets in Kazakh and English (type `сынып` or `class`, `функция` or `fn`, …)
@@ -74,6 +77,11 @@ open-source programming language with Kazakh syntax.
 | `айналма`       | `scroll`       | a scroll area (`@терезе`)    |
 | `баптаулар`     | `settings`     | settings kept between runs (`@баптаулар`) |
 | `ашу`           | `open`         | the «Open» dialog            |
+| `модуль`        | `module`       | load a file as a module (`ретінде`) |
+| `буфер`         | `clipboard`    | write and read the clipboard |
+| `қолжетімді`    | `reachable`    | is there a network, does a server answer (`@желі`) |
+| `аргументтер`   | `args`         | the program's arguments      |
+| `жүйе_туралы`   | `sysinfo`      | the system, battery, screen, memory, disk |
 
 ## Running KZA programs
 

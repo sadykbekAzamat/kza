@@ -231,7 +231,7 @@ impl<'a> Interpreter<'a> {
             }
             StmtKind::Try { .. } | StmtKind::Throw(_) => self.exec_try_throw(stmt, env),
             // The loader has put the file's statements in its place.
-            StmtKind::Use(_) => Ok(Flow::Normal),
+            StmtKind::Use { .. } => Ok(Flow::Normal),
         }
     }
 
@@ -1126,6 +1126,36 @@ impl<'a> Interpreter<'a> {
             Builtin::UrlEncode => Value::str(&crate::net::encode(str_arg(&args[0], span)?)),
             Builtin::JsonQuote => Value::str(&crate::json::quote(str_arg(&args[0], span)?)),
             Builtin::System => Value::str(crate::ui::system_name()),
+            Builtin::ClipboardRead => Value::str(&crate::clipboard::read().map_err(runtime)?),
+            Builtin::Battery => Value::Int(crate::system::battery_level().map_err(runtime)?),
+            Builtin::OnPower => Value::Bool(crate::system::on_power().map_err(runtime)?),
+            Builtin::Online => Value::Bool(crate::system::online().map_err(runtime)?),
+            Builtin::OsVersion => Value::str(&crate::system::os_version().map_err(runtime)?),
+            Builtin::Language => Value::str(&crate::system::language().map_err(runtime)?),
+            Builtin::ComputerName => Value::str(&crate::system::computer_name().map_err(runtime)?),
+            Builtin::UserName => Value::str(&crate::system::user_name().map_err(runtime)?),
+            Builtin::ScreenWidth => Value::Int(crate::system::screen_width().map_err(runtime)?),
+            Builtin::ScreenHeight => Value::Int(crate::system::screen_height().map_err(runtime)?),
+            Builtin::Cpus => Value::Int(crate::system::cpus().map_err(runtime)?),
+            Builtin::Memory => Value::Int(crate::system::memory().map_err(runtime)?),
+            Builtin::FreeSpace => {
+                Value::Int(crate::system::free_space(str_arg(&args[0], span)?).map_err(runtime)?)
+            }
+            Builtin::Args => Value::list(
+                crate::system::args()
+                    .iter()
+                    .map(|a| Value::str(a))
+                    .collect(),
+            ),
+            Builtin::Env => Value::str(&crate::system::env(str_arg(&args[0], span)?)),
+            Builtin::Open => {
+                crate::system::open(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::ClipboardWrite => {
+                crate::clipboard::write(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
             Builtin::NetRequest | Builtin::NetStart => {
                 let headers = match &args[2] {
                     Value::Dict(d) => d

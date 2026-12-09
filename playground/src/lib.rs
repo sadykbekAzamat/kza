@@ -72,6 +72,31 @@ extern "C" {
         argument_len: usize,
     ) -> usize;
     fn kza_host_dialog_take(out: *mut u8);
+    fn kza_host_clipboard(text: *const u8, len: usize);
+    fn kza_host_system(name: *const u8, len: usize) -> usize;
+    fn kza_host_system_take(out: *mut u8);
+    fn kza_host_open(address: *const u8, len: usize);
+}
+
+/// `жүйеде_аш(адрес)`: the page opens a new tab.
+fn system_open(address: &str) {
+    // SAFETY: the page reads the address before returning.
+    unsafe { kza_host_open(address.as_ptr(), address.len()) }
+}
+
+/// `батарея_деңгейі()` and the others: the page's answer, as text.
+fn system_fact(name: &str) -> String {
+    // SAFETY: the page reads the name before returning, then writes as many bytes as it said.
+    let mut answer = vec![0u8; unsafe { kza_host_system(name.as_ptr(), name.len()) }];
+    unsafe { kza_host_system_take(answer.as_mut_ptr()) };
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// `буферге_жаз`: the page copies the text to the system's clipboard (the browser may refuse;
+/// the program keeps its own copy).
+fn clipboard_write(text: &str) {
+    // SAFETY: the page reads the text before returning.
+    unsafe { kza_host_clipboard(text.as_ptr(), text.len()) }
 }
 
 fn dialog(kind: &str, argument: &str) -> String {
@@ -209,6 +234,13 @@ fn setup() {
         });
         kza::net::set_host(kza::net::NetHost { request: http });
         kza::dialogs::set_dialog_host(kza::dialogs::DialogHost { ask: dialog });
+        kza::clipboard::set_clipboard_host(kza::clipboard::ClipboardHost {
+            write: clipboard_write,
+        });
+        kza::system::set_system_host(kza::system::SystemHost {
+            fact: system_fact,
+            open: system_open,
+        });
         kza::files::set_file_host(kza::files::FileHost {
             load: files_load,
             save: files_save,

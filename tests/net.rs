@@ -87,6 +87,10 @@ fn answer(stream: TcpStream) -> std::io::Result<()> {
     let mut extra: Vec<u8> = Vec::new();
     let content: Vec<u8> = match path {
         "/hello" => "Сәлем, әлем!".as_bytes().to_vec(),
+        "/method" => {
+            extra.extend(format!("X-Method: {method}\r\nX-Length: {length}\r\n").as_bytes());
+            "денесі".as_bytes().to_vec()
+        }
         "/json" => {
             extra.extend(b"Content-Type: application/json\r\n");
             "{\"курс\": 470.5, \"валюта\": \"USD\", \"тізім\": [1, 2]}"
@@ -142,7 +146,10 @@ fn answer(stream: TcpStream) -> std::io::Result<()> {
         )
         .as_bytes(),
     );
-    out.extend(&content);
+    // A HEAD answer says how long the body is, and sends none.
+    if method != "HEAD" {
+        out.extend(&content);
+    }
     let mut stream = stream;
     stream.write_all(&out)?;
     stream.flush()
@@ -226,12 +233,15 @@ fn requests_and_answers() {
 жаз(ұзындық(желі_сұрау("GET", сайт + "/big", {{}}, "", 60000)["дене"]));
 тұрақты т = желі_сұрау("GET", сайт + "/headers", {{}}, "")["тақырыптар"];
 жаз(т.бар_ма("X-Kza: бар\n"), т.бар_ма("X-Latin: caf?\n"), т.бар_ма("Content-Length: 2\n"));
+тұрақты бас = желі_сұрау("head", сайт + "/method", {{}}, "жіберілмейді");
+тұрақты бт = бас["тақырыптар"];
+жаз(бас["мәртебе"], "[" + бас["дене"] + "]", бт.бар_ма("X-Method: HEAD\n"), бт.бар_ма("X-Length: 0\n"), бт.бар_ма("Content-Length: 12\n"));
 тұрақты қателер: тізім<функция()> = [
     функция() {{ желі_сұрау("GET", сайт + "/slow", {{}}, "", 300); }},
     функция() {{ желі_сұрау("GET", сайт + "/latin1", {{}}, ""); }},
     функция() {{ желі_сұрау("GET", "http://127.0.0.1:1/", {{}}, ""); }},
     функция() {{ желі_сұрау("GET", "file:///etc/passwd", {{}}, ""); }},
-    функция() {{ желі_сұрау("HEAD", сайт, {{}}, ""); }},
+    функция() {{ желі_сұрау("OPTIONS", сайт, {{}}, ""); }},
     функция() {{ желі_сұрау("GET", сайт, {{"Аты": "x"}}, ""); }},
     функция() {{ желі_сұрау("GET", сайт, {{"X-A": "a\nX-B: b"}}, ""); }},
     функция() {{ желі_сұрау("GET", сайт, {{}}, "", 0); }}
@@ -258,6 +268,7 @@ fn requests_and_answers() {
          404 табылмады\n\
          500000\n\
          ақиқат ақиқат ақиқат\n\
+         200 [] ақиқат ақиқат ақиқат\n\
          желі: күту уақыты бітті\n\
          желі: жауап UTF-8 мәтін емес\n\
          желі: серверге қосылу мүмкін болмады\n\
@@ -275,20 +286,24 @@ fn requests_and_answers() {
 /// curl keeps it).
 #[test]
 fn no_curl_and_the_same_config() {
-    let source = "байқа {\n    желі_сұрау(\"PATCH\", \"https://example.kz/a?b=\\\"c\\\"\", {\"X-Tab\": \"a\\tb\"}, \"дене\", 2500);\n} ұста (е) {\n    жаз(е);\n}\n";
+    let source = "байқа {\n    желі_сұрау(\"PATCH\", \"https://example.kz/a?b=\\\"c\\\"\", {\"X-Tab\": \"a\\tb\"}, \"дене\", 2500);\n} ұста (е) {\n    жаз(е);\n}\nбайқа {\n    желі_сұрау(\"HEAD\", \"https://example.kz/\", {}, \"жіберілмейді\", 900);\n} ұста (е) {\n    жаз(е);\n}\n";
     let missing = work_dir().join("no-such-curl");
     let out = both_ways(
         "net_no_curl",
         source,
         &[("KZA_CURL", missing.to_str().unwrap())],
     );
-    assert_eq!(out, format!("{}\n", kza::net::NO_CURL));
+    assert_eq!(out, format!("{}\n", kza::net::NO_CURL).repeat(2));
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let fake = work_dir().join("fake-curl.sh");
-        std::fs::write(&fake, "#!/bin/sh\ncp \"$3\" \"$KZA_TEST_CONFIG\"\nexit 7\n").unwrap();
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ncat \"$3\" >> \"$KZA_TEST_CONFIG\"\nexit 7\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut configs = Vec::new();
         for way in ["run", "exe"] {
@@ -310,7 +325,7 @@ fn no_curl_and_the_same_config() {
             };
             assert_eq!(
                 String::from_utf8_lossy(&out.stdout),
-                "желі: серверге қосылу мүмкін болмады\n"
+                "желі: серверге қосылу мүмкін болмады\n".repeat(2)
             );
             let config = std::fs::read_to_string(&saved).unwrap();
             // The request's own directory differs from run to run.
@@ -337,6 +352,13 @@ fn no_curl_and_the_same_config() {
         assert!(configs[0].contains("request = \"PATCH\""));
         assert!(configs[0].contains("header = \"X-Tab: a\\tb\""));
         assert!(configs[0].contains("max-time = 2.500"));
+        // HEAD: curl's own `head`, no body sent.
+        let head = &configs[0][configs[0].find("max-time = 0.900").unwrap()..];
+        assert!(head.contains("\nhead\n"), "{head}");
+        assert!(
+            !head.contains("request =") && !head.contains("data-binary"),
+            "{head}"
+        );
     }
 }
 
@@ -370,6 +392,19 @@ fn the_network_library() {
 }} ұста (е) {{
     жаз(е);
 }}
+жаз(қолжетімді_ма(сайт + "/hello", 5000), қолжетімді_ма(сайт + "/status/404", 5000), қолжетімді_ма("http://127.0.0.1:1/", 5000), қолжетімді_ма(сайт + "/slow", 300));
+үшін адрес ішінде ["ftp://kza.kz", сайт + " /бос орын"] {{
+    байқа {{
+        қолжетімді_ма(адрес, 1000);
+    }} ұста (е) {{
+        жаз(е);
+    }}
+}}
+байқа {{
+    қолжетімді_ма(сайт, 0);
+}} ұста (е) {{
+    жаз(е);
+}}
 "##
     );
     let out = both_ways("net_library", &source, &[]);
@@ -382,7 +417,12 @@ fn the_network_library() {
          GET /echo?%D1%81=%D0%B0%D0%BB%D0%BC%D0%B0&q=a%20b\n\
          X-Name: Ә\n\
          желі: сервер 404 қайтарды: табылмады\n\
-         желі: күту уақыты бітті\n"
+         желі: күту уақыты бітті\n\
+         ақиқат ақиқат жалған жалған\n\
+         {}\n{}\n{}\n",
+        kza::net::BAD_URL,
+        kza::net::BAD_URL,
+        kza::net::BAD_TIMEOUT,
     );
     assert_eq!(out, expected);
 }

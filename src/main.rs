@@ -53,7 +53,11 @@ fn main() -> ExitCode {
             println!("kzrunb {}", kza::VERSION);
             0
         }
-        Some("run") => cmd_run(arg(1).unwrap_or("main.kza")),
+        Some("run") => {
+            // `kzrunb run main.kza а б`: what follows the file is the program's (аргументтер()).
+            kza::system::set_args(args.iter().skip(2).cloned().collect());
+            cmd_run(arg(1).unwrap_or("main.kza"))
+        }
         Some("check") => with_file(arg(1), "check", cmd_check),
         Some("ast") => with_file(arg(1), "ast", cmd_ast),
         Some("ir") => with_file(arg(1), "ir", cmd_ir),

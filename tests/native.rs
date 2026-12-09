@@ -313,6 +313,12 @@ fn drawing_examples_behave_the_same_without_a_window() {
              100 жабу\n",
             "Жіберілді: Айгүл Сәрсен 1 3 Жаңа мәтін\nСау болыңыз!\n",
         ),
+        (
+            // The system's answers come from KZA_SYSTEM below: the same frames everywhere.
+            "examples/zhuie.kza",
+            "3 жабу\n",
+            "Жүйе туралы: Ubuntu 24.04.1 LTS · 4 ядро\n",
+        ),
     ] {
         let path = root.join(file);
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -320,11 +326,18 @@ fn drawing_examples_behave_the_same_without_a_window() {
         fs::write(&script_path, script).unwrap();
         let script_path = script_path.to_str().unwrap();
         let data = test_data();
+        let fakes = dir.join("system.txt");
+        fs::write(
+            &fakes,
+            "батарея_деңгейі = 18\nқуатқа_қосулы_ма = жалған\nжелі_бар_ма = жалған\nжүйе_нұсқасы = Ubuntu 24.04.1 LTS\nжүйе_тілі = kk-KZ\nкомпьютер_аты = сынақ\nпайдаланушы_аты = \nэкран_ені = 1920\nэкран_биіктігі = 1080\nпроцессор_саны = 4\nжад_көлемі = 900\nбос_орын = -1\n",
+        )
+        .unwrap();
         let env = [
             ("KZA_UI_HEADLESS", script_path),
             ("KZA_UI_TRACE", "1"),
             ("KZA_SEED", "7"),
             ("KZA_DATA_HOME", data.as_str()),
+            ("KZA_SYSTEM", fakes.to_str().unwrap()),
         ];
         same_behaviour_in(&path, &format!("drawing-{name}"), "", &env);
         let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
@@ -1107,6 +1120,109 @@ fn programs_of_several_files() {
     )
     .unwrap();
     same_behaviour_at(&main, "modules_program", "");
+}
+
+/// Modules (0.9): two with a name in common, `жеке`, a module's class as a type, a parent
+/// and with `жаңа`, a static method, a module's variable, `@json` as a module, and a
+/// run-time error shown in the module's file — the same compiled.
+#[test]
+fn modules_behave_the_same_compiled() {
+    let dir = work_dir().join("named-modules");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(
+        dir.join("lib/esep.kza"),
+        "тұрақты ЕҢ_КӨП = 100;\nайнымалы шақырулар = 0;\nжеке функция тексер(х: бүтін): бүтін {\n    қайтар ең_кіші(х, ЕҢ_КӨП);\n}\nфункция қос(а: бүтін, б: бүтін): бүтін {\n    шақырулар = шақырулар + 1;\n    қайтар тексер(а + б);\n}\nсынып Санауыш {\n    сан: бүтін;\n    арттыр(): Санауыш {\n        бұл.сан = қос(бұл.сан, 1);\n        қайтар бұл;\n    }\n    ортақ жаса(бастау: бүтін): Санауыш {\n        тұрақты с = жаңа Санауыш();\n        с.сан = бастау;\n        қайтар с;\n    }\n}\nфункция бөл(а: бүтін, б: бүтін): бүтін {\n    қайтар а / б;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lib/matin.kza"),
+        "функция қос(а: мәтін, б: мәтін): мәтін { қайтар а + \" \" + б; }\n",
+    )
+    .unwrap();
+    let main = dir.join("main.kza");
+    fs::write(
+        &main,
+        "жүкте \"lib/esep.kza\" ретінде есеп;\nжүкте \"lib/matin.kza\" ретінде мәтіндер;\nжүкте \"@json\" ретінде json;\nфункция қос(а: бүтін): бүтін { қайтар а * 2; }\nжаз(есеп.қос(2, 3), есеп.қос(90, 50), мәтіндер.қос(\"сәлем\", \"әлем\"), қос(21));\nтұрақты с: есеп.Санауыш = есеп.Санауыш.жаса(7);\nс.арттыр().арттыр();\nсынып Менікі: есеп.Санауыш { }\nжаз(с.сан, жаңа Менікі().арттыр().сан, есеп.шақырулар, түрі(с), с);\nжаз(json.json_жаз(json.json_талда(\"[1, {\\\"а\\\": true}]\")));\nжаз(есеп.бөл(1, 0));\n",
+    )
+    .unwrap();
+    same_behaviour_at(&main, "named_modules", "");
+    let out = outcome(kzrunb().arg("run").arg(&main));
+    assert_eq!(
+        out.stdout,
+        "5 100 сәлем әлем 42\n9 1 5 есеп.Санауыш <есеп.Санауыш нысаны>\n[1,{\"а\":true}]\n"
+    );
+    assert!(out.stderr.contains("esep.kza:23:"), "{}", out.stderr);
+}
+
+/// Modules in modules (0.9): one loaded by two files under two names (one variable), a
+/// class whose parent and interface come from another module, a closure over a module's
+/// variable, a file loaded into a module with a `жеке` helper, the order modules run in; and
+/// `@терезе` as a module, without a window — the same compiled.
+#[test]
+fn nested_modules_behave_the_same_compiled() {
+    let dir = work_dir().join("nested-modules");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    for (name, text) in [
+        (
+            "lib/b.kza",
+            "жаз(\"B жүктелді\");\nайнымалы санауыш = 0;\nинтерфейс Атты {\n    аты(): мәтін;\n}\nсынып Негіз: Атты {\n    аты(): мәтін { қайтар \"негіз\"; }\n    толық(): мәтін { қайтар \"[\" + бұл.аты() + \"]\"; }\n}\nфункция жасау(): функция(): бүтін {\n    қайтар функция(): бүтін {\n        санауыш = санауыш + 1;\n        қайтар санауыш;\n    };\n}\n",
+        ),
+        (
+            "lib/a_helper.kza",
+            "жеке функция ішкі(х: бүтін): бүтін { қайтар х * 100; }\nфункция көмек(х: бүтін): бүтін { қайтар ішкі(х) + 1; }\n",
+        ),
+        (
+            "lib/a.kza",
+            "жүкте \"b.kza\" ретінде б;\nжүкте \"a_helper.kza\";\nжаз(\"A жүктелді\");\nсынып Бала: б.Негіз {\n    аты(): мәтін { қайтар \"бала\"; }\n}\nфункция жаңасы(): б.Негіз { қайтар жаңа Бала(); }\nфункция атын_ал(х: б.Атты): мәтін { қайтар х.аты(); }\n",
+        ),
+        (
+            "main.kza",
+            "жүкте \"lib/a.kza\" ретінде а;\nжүкте \"lib/b.kza\" ретінде бб;\nжаз(\"main\");\nтұрақты н: бб.Негіз = а.жаңасы();\nжаз(н.толық(), а.атын_ал(н), түрі(н), а.көмек(2));\nтұрақты ф = бб.жасау();\nжаз(ф(), ф(), бб.санауыш);\nтұрақты тізбе: тізім<бб.Атты> = [н, жаңа бб.Негіз()];\nүшін т ішінде тізбе {\n    жаз(т.аты());\n}\n",
+        ),
+        (
+            "window.kza",
+            "жүкте \"@терезе\" ретінде т;\nтұрақты қ = жаңа т.Қосымша(\"Модуль\", 200, 100);\nтұрақты ө = жаңа т.Өріс(\"атыңыз\");\nө.өзгергенде = функция(м: мәтін) { жаз(\"өріс:\", м); };\nқ.қос(ө);\nқ.іске_қос();\nжаз(\"бітті\", түрі(ө));\n",
+        ),
+    ] {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    let main = dir.join("main.kza");
+    same_behaviour_at(&main, "nested_modules", "");
+    let out = outcome(kzrunb().arg("run").arg(&main));
+    assert_eq!(
+        out.stdout, "B жүктелді\nA жүктелді\nmain\n[бала] бала а.Бала 201\n1 2 2\nбала\nнегіз\n",
+        "{}",
+        out.stderr
+    );
+    let script = dir.join("script.txt");
+    fs::write(
+        &script,
+        "2 тінтуір 100 34\n2 басу\n3 жіберу\n4 мәтін Сәлем\n",
+    )
+    .unwrap();
+    let window = dir.join("window.kza");
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    same_behaviour_in(&window, "module_window", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&window).envs(env));
+    assert_eq!(out.stdout, "өріс: Сәлем\nбітті т.Өріс\n", "{}", out.stderr);
+}
+
+/// The example project of several files (`examples/dukan`, 0.9): modules, a module that
+/// loads another, `жеке` helpers, an error thrown in a module and caught in `main.kza`.
+#[test]
+fn shop_example_runs_the_same_compiled() {
+    let main = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/dukan/main.kza");
+    same_behaviour_at(&main, "dukan", "");
+    let out = outcome(kzrunb().arg("run").arg(&main));
+    assert_eq!(
+        out.stdout,
+        "--------- ЧЕК ---------\nНан x2 .......... 500\nСүт x1 .......... 480\nАлма x10 ....... 1200\nЖеңілдік ....... -218\nТөлеу .......... 1962\nТауар түрі: 3 · төлем: 1962 теңге\nҚате: тауардың бағасы мен саны теріс болмайды\n",
+        "{}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -2249,7 +2365,7 @@ const NOTES_SCRIPT: &str = "\
 
 /// The widgets of 0.8 in `@терезе`, by the keyboard and the mouse, without a window:
 /// `МәтінАлаңы` (Home, Backspace joining lines, Enter splitting one, Ctrl+Home, a selection
-/// over two lines replaced by typing, Delete, End, Ctrl+A), `Ауыстырғыш` (Space, ↑ and ↓
+/// over two lines replaced by typing, Delete, End, ⌘/Ctrl+A), `Ауыстырғыш` (Space, ↑ and ↓
 /// round the group), `ТүсетінТізім` (↓, Enter opening it, ↓ and Enter choosing, Esc), `Қойындылар`
 /// (→, ←), a context menu (Esc, a click outside, an item) and a question (Esc, Tab to «Жоқ»,
 /// «Иә»). Interpreter = executable.
@@ -2341,9 +2457,9 @@ const WIDGETS_SCRIPT: &str = "\
 12 перне жою\n\
 13 перне соңы\n\
 14 перне жою\n\
-15 перне_басу ctrl\n\
+15 перне_басу пәрмен\n\
 15 перне a\n\
-16 перне_жіберу ctrl\n\
+16 перне_жіберу пәрмен\n\
 17 перне өшіру\n\
 18 мәтін сәлем\n\
 19 перне tab\n\
@@ -2831,6 +2947,361 @@ fn file_dialogs_behave_the_same_compiled() {
             none.stderr
         );
     }
+}
+
+/// The clipboard (0.9): text with line breaks, `\\` and NUL, a caught error, then a window
+/// whose script copies text in «another program» (`буфер`).
+const CLIPBOARD_PROGRAM: &str = r#"жаз("[" + буферден_оқы() + "]");
+буферге_жаз("бір\nекі\\үш");
+жаз(буферден_оқы());
+буферге_жаз("нөл\0бар");
+жаз(ұзындық(буферден_оқы()));
+байқа {
+    буферге_жаз(мәтінге(42));
+    жаз(буферден_оқы() + "!");
+} ұста (қате) {
+    жаз("қате:", қате);
+}
+терезе(120, 40, "Буфер");
+айнымалы кадрлар = 0;
+әзірге терезе_ашық_па() {
+    кадр();
+    кадрлар = кадрлар + 1;
+    тұрақты м = буферден_оқы();
+    егер м != "42" {
+        жаз(кадрлар, м);
+        буферге_жаз("42");
+    }
+}
+"#;
+
+/// The clipboard without a window: the program's own (tests never touch the user's), the same
+/// interpreted and compiled, with `KZA_UI_TRACE` showing each write.
+#[test]
+fn clipboard_behaves_the_same_compiled() {
+    let dir = work_dir().join("clipboard");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clipboard.kza");
+    fs::write(&path, CLIPBOARD_PROGRAM).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(
+        &script,
+        "2 буфер Сәлем\\nәлем 🙂\n3 буфер 42\n5 буфер  # nothing: a picture was copied\n",
+    )
+    .unwrap();
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+        // Should anything miss the program's own clipboard on macOS: not the user's.
+        ("KZA_CLIPBOARD_NAME", "kz.kza.test"),
+    ];
+    same_behaviour_in(&path, "clipboard-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(
+        out.stdout, "[]\nбір\nекі\\үш\n6\n42!\n2 Сәлем\nәлем 🙂\n5 \n",
+        "{}",
+        out.stderr
+    );
+    let writes: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("буфер "))
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            "буфер бір\\nекі\\\\үш",
+            "буфер нөлбар",
+            "буфер 42",
+            "буфер 42",
+            "буфер 42"
+        ]
+    );
+    // Linux without an X server: an error that `байқа` catches.
+    #[cfg(target_os = "linux")]
+    {
+        let source = dir.join("unavailable.kza");
+        fs::write(
+            &source,
+            "байқа { буферге_жаз(\"а\"); } ұста (қ) { жаз(қ); }\nбайқа { жаз(буферден_оқы()); } ұста (қ) { жаз(қ); }\n",
+        )
+        .unwrap();
+        let nobody = work_dir().join("nobody:0");
+        let env = [("DISPLAY", nobody.to_str().unwrap())];
+        same_behaviour_in(&source, "clipboard-unavailable-exe", "", &env);
+        let out = outcome(kzrunb().arg("run").arg(&source).envs(env));
+        assert_eq!(
+            out.stdout,
+            "алмасу буфері ашылмады: X сервері жоқ (DISPLAY)\n".repeat(2)
+        );
+    }
+}
+
+/// `@терезе` with the clipboard (0.9): ⌘/Ctrl (`"пәрмен"`) + A, C, X, V, Z in `Өріс` and
+/// `МәтінАлаңы`, text another program copied, the right-click menu («Қою» into an `Өріс`
+/// joins the lines).
+const WIDGET_CLIPBOARD_PROGRAM: &str = r#"жүкте "@терезе";
+
+тұрақты қ = жаңа Қосымша("Буфер", 400, 300);
+тұрақты ө = жаңа Өріс("Атыңыз");
+тұрақты а = жаңа МәтінАлаңы();
+а.көрінетін = 4;
+ө.өзгергенде = функция(м: мәтін) { жаз("өріс:", м); };
+а.өзгергенде = функция(м: мәтін) { жаз("алаң:", м.бөл("\n").біріктір("|")); };
+қ.қос(ө).қос(а);
+қ.іске_қос();
+жаз("соңы:", ө.мәтіні, "/", а.мәтіні().бөл("\n").біріктір("|"));
+"#;
+
+/// The script: the field is at (16, 16), the text area at (16, 62).
+const WIDGET_CLIPBOARD_SCRIPT: &str = "2 тінтуір 100 34\n2 басу\n3 жіберу\n4 мәтін Сәлем әлем
+5 перне_басу пәрмен\n5 перне a\n6 перне c\n7 перне_жіберу пәрмен
+8 тінтуір 100 110\n8 басу\n9 жіберу\n10 мәтін бір\n11 перне енгізу
+12 перне_басу пәрмен\n12 перне v\n13 перне_жіберу пәрмен
+14 буфер екі\\nжол\n14 перне_басу пәрмен\n14 перне v\n15 перне z\n16 перне_жіберу пәрмен
+17 тінтуір 100 34\n17 оң_басу\n18 перне төмен\n19 перне төмен\n20 перне төмен\n21 перне енгізу
+22 перне_басу пәрмен\n22 перне z\n23 перне_жіберу пәрмен
+24 тінтуір 100 110\n24 басу\n25 жіберу
+26 перне_басу пәрмен\n26 перне a\n27 перне x\n28 перне_жіберу пәрмен
+29 перне_басу пәрмен\n29 перне z\n30 перне_жіберу пәрмен\n";
+
+#[test]
+fn widgets_use_the_clipboard_the_same_compiled() {
+    let dir = work_dir().join("widget-clipboard");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("widgets.kza");
+    fs::write(&path, WIDGET_CLIPBOARD_PROGRAM).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, WIDGET_CLIPBOARD_SCRIPT).unwrap();
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+        ("KZA_CLIPBOARD_NAME", "kz.kza.test"),
+    ];
+    same_behaviour_in(&path, "widget-clipboard-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(
+        out.stdout,
+        "өріс: Сәлем әлем\nалаң: бір\nалаң: бір|\nалаң: бір|Сәлем әлем\nалаң: бір|Сәлем әлемекі|жол\nалаң: бір|Сәлем әлем\nөріс: екі жол\nөріс: Сәлем әлем\nалаң: \nалаң: бір|Сәлем әлем\nсоңы: Сәлем әлем / бір|Сәлем әлем\n",
+        "{}",
+        out.stderr
+    );
+    let writes: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("буфер "))
+        .collect();
+    assert_eq!(writes, ["буфер Сәлем әлем", "буфер бір\\nСәлем әлем"]);
+}
+
+/// The system (0.9): answers given by `KZA_SYSTEM` (tests), a file with a bad line or value
+/// (the same errors), and this computer's own answers — the same interpreted and compiled.
+#[test]
+fn system_facts_behave_the_same_compiled() {
+    let dir = work_dir().join("system");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("system.kza");
+    fs::write(
+        &path,
+        "жаз(батарея_деңгейі(), қуатқа_қосулы_ма(), желі_бар_ма());\nжаз(жүйе_нұсқасы(), \"/\", жүйе_тілі());\nжаз(компьютер_аты(), \"/\", пайдаланушы_аты());\nжаз(экран_ені(), экран_биіктігі(), процессор_саны(), жад_көлемі(), бос_орын(\".\"));\nбайқа { жаз(бос_орын(\"жоқ-бума/жоқ\")); } ұста (қ) { жаз(қ); }\n",
+    )
+    .unwrap();
+    let fakes = dir.join("fakes.txt");
+    fs::write(
+        &fakes,
+        "# сынақ\nбатарея_деңгейі = 57\nқуатқа_қосулы_ма = жалған\nжелі_бар_ма=ақиқат\nжүйе_нұсқасы = Ubuntu 24.04.1 LTS # түсініктеме\nжүйе_тілі = kk-KZ\nбатарея_деңгейі = 58\nкомпьютер_аты = Сынақ-ПК\nпайдаланушы_аты = Әлия\nэкран_ені = 1440\nэкран_биіктігі = 900\nпроцессор_саны = 8\nжад_көлемі = 16384\nбос_орын = 51200\n",
+    )
+    .unwrap();
+    let env = [("KZA_SYSTEM", fakes.to_str().unwrap())];
+    same_behaviour_in(&path, "system-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(
+        out.stdout,
+        "58 жалған ақиқат\nUbuntu 24.04.1 LTS / kk-KZ\nСынақ-ПК / Әлия\n1440 900 8 16384 51200\n\"жоқ-бума/жоқ\" жоқ\n",
+        "{}",
+        out.stderr
+    );
+
+    for (text, words) in [
+        (
+            "батарея = 5\n",
+            "KZA_SYSTEM 1: жол «атауы = мәні» емес не атауы белгісіз",
+        ),
+        (
+            "\nбатарея_деңгейі = көп\n",
+            "KZA_SYSTEM: батарея_деңгейі — бүтін сан керек",
+        ),
+        (
+            "қуатқа_қосулы_ма = иә\nбатарея_деңгейі = 1\n",
+            "KZA_SYSTEM: қуатқа_қосулы_ма — ақиқат не жалған керек",
+        ),
+        (
+            "экран_ені = кең\nкомпьютер_аты = ПК\n",
+            "KZA_SYSTEM: экран_ені — бүтін сан керек",
+        ),
+    ] {
+        let bad = dir.join("bad.txt");
+        fs::write(&bad, text).unwrap();
+        let env = [("KZA_SYSTEM", bad.to_str().unwrap())];
+        same_behaviour_in(&path, "system-bad-exe", "", &env);
+        let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+        assert!(out.stderr.contains(words), "{text}: {}", out.stderr);
+    }
+    let missing = dir.join("no-such-file.txt");
+    let env = [("KZA_SYSTEM", missing.to_str().unwrap())];
+    same_behaviour_in(&path, "system-missing-exe", "", &env);
+
+    // This computer's answers: the same both ways (the battery only within its range: it may
+    // change between the runs).
+    let real = dir.join("real.kza");
+    fs::write(
+        &real,
+        "тұрақты б = батарея_деңгейі();\nжаз(б >= -1 және б <= 100, желі_бар_ма() == желі_бар_ма());\nжаз(жүйе_нұсқасы(), \"/\", жүйе_тілі());\nжаз(экран_ені() >= 0, экран_биіктігі() >= 0, процессор_саны() >= 1, жад_көлемі() > 0, бос_орын(\".\") >= 0);\nжаз(компьютер_аты(), \"/\", пайдаланушы_аты(), \"/\", экран_ені(), экран_биіктігі(), процессор_саны(), жад_көлемі());\n",
+    )
+    .unwrap();
+    same_behaviour_at(&real, "system-real-exe", "");
+    let out = outcome(kzrunb().arg("run").arg(&real));
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines[0], "ақиқат ақиқат", "{}", out.stderr);
+    assert_eq!(
+        lines[2], "ақиқат ақиқат ақиқат ақиқат ақиқат",
+        "{}",
+        out.stderr
+    );
+    let facts: Vec<&str> = lines[3].split(" / ").collect();
+    assert_eq!(facts.len(), 3, "{}", lines[3]);
+    assert!(!facts[1].is_empty(), "the user's name");
+    if cfg!(target_os = "macos") {
+        // The logical processors, as std counts them here.
+        let cpus = std::thread::available_parallelism().unwrap().get();
+        assert!(
+            facts[2].split(' ').nth(2) == Some(&cpus.to_string()),
+            "{}",
+            facts[2]
+        );
+    }
+    // The free space, which other programs change between the runs: within 256 MB.
+    let free = dir.join("free.kza");
+    fs::write(&free, "жаз(бос_орын(\".\"));\n").unwrap();
+    if let Some(exe) = build(&free, "system-free-exe") {
+        let mb = |out: Outcome| -> i64 { out.stdout.trim().parse().expect(&out.stderr) };
+        let interpreted = mb(outcome(kzrunb().arg("run").arg(&free)));
+        let compiled = mb(outcome(&mut native(&exe)));
+        assert!(
+            interpreted >= 0 && (interpreted - compiled).abs() <= 256,
+            "{interpreted} {compiled}"
+        );
+    }
+    let expected = if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(windows) {
+        "Windows"
+    } else {
+        ""
+    };
+    assert!(
+        lines[1].starts_with(expected) && !lines[1].starts_with(" /"),
+        "{}",
+        lines[1]
+    );
+}
+
+/// `аргументтер()`, `орта_айнымалысы`, `жүйеде_аш` (0.9): the same interpreted
+/// (`kzrunb run p.kza а б`) and compiled (`./p а б`); opening checks what it opens, never
+/// opens anything without a window (`KZA_UI_HEADLESS`, traced), and opens with
+/// `KZA_OPEN_PROGRAM` when it is set.
+#[test]
+fn arguments_variables_and_opening_behave_the_same_compiled() {
+    let dir = work_dir().join("arguments");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("args.kza");
+    fs::write(dir.join("бағдарлама.exe"), "").unwrap();
+    fs::write(dir.join("хат.txt"), "сәлем").unwrap();
+    let d = dir.to_str().unwrap().replace('\\', "/");
+    fs::write(
+        &path,
+        format!(
+            "жаз(аргументтер(), ұзындық(аргументтер()));\nжаз(\"[\" + орта_айнымалысы(\"KZA_TEST_VAR\") + \"]\", \"[\" + орта_айнымалысы(\"KZA_ЖОҚ_АЙНЫМАЛЫ\") + \"]\", \"[\" + орта_айнымалысы(\"a=b\") + \"]\");\nжүйеде_аш(\"https://kza.kz/сабақ?а=1\");\nжүйеде_аш(\"{d}/хат.txt\");\nжүйеде_аш(\"{d}\");\nүшін нәрсе ішінде [\"{d}/жоқ.txt\", \"ftp://kza.kz\", \"{d}/бағдарлама.exe\"] {{\n    байқа {{ жүйеде_аш(нәрсе); }} ұста (қ) {{ жаз(қ); }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let script = dir.join("none.txt");
+    fs::write(&script, "").unwrap();
+    let args = ["бір", "екі үш", "--төрт"];
+    let env = [
+        ("KZA_TEST_VAR", "сәлем, әлем"),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    let interpreted = outcome(kzrunb().arg("run").arg(&path).args(args).envs(env));
+    let expected = format!(
+        "[\"бір\", \"екі үш\", \"--төрт\"] 3\n[сәлем, әлем] [] []\n'{d}/жоқ.txt' ашылмады: тек http:// не https:// адрес, бар файл не бума ашылады\n'ftp://kza.kz' ашылмады: тек http:// не https:// адрес, бар файл не бума ашылады\n'{d}/бағдарлама.exe' ашылмады: бағдарламаны іске қосуға болмайды\n"
+    );
+    assert_eq!(interpreted.stdout, expected, "{}", interpreted.stderr);
+    assert_eq!(
+        interpreted.stderr,
+        format!("ашу https://kza.kz/сабақ?а=1\nашу {d}/хат.txt\nашу {d}\n")
+    );
+    let Some(exe) = build(&path, "args-exe") else {
+        return;
+    };
+    let native = outcome(native(&exe).args(args).envs(env));
+    assert_eq!(native, interpreted);
+
+    // Opening with a program of the tests' own: what it was given, both ways.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let opener = dir.join("opener.sh");
+        fs::write(
+            &opener,
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$OPEN_LOG\"\ncase \"$1\" in *.txt) exit 0 ;; https*) exit 0 ;; *) exit 3 ;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+        let log = dir.join("open.log");
+        let _ = fs::remove_file(&log);
+        let program = dir.join("open.kza");
+        fs::write(
+            &program,
+            format!("жүйеде_аш(\"https://kza.kz\");\nжүйеде_аш(\"{d}/хат.txt\");\nбайқа {{ жүйеде_аш(\"{d}\"); }} ұста (қ) {{ жаз(қ); }}\n"),
+        )
+        .unwrap();
+        let env = [
+            ("KZA_OPEN_PROGRAM", opener.to_str().unwrap()),
+            ("OPEN_LOG", log.to_str().unwrap()),
+        ];
+        same_behaviour_in(&program, "open-exe", "", &env);
+        let out = outcome(kzrunb().arg("run").arg(&program).envs(env));
+        assert_eq!(out.stdout, format!("'{d}' ашылмады\n"));
+        let opened = fs::read_to_string(&log).unwrap();
+        // Three runs: interpreted and compiled by same_behaviour_in, then the checked one.
+        let once = format!("https://kza.kz\n{d}/хат.txt\n{d}\n");
+        assert_eq!(opened, once.repeat(3));
+    }
+}
+
+/// The system's clipboard on macOS, for `KZA_UI_REAL=1`: a pasteboard of the test's own
+/// (`KZA_CLIPBOARD_NAME`), so the user's stays as it was; interpreted (the window's thread
+/// reads it) and compiled.
+#[test]
+fn real_clipboard_behaves_the_same_compiled() {
+    if !cfg!(target_os = "macos") || env::var_os("KZA_UI_REAL").is_none() {
+        eprintln!("skipped: the real clipboard needs KZA_UI_REAL=1 on macOS");
+        return;
+    }
+    let dir = work_dir().join("real-clipboard");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clipboard.kza");
+    fs::write(
+        &path,
+        "буферге_жаз(\"Сәлем,\\nәлем! 🙂\\r\\nсоңы\");\nжаз(буферден_оқы());\nбуферге_жаз(\"\");\nжаз(\"[\" + буферден_оқы() + \"]\");\n",
+    )
+    .unwrap();
+    let env = [("KZA_CLIPBOARD_NAME", "kz.kza.test")];
+    same_behaviour_in(&path, "real-clipboard-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(out.stdout, "Сәлем,\nәлем! 🙂\nсоңы\n[]\n", "{}", out.stderr);
 }
 
 /// Real file dialogs on macOS, for `KZA_UI_REAL=1`: each panel opens, closes by itself

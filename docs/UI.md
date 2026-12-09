@@ -1,6 +1,7 @@
 # KZA graphics and UI — design (KZA 0.7)
 
-Status: implemented in 0.7.0 and extended for desktop applications in 0.8.0 (December 2026);
+Status: implemented in 0.7.0, extended for desktop applications in 0.8.0 and with the
+clipboard in 0.9.0 (December 2026);
 this document describes how. The Kazakh names may still change before 1.0.
 
 KZA programs today write text to a console. 0.7 lets them open a window, draw, read the mouse
@@ -129,10 +130,42 @@ not change.
 Keys are named in Kazakh or English: `"сол"`/`"left"`, `"оң"`/`"right"`, `"жоғары"`/`"up"`,
 `"төмен"`/`"down"`, `"бос орын"`/`"space"`, `"енгізу"`/`"enter"`, `"шығу"`/`"escape"`,
 `"өшіру"`/`"backspace"`, `"жою"`/`"delete"`, `"басы"`/`"home"`, `"соңы"`/`"end"`,
-`"бет жоғары"`/`"pageup"`, `"бет төмен"`/`"pagedown"` (0.8), `"tab"`, `"shift"`, `"ctrl"`, letters `"a"`–`"z"`
+`"бет жоғары"`/`"pageup"`, `"бет төмен"`/`"pagedown"` (0.8), `"tab"`, `"shift"`, `"ctrl"`, `"пәрмен"`/`"cmd"` (0.9), letters `"a"`–`"z"`
 (the key's place on a Latin keyboard) and digits `"0"`–`"9"`. An unknown name is an error.
 
 On a touch screen (the playground on a phone) a finger is the mouse.
+
+### Clipboard (0.9)
+
+| Function | Answer |
+|---|---|
+| `буферден_оқы(): мәтін` | The text on the system's clipboard; `""` when it holds none (a picture, files, nothing). |
+| `буферге_жаз(мәтін: мәтін)` | Puts the text on the clipboard, in place of what was there. |
+
+Text only, with or without a window (a console program can copy too). Lines end in `\n`:
+`\r\n` and `\r` read from the clipboard become `\n`, and on Windows `\n` is written as
+`\r\n`. A NUL character is left out. When the clipboard cannot be used, the error is in Kazakh
+and `байқа` catches it: another program keeps it open (Windows), the system refused the text,
+or there is no X server (Linux).
+
+The key **`"пәрмен"`** (also `"cmd"`) is the one shortcuts are made with: ⌘ on macOS, Ctrl on
+Windows and Linux. `перне_басулы("пәрмен")` and `перне_басылды("c")` are a copy everywhere;
+`"ctrl"` stays the Control key (on macOS too). A key pressed with ⌘ on macOS goes up with ⌘
+(macOS keeps its own release). Typed text never comes with Ctrl or ⌘ held — the systems give
+none (AltGr, which is Ctrl+Alt on Windows, still types) — so widgets need not check.
+
+How each system does it (`src/clipboard.rs`; the C runtime the same):
+
+| Where | How |
+|---|---|
+| macOS | `NSPasteboard` through the Objective-C runtime (`generalPasteboard`, `stringForType:` / `clearContents` + `setString:forType:` with `public.utf8-plain-text`), with `dlopen` like the window. `kzrunb run` asks the window's (main) thread; it works from any thread as well. |
+| Windows | `OpenClipboard(NULL)` — no owner window, so the system never sends the program a message and a busy program never holds up another one — then `GetClipboardData(CF_UNICODETEXT)` or `EmptyClipboard` + `SetClipboardData` with `GlobalAlloc` memory; another program keeping the clipboard open is waited for up to 200 ms. The C runtime finds the functions with `GetProcAddress`, so console programs link nothing new. |
+| Linux (X11) | **Done (27.3).** The `CLIPBOARD` selection over a connection of its own (not the window's) with a hidden `InputOnly` window, served by a thread of its own (`src/ui/x11_clip.rs`; in C a pthread that touches only `malloc`'d memory). Reading: what the program owns comes back at once; otherwise `ConvertSelection` to `UTF8_STRING` (refused: `STRING`, Latin-1), then the property, also in pieces (`INCR`); no answer within a second gives `""`. Writing: `SetSelectionOwner`, then the thread answers other programs' `SelectionRequest` for `TARGETS`, `UTF8_STRING`, `TEXT`, `text/plain;charset=utf-8` and `STRING` (`?` for what Latin-1 lacks) until another program takes the clipboard (`SelectionClear`). A text longer than one request (about 256 KB on most servers) is an error, `мәтін алмасу буфері үшін тым ұзын`: it is never sent in pieces. As with every X11 program without a clipboard manager, the text goes when the program ends. No X server: `алмасу буфері ашылмады: X сервері жоқ (DISPLAY)`. On macOS `KZA_UI_X11=1` uses it too. The connection's basics (`DISPLAY`, the cookie) are shared with windows (`runtime/kza_x11.c`). |
+| Playground | **Done (27.5).** The worker cannot reach the clipboard, so the program has its own: `буферге_жаз` keeps the text and the page copies it to the system's clipboard (`kza_host_clipboard` → `navigator.clipboard.writeText`; the browser may refuse, Safari outside a key press). When the user pastes (⌘V on a Mac, Ctrl+V elsewhere, over the window) the page holds the key back until the browser's `paste` event, sends its text as a `буфер` line (`\n`, `\\`, `\#`), then the key — `буферден_оқы()` gives the text in that frame; a browser that fires no `paste` on the canvas gets the key alone. The page sends `cmd` for its command key (⌘ / Ctrl), so `"пәрмен"` works as on the desktop. Text copied in another program reaches a KZA program only by pasting. |
+
+`@терезе` (27.4): ⌘/Ctrl + C, X, V and A in `Өріс` and `МәтінАлаңы` (pasting several lines
+into an `Өріс` joins them into one), and a right-click menu: «Қиып алу», «Көшіру», «Қою»,
+«Барлығын белгілеу».
 
 ## Level 2: widgets
 
@@ -144,14 +177,14 @@ library built into `kzrunb` and the playground). It builds on level 1:
 | `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme (`.қараңғы()`), focus and main loop (`.іске_қос()`, `.жап()`); `.қос(элемент)` adds to its column. |
 | `Жазу(мәтіні)` | A label: `өлшемі`, `қалың`, `оңға` (right-aligned), `түсі`; lines by `\n`. |
 | `Батырма(мәтіні, басқанда)` | A button; `басқанда` is a function called on a click, Enter or Space; `негізгі` colours it. |
-| `Өріс(кеңес)` | A one-line text field: typing in any layout, a cursor (click, ←/→), Backspace, Delete; `өзгергенде(мәтін)`, `енгізгенде(мәтін)` (Enter), `.орнат(мәтін)`. |
+| `Өріс(кеңес)` | A one-line text field: typing in any layout, a cursor (click, ←/→, Home/End), Backspace, Delete; `өзгергенде(мәтін)`, `енгізгенде(мәтін)` (Enter), `.орнат(мәтін)`. 0.9: a selection (dragging, Shift, ⌘/Ctrl+A; `.белгіленгені()`), ⌘/Ctrl + C, X, V (several lines are pasted as one, joined by spaces) and Z (undo, the last 100 changes; `.орнат` forgets them), a right-click menu «Қиып алу», «Көшіру», «Қою», «Барлығын белгілеу» (a program can set `.мәзірі` to its own). |
 | `Құсбелгі(мәтіні, мәні)` | A check box; `өзгергенде(логикалық)`. |
 | `Жүгірткі(ең_кіші, ең_үлкен, мәні)` | A slider (drag, ←/→); `қадам`, `өзгергенде(бөлшек)`. |
 | `ТаңдауТізімі(тізім)` | A list to choose from (click, ↑/↓, Page Up/Down, Home/End, the wheel, its scroll bar when the rows do not fit); `таңдалғаны`, `таңдалғанда(бүтін)`, `көрінетін` rows. |
 | `АйналмаАймақ(ішкі)` | A scroll area: the element inside (a `Баған`, say) keeps its own size, the area shows part of it (`көрінетін_биіктігі`, 200) with a scroll bar. The wheel, the bar, and — when the area has the focus — ↑/↓, Page Up/Down, Space, Home/End scroll it; `көлденең = ақиқат` scrolls sideways too (Shift + wheel, ←/→, `көрінетін_ені`); Tab to an element inside brings it into view; `жиегі`; its bars are `тік` and `жатық`. |
 | `АйналдыруЖолағы(көлденең)` | A scroll bar: `мәні` (0 … `толығы` − `көрінетіні`), drag the thumb, click the track for a page, the wheel (`қадам`); `өзгергенде(бөлшек)`. It does not take the focus. |
 | `Ауыстырғыш(мәтіні, тобы)`, `АуыстырғышТобы()` | Radio buttons: one of a group (`тобы.таңдалғаны`, `тобы.таңда(і)`, `тобы.өзгергенде(бүтін)`); a click or Space chooses, ↑/↓ (←/→) choose the neighbour and move the focus to it. |
-| `МәтінАлаңы()` | Several lines of text: `.мәтіні()`, `.орнат(мәтін)`, `.белгіленгені()`, `өзгергенде(мәтін)`, `бос_мәтіні`, `көрінетін` lines. A cursor by the mouse and the arrows, Home/End (Ctrl: the whole text), Page Up/Down; a selection by dragging or Shift, Ctrl+A; Enter, Backspace and Delete join and split lines; typing replaces the selection; the wheel scrolls; the cursor stays in view. No clipboard yet. |
+| `МәтінАлаңы()` | Several lines of text: `.мәтіні()`, `.орнат(мәтін)`, `.белгіленгені()`, `өзгергенде(мәтін)`, `бос_мәтіні`, `көрінетін` lines. A cursor by the mouse and the arrows, Home/End (Ctrl: the whole text), Page Up/Down; a selection by dragging or Shift, ⌘/Ctrl+A; Enter, Backspace and Delete join and split lines; typing replaces the selection; the wheel scrolls; the cursor stays in view. 0.9: ⌘/Ctrl + C, X, V, Z (undo, the last 100 changes) and the same right-click menu as `Өріс`. |
 | `ТүсетінТізім(тізім)` | A drop-down list: the chosen item, a click (or Enter/Space) opens the list over everything (eight rows, a scroll bar beyond), ↑/↓ change it while closed; `таңдалғаны`, `таңдалғанда(бүтін)`, `бос_мәтіні`. |
 | `Қойындылар()` | Tabs: `.қос(атауы, элемент)`, a click or ←/→ on the focused titles; `таңдалғаны`, `ауысқанда(бүтін)`. Only the open page takes part (focus, the mouse). |
 | `Үдеріс()` | A progress bar: `мәні` 0 … 1; `мәтіні_бар` adds the percentage. |
@@ -290,10 +323,19 @@ events into the same events. The REPL and other users of the library get no wind
   8 перне_басу сол        # a key held down…
   9 перне_жіберу сол      # …and let go
   20 жабу                 # the user closes the window
+  21 буфер бір\nекі       # another program copies text (0.9; `\n` a line break, `\\` a `\`)
   ```
 
   `KZA_UI_TRACE=1` prints `кадр <n> <hash>` (FNV-1a of the frame) to standard error after
   each frame; `KZA_UI_DUMP=<dir>` writes frames as `.ppm`.
+- **Clipboard (0.9):** with `KZA_UI_HEADLESS` the clipboard is the program's own, in memory —
+  tests never touch the user's. A script's `буфер` puts text there as another program would,
+  and `KZA_UI_TRACE` prints each `буферге_жаз` (`буфер бір\nекі`). The system's clipboard is
+  checked by `KZA_UI_REAL=1 cargo test real_clipboard`: on macOS on a pasteboard of the test's
+  own (`KZA_CLIPBOARD_NAME`, which every clipboard test sets); on Windows the user's text is
+  put back after. X11: `tests/x11.rs` has a stand-in server with selections — «another
+  program» gives text (also with INCR), asks the program for `TARGETS`, `UTF8_STRING`, `STRING`
+  and a target nobody has, then takes the clipboard back — interpreted and compiled.
 - **Interpreter = executable:** `tests/native.rs` runs UI programs both ways headless and
   compares the output, the frame hashes and the exit code, as for console programs.
 - **File dialogs (0.8):** `файл_ашу_терезесі`, `файл_сақтау_терезесі`, `бума_таңдау_терезесі`

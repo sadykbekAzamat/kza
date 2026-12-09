@@ -21,9 +21,18 @@ export function version(module) {
  * the pixels per point (0: no window); `frame(rgba, width, height, wait)` shows the picture
  * (a Uint8ClampedArray, copied) and returns the next frame's input as event lines (see
  * src/lib.rs); `close()`; `act(words)` — `атауы <title>`, `кішірейт`, … (see session.rs).
+ *
+ * `clipboard(text)`: what the program put on its clipboard (`буферге_жаз`), for the page to
+ * copy; text the user pastes comes as a `буфер` input line.
+ *
+ * `system(name)`: the answer of `батарея_деңгейі()`, `желі_бар_ма()`, `жүйе_тілі()`,
+ * `экран_ені()`, `процессор_саны()`, `жад_көлемі()` (MB) … as text (`"57"`, `"ақиқат"`,
+ * `"kk-KZ"`); `""` when the browser does not say. `system.open(address)`:
+ * `жүйеде_аш` — the page opens a new tab.
  */
-function instantiate(module, write, now, sleep, ui, http = null, files = null, dialog = null) {
+function instantiate(module, write, now, sleep, ui, http = null, files = null, dialog = null, clipboard = null, system = null) {
   let memory;
+  let fact = new Uint8Array(0);
   let answer = new Uint8Array(0);
   let kept = new Uint8Array(0);
   let chosen = new Uint8Array(0);
@@ -78,6 +87,20 @@ function instantiate(module, write, now, sleep, ui, http = null, files = null, d
       kza_host_dialog_take(outPtr) {
         new Uint8Array(memory.buffer, outPtr, chosen.length).set(chosen);
       },
+      kza_host_system(namePtr, nameLen) {
+        const name = new TextDecoder().decode(new Uint8Array(memory.buffer, namePtr, nameLen));
+        fact = encoder.encode(system ? String(system(name) ?? '') : '');
+        return fact.length;
+      },
+      kza_host_system_take(outPtr) {
+        new Uint8Array(memory.buffer, outPtr, fact.length).set(fact);
+      },
+      kza_host_open(addressPtr, addressLen) {
+        if (system && system.open) system.open(new TextDecoder().decode(new Uint8Array(memory.buffer, addressPtr, addressLen)));
+      },
+      kza_host_clipboard(textPtr, textLen) {
+        if (clipboard) clipboard(new TextDecoder().decode(new Uint8Array(memory.buffer, textPtr, textLen)));
+      },
       kza_host_file_save(pathPtr, pathLen, dataPtr, dataLen, present) {
         if (!files) return;
         const path = new TextDecoder().decode(new Uint8Array(memory.buffer, pathPtr, pathLen));
@@ -104,9 +127,9 @@ export function run(
   module,
   source,
   input,
-  { write, now = () => Date.now(), sleep, ui = null, http = null, files = null, dialog = null },
+  { write, now = () => Date.now(), sleep, ui = null, http = null, files = null, dialog = null, clipboard = null, system = null },
 ) {
-  const instance = instantiate(module, write, now, sleep, ui, http, files, dialog);
+  const instance = instantiate(module, write, now, sleep, ui, http, files, dialog, clipboard, system);
   const { memory, kza_alloc, kza_run } = instance.exports;
   const pass = (text) => {
     const bytes = encoder.encode(text);

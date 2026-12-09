@@ -38,34 +38,34 @@ extern "C" {
     fn gethostname(name: *mut c_char, len: usize) -> i32;
 }
 
-enum Stream {
+pub(super) enum Stream {
     Unix(UnixStream),
     Tcp(TcpStream),
 }
 
 impl Stream {
-    fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
+    pub(super) fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
         match self {
             Stream::Unix(s) => s.set_nonblocking(on),
             Stream::Tcp(s) => s.set_nonblocking(on),
         }
     }
 
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+    pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Stream::Unix(s) => s.set_read_timeout(timeout),
             Stream::Tcp(s) => s.set_read_timeout(timeout),
         }
     }
 
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    pub(super) fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Stream::Unix(s) => s.read(buf),
             Stream::Tcp(s) => s.read(buf),
         }
     }
 
-    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+    pub(super) fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
         match self {
             Stream::Unix(s) => s.write_all(buf),
             Stream::Tcp(s) => s.write_all(buf),
@@ -75,7 +75,7 @@ impl Stream {
 
 /// `DISPLAY`: `:0`, `:0.1`, `unix:0`, `host:0`, or a socket's path (`/…/org.xquartz:0`).
 /// The stream, the display's number and the screen.
-fn connect(display: &str) -> Option<(Stream, String, usize)> {
+pub(super) fn connect(display: &str) -> Option<(Stream, String, usize)> {
     let colon = display.rfind(':')?;
     let (host, rest) = (&display[..colon], &display[colon + 1..]);
     let (number, screen) = match rest.split_once('.') {
@@ -113,7 +113,7 @@ fn hostname() -> Vec<u8> {
 }
 
 /// This display's MIT-MAGIC-COOKIE-1 from `XAUTHORITY` (or `~/.Xauthority`), if there is one.
-fn cookie(number: &str) -> Option<Vec<u8>> {
+pub(super) fn cookie(number: &str) -> Option<Vec<u8>> {
     let path = std::env::var_os("XAUTHORITY")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
@@ -146,7 +146,100 @@ fn cookie(number: &str) -> Option<Vec<u8>> {
     None
 }
 
-fn u16_at(b: &[u8], i: usize) -> u16 {
+/// Fills `buf` from the stream; `None` when it ends or fails first.
+pub(super) fn read_all(stream: &mut Stream, buf: &mut [u8]) -> Option<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        match stream.read(&mut buf[got..]) {
+            Ok(0) => return None,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(())
+}
+
+/// The first exchange of a connection of its own (the clipboard's, the screen's):
+/// authorization, then what the server is like — its setup, without the 8 bytes before it.
+pub(super) fn hello(stream: &mut Stream, number: &str) -> Option<Vec<u8>> {
+    let secret = cookie(number);
+    let (name, data): (&[u8], &[u8]) = match &secret {
+        Some(c) => (b"MIT-MAGIC-COOKIE-1", c),
+        None => (b"", b""),
+    };
+    let mut hello = vec![b'l', 0, 11, 0, 0, 0];
+    hello.extend((name.len() as u16).to_le_bytes());
+    hello.extend((data.len() as u16).to_le_bytes());
+    hello.extend([0, 0]);
+    hello.extend(name);
+    hello.extend(vec![0; pad4(name.len())]);
+    hello.extend(data);
+    hello.extend(vec![0; pad4(data.len())]);
+    stream.write_all(&hello).ok()?;
+    stream.set_read_timeout(Some(PATIENCE)).ok()?;
+    let mut head = [0u8; 8];
+    read_all(stream, &mut head)?;
+    let mut s = vec![0u8; u16_at(&head, 6) as usize * 4];
+    read_all(stream, &mut s)?;
+    (head[0] == 1 && s.len() >= 32).then_some(s)
+}
+
+/// The screens in a setup: each one's root window, width and height (pixels).
+pub(super) fn screens(s: &[u8]) -> Option<Vec<(u32, u16, u16)>> {
+    let (count, formats) = (s[20] as usize, s[21] as usize);
+    let mut at = 32 + u16_at(s, 16) as usize;
+    at += pad4(at) + formats * 8;
+    let mut screens = Vec::new();
+    for _ in 0..count {
+        let block = s.get(at..at + 40)?;
+        screens.push((u32_at(block, 0), u16_at(block, 20), u16_at(block, 22)));
+        let depths = block[39] as usize;
+        at += 40;
+        for _ in 0..depths {
+            let visuals = u16_at(s.get(at..at + 8)?, 2) as usize;
+            at += 8 + visuals * 24;
+        }
+    }
+    Some(screens)
+}
+
+/// `экран_ені()`, `экран_биіктігі()` over X11: the display's screen in points (its pixels over
+/// `Xft.dpi`'s scale, as windows count them), asked on a connection of its own that ends at
+/// once; `None` without a server. The same as `kza_sys_x11_screen` in `runtime/kza_system.c`.
+pub fn screen_size() -> Option<(i64, i64)> {
+    let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())?;
+    let (mut stream, number, screen) = connect(&display)?;
+    let setup = hello(&mut stream, &number)?;
+    let screens = screens(&setup)?;
+    let &(root, width, height) = screens.get(screen).or(screens.first())?;
+    // GetProperty(root, RESOURCE_MANAGER, STRING): the resources, with Xft.dpi.
+    let mut request = vec![20u8, 0, 6, 0];
+    for v in [root, RESOURCE_MANAGER, STRING, 0, 100_000] {
+        request.extend(v.to_le_bytes());
+    }
+    stream.write_all(&request).ok()?;
+    let mut scale = 1.0;
+    loop {
+        let mut m = [0u8; 32];
+        read_all(&mut stream, &mut m)?;
+        match m[0] {
+            0 => break, // an error: no resources
+            1 => {
+                let mut rest = vec![0u8; u32_at(&m, 4) as usize * 4];
+                read_all(&mut stream, &mut rest)?;
+                let len = (u32_at(&m, 16) as usize).min(rest.len());
+                scale = dpi_scale(&String::from_utf8_lossy(&rest[..len]));
+                break;
+            }
+            _ => {} // an event
+        }
+    }
+    let points = |pixels: u16| (f64::from(pixels) / scale).round() as i64;
+    Some((points(width), points(height)))
+}
+
+pub(super) fn u16_at(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
 
@@ -154,11 +247,11 @@ fn i16_at(b: &[u8], i: usize) -> i16 {
     i16::from_le_bytes([b[i], b[i + 1]])
 }
 
-fn u32_at(b: &[u8], i: usize) -> u32 {
+pub(super) fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
 
-fn pad4(n: usize) -> usize {
+pub(super) fn pad4(n: usize) -> usize {
     (4 - n % 4) % 4
 }
 

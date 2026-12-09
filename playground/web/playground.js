@@ -40,7 +40,7 @@ const MAX_OUTPUT = 200_000;
 const KEYWORDS = new Set(
   ('айнымалы тұрақты функция қайтар егер әйтпесе әзірге үшін ішінде тоқта жалғастыр ' +
     'сынып конструктор бұл жаңа ақиқат жалған бос және немесе емес байқа ұста лақтыр жүкте ' +
-    'интерфейс негіз жеке ортақ').split(' '),
+    'интерфейс негіз жеке ортақ ретінде').split(' '),
 );
 const TYPES = new Set('бүтін бөлшек мәтін логикалық тізім сөздік'.split(' '));
 const BUILTINS = new Set(
@@ -57,7 +57,13 @@ const BUILTINS = new Set(
     'сурет_сал сурет_ені сурет_биіктігі қию қиюды_тоқтат тінтуір_оң_басылды терезе_атауы ' +
     'терезе_кішірейт терезе_үлкейт терезе_сүйре терезе_қараңғы терезе_жақтаусыз жүйе ' +
     'деректер_бумасы бума_жаса бума_тізімі бума_ма файл_жой файл_атын_өзгерт файл_өлшемі ' +
-    'жол_біріктір бағдарлама_бумасы файл_ашу_терезесі файл_сақтау_терезесі бума_таңдау_терезесі')
+    'жол_біріктір бағдарлама_бумасы файл_ашу_терезесі файл_сақтау_терезесі бума_таңдау_терезесі ' +
+    // The clipboard (0.9)
+    'буферден_оқы буферге_жаз ' +
+    // The system (0.9)
+    'батарея_деңгейі қуатқа_қосулы_ма желі_бар_ма жүйе_нұсқасы жүйе_тілі компьютер_аты ' +
+    'пайдаланушы_аты экран_ені экран_биіктігі процессор_саны жад_көлемі бос_орын аргументтер ' +
+    'орта_айнымалысы жүйеде_аш')
     .split(' '),
 );
 const TOKEN =
@@ -190,6 +196,11 @@ function newWorker() {
       keepFile(data.path, data.data);
     } else if (data.type === 'dialog') {
       chooseFile(data.argument);
+    } else if (data.type === 'open') {
+      window.open(data.address, '_blank', 'noopener'); // жүйеде_аш
+    } else if (data.type === 'clipboard') {
+      // буферге_жаз: the program keeps its own copy whether or not the browser allows this.
+      navigator.clipboard?.writeText(data.text).catch(() => {});
     } else if (data.type === 'window-act' && data.words.startsWith('атауы ')) {
       windowTitle.textContent = data.words.slice('атауы '.length) || 'Терезе'; // терезе_атауы
     }
@@ -340,6 +351,22 @@ const KEYS = {
   ControlRight: 'ctrl',
 };
 
+const MAC = /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+
+/** The key shortcuts are made with (`"пәрмен"`): ⌘ on a Mac, Ctrl elsewhere. */
+function isCommand(code) {
+  return MAC ? code === 'MetaLeft' || code === 'MetaRight' : code === 'ControlLeft' || code === 'ControlRight';
+}
+
+/** Text on one line of the input (clipboard::escape): `\n` a line break, `\\` and `\#`. */
+function oneLine(text) {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\\/g, '\\\\')
+    .replace(/\n/g, '\\n')
+    .replace(/#/g, '\\#');
+}
+
 /** A key by its place on the keyboard, as KZA names it. */
 function keyName(code) {
   if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
@@ -393,17 +420,37 @@ function newCanvas() {
     },
     { passive: false },
   );
+  // ⌘V / Ctrl+V: the browser's paste event brings the text (буферден_оқы); the key goes after
+  // it, so that the program has the text in the same frame. Without a paste event (a browser
+  // that gives none here), the key goes on its own.
+  let pasteKey = null;
+  const pressPaste = () => {
+    if (pasteKey) send(`перне_басу ${pasteKey}`);
+    pasteKey = null;
+  };
   canvas.addEventListener('keydown', (event) => {
     const key = keyName(event.code);
+    if (isCommand(event.code)) send('перне_басу cmd');
+    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') {
+      pasteKey = key;
+      setTimeout(pressPaste, 0);
+      return; // not prevented: the paste follows
+    }
     if (key) send(`перне_басу ${key}`);
     if ([...event.key].length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       send(`таңба ${event.key.codePointAt(0)}`);
     }
     if (key || [...event.key].length === 1) event.preventDefault(); // no scrolling, no Tab away
   });
+  canvas.addEventListener('paste', (event) => {
+    event.preventDefault();
+    send(`буфер ${oneLine(event.clipboardData?.getData('text/plain') || '')}`);
+    pressPaste();
+  });
   canvas.addEventListener('keyup', (event) => {
     const key = keyName(event.code);
     if (key) send(`перне_жіберу ${key}`);
+    if (isCommand(event.code)) send('перне_жіберу cmd');
   });
 }
 
@@ -466,8 +513,22 @@ function start() {
     scale: window.devicePixelRatio || 1,
     files: keptFiles(),
     dialogs,
+    facts: { ...battery, screenWidth: screen.width, screenHeight: screen.height },
   });
 }
+
+// The battery, as the page last heard of it (a worker cannot ask): батарея_деңгейі,
+// қуатқа_қосулы_ма. Browsers without the API leave it unknown.
+const battery = { battery: -1, charging: true };
+navigator.getBattery?.().then((b) => {
+  const update = () => {
+    battery.battery = Math.round(b.level * 100);
+    battery.charging = b.charging;
+  };
+  update();
+  b.addEventListener('levelchange', update);
+  b.addEventListener('chargingchange', update);
+}, () => {});
 
 function elapsed() {
   const ms = performance.now() - started;

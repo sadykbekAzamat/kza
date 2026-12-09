@@ -282,5 +282,59 @@
       "$0"
     ],
     "description": "A scroll area for a long column (@терезе)"
+  },
+  "Модуль (module)": {
+    "prefix": ["модуль", "module", "жүкте"],
+    "body": [
+      "жүкте \"${1:есеп}.kza\" ретінде ${2:есеп};",
+      "$0"
+    ],
+    "description": "Load a file as a module: its names are reached as есеп.атау (KZA 0.9)"
+  },
+  "Буфер (clipboard)": {
+    "prefix": ["буфер", "clipboard"],
+    "body": [
+      "буферге_жаз(${1:мәтін});",
+      "тұрақты ${2:алынған} = буферден_оқы();",
+      "$0"
+    ],
+    "description": "Put text on the clipboard and read it back (KZA 0.9)"
+  },
+  "Сервер жауап бере ме (is a server reachable)": {
+    "prefix": ["қолжетімді", "reachable"],
+    "body": [
+      "жүкте \"@желі\";",
+      "",
+      "егер емес желі_бар_ма() {",
+      "    жаз(\"Желі жоқ\");",
+      "} әйтпесе егер қолжетімді_ма(\"${1:https://kza.kz}\", ${2:3000}) {",
+      "    $0",
+      "} әйтпесе {",
+      "    жаз(\"Сервер жауап бермейді\");",
+      "}"
+    ],
+    "description": "Check the network, then whether a server answers (KZA 0.9)"
+  },
+  "Аргументтер (command-line arguments)": {
+    "prefix": ["аргументтер", "args"],
+    "body": [
+      "тұрақты ${1:арг} = аргументтер();",
+      "егер ${1:арг}.ұзындық() == 0 {",
+      "    жаз(\"Қолданылуы: kzrunb run main.kza <${2:файл}>\");",
+      "} әйтпесе {",
+      "    $0",
+      "}"
+    ],
+    "description": "The program's arguments: kzrunb run main.kza а б (KZA 0.9)"
+  },
+  "Жүйе туралы (system information)": {
+    "prefix": ["жүйе_туралы", "sysinfo"],
+    "body": [
+      "жаз(\"Жүйе:\", жүйе_нұсқасы(), жүйе_тілі());",
+      "жаз(\"Батарея:\", батарея_деңгейі(), \"%, қуатта:\", қуатқа_қосулы_ма());",
+      "жаз(\"Экран:\", экран_ені(), \"×\", экран_биіктігі());",
+      "жаз(\"Процессор:\", процессор_саны(), \"· жад:\", жад_көлемі(), \"МБ · бос орын:\", бос_орын(\".\"), \"МБ\");$0"
+    ],
+    "description": "What the program learns about the system it runs on (KZA 0.9)"
   }
 }

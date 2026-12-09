@@ -36,7 +36,7 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 (through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
 package manager, editor support and a standard library.
 
-> **Status: early development (v0.8).** The front end (lexer, parser, AST), a static type
+> **Status: early development (v0.9).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today, and `kzrunb build` compiles every program
 > the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
@@ -45,10 +45,11 @@ package manager, editor support and a standard library.
 The [**playground**](https://sadykbekazamat.github.io/kza/) runs KZA in a web browser — write
 a program and press **Іске қосу** (Ctrl+Enter); nothing to install.
 
-**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 18 short
+**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 20 short
 lessons, from the first `жаз` to classes, a game, dictionaries, catching errors,
-inheritance, programs with windows and buttons, and requests to the internet with JSON, each with an example that opens in the
-playground.
+inheritance, programs with windows and buttons, requests to the internet with JSON, a desktop
+application and modules, each with an example that opens in the playground. A project of
+several files: [`examples/dukan`](examples/dukan).
 
 ## Install
 
@@ -66,7 +67,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.8.0` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.9.0` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
@@ -260,6 +261,43 @@ the background, so a window stays responsive. `жүкте "@json";` reads and wr
 own. Examples: [`valyuta.kza`](examples/valyuta.kza), [`aiyrbastau.kza`](examples/aiyrbastau.kza);
 the reference is [`docs/NET.md`](docs/NET.md).
 
+## New in 0.9: the clipboard, modules, the system
+
+**The clipboard.** `буферге_жаз(мәтін)` and `буферден_оқы()` use the system's clipboard on
+macOS, Windows and Linux (X11) and in the playground. The text fields of `@терезе` have
+selection, ⌘C / ⌘X / ⌘V (Ctrl on Windows and Linux), undo and a right-click menu.
+
+**Modules with names of their own.** A file loaded `ретінде` (as) a name keeps its names to
+itself: two files may both have a `есепте`, and a file's `жеке` top-level names stay inside it.
+
+```kza
+жүкте "tauar.kza" ретінде тауар;
+жүкте "chek.kza" ретінде чек;
+
+тұрақты себет = [жаңа тауар.Тауар("Нан", 250, 2), жаңа тауар.Тауар("Сүт", 480, 1)];
+жаз("Төлем:", чек.шығар(себет));
+```
+
+A project of several files: [`examples/dukan`](examples/dukan); lesson 20 of the
+[tutorial](docs/oqulyq/20-modulder.md).
+
+**The system.** A program learns where it runs:
+
+```kza
+жаз("Батарея:", батарея_деңгейі(), "%, қуатта:", қуатқа_қосулы_ма());
+жаз(жүйе_нұсқасы(), жүйе_тілі(), желі_бар_ма());
+жаз(экран_ені(), "×", экран_биіктігі(), процессор_саны(), "ядро", жад_көлемі(), "МБ");
+жаз("Бос орын:", бос_орын("."), "МБ");
+жаз(аргументтер(), орта_айнымалысы("HOME"));
+жүйеде_аш("https://kza.kz");
+```
+
+Also `компьютер_аты()`, `пайдаланушы_аты()`; `@желі`'s `қолжетімді_ма(адрес, күту_мс)` asks
+whether a server answers (`желі_бар_ма()` asks none), and `желі_сұрау` takes `HEAD`.
+`kzrunb run main.kza а б` passes `["а", "б"]` to the program. The window above, updated every
+second, is [`zhuie.kza`](examples/zhuie.kza); the reference is
+[the system](docs/SPEC.md#the-system-09).
+
 ## Editor support
 
 **VS Code:** the [KZA Language](https://marketplace.visualstudio.com/items?itemName=kz-beta.kza-language)
@@ -271,7 +309,7 @@ file. To install from source:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.8.0.vsix
+code --install-extension kza-language-0.9.0.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
@@ -356,7 +394,7 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 | `тоқта`       | break       | `емес`       | not         |
 | `жалғастыр`   | continue    | `байқа`      | try         |
 | `ұста`        | catch       | `лақтыр`     | throw       |
-| `жүкте`       | load a file (`жүкте "көмекші.kza";`) | `интерфейс` | interface |
+| `жүкте`       | load a file (`жүкте "көмекші.kza";`; `… ретінде м;` as a module, 0.9) | `интерфейс` | interface |
 | `негіз`       | base (parent class) | `жеке` / `ортақ` | private / static (before a class member) |
 
 ### Types
@@ -393,6 +431,11 @@ Folders and dialogs: `деректер_бумасы` (the application's data fol
 `файл_сақтау_терезесі` (the system's «Open» / «Save»).
 Networking: `желі_сұрау` (an HTTP request) · `желі_бастау` (in the background) — and the
 libraries `@желі`, `@json`, `@баптаулар` (settings).
+The clipboard: `буферге_жаз` · `буферден_оқы`.
+The system (0.9): `батарея_деңгейі` · `қуатқа_қосулы_ма` · `желі_бар_ма` · `жүйе_нұсқасы` ·
+`жүйе_тілі` · `компьютер_аты` · `пайдаланушы_аты` · `экран_ені` / `экран_биіктігі` ·
+`процессор_саны` · `жад_көлемі` · `бос_орын` · `аргументтер` · `орта_айнымалысы` ·
+`жүйеде_аш` (open an address or a file).
 
 String methods: `бөл` (split) · `ауыстыр` (replace) · `бар_ма` (contains) · `басталады` /
 `аяқталады` (starts / ends with) · `орны` (index of) · `кесінді` (substring) · `тазала`
@@ -482,6 +525,9 @@ The compiler is written in Rust with no external dependencies.
 **Phase 5 — Ecosystem**
 - [x] Standard library, first part: math, random numbers, time, files, string and list methods
 - [x] Dictionaries `сөздік<K, V>` and programs of several files (`жүкте`)
+- [x] Modules with names of their own (`жүкте "f.kza" ретінде м;`, `м.функция()`) (0.9)
+- [x] The system: battery, network, version, language, screen, processors, memory, disk,
+  arguments, environment variables, opening addresses and files (0.9)
 - [x] Standard library: networking (HTTP, HTTPS, JSON, requests in the background), folders and
   dialogs (0.8)
 - [ ] Package manager and registry
@@ -499,7 +545,8 @@ The compiler is written in Rust with no external dependencies.
 - [x] Images, more widgets (menus, tabs, text areas, scroll areas, dialogs, tooltips) (0.8)
 - [x] A full desktop application in KZA: its own icon and title bar, files, «Open» / «Save»
   ([`zhazbalar.kza`](examples/zhazbalar.kza), 0.8)
-- [ ] Several windows; the clipboard
+- [x] The clipboard; selection, copy, paste and undo in text fields (0.9)
+- [ ] Several windows
 
 The long-term vision (in Russian) is in [`start.md`](start.md).
 
