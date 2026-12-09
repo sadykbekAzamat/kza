@@ -1,8 +1,9 @@
 //! `kzrunb fmt`: puts a program in the standard layout without changing what it means.
 //!
 //! The layout is about whitespace only: a line is indented four spaces deeper than the line
-//! that opened the `{`, `[` or `(` it is inside (brackets opened together count once),
-//! trailing spaces go, at most one blank line separates statements, and the
+//! that opened the `{`, `[` or `(` it is inside (brackets opened together count once), a line
+//! that starts by closing brackets stands where the line that opened them does, a line that
+//! goes on with a chain of calls (`.қос(...)`) one step deeper, trailing spaces go, at most one blank line separates statements, and the
 //! file ends with one newline. Comments stay; text inside strings and block comments that
 //! span lines is left exactly as it is.
 
@@ -20,15 +21,25 @@ pub fn format(source: &str) -> String {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut out = String::new();
     let mut state = State::Code;
-    // For each open bracket, the indentation of the lines inside it.
-    let mut levels: Vec<usize> = Vec::new();
+    // For each open bracket, the indentation of the lines inside it and of the line that
+    // opened it.
+    let mut levels: Vec<(usize, usize)> = Vec::new();
     let mut blank_lines = 0;
     for raw in source.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
         let start = state;
         let (end, brackets, leading_closers) = scan(raw, &mut state);
         let open = levels.len().saturating_sub(leading_closers);
-        let level = if open == 0 { 0 } else { levels[open - 1] };
+        let mut level = if leading_closers > 0 && open < levels.len() {
+            levels[open].1
+        } else if open == 0 {
+            0
+        } else {
+            levels[open - 1].0
+        };
+        if start == State::Code && leading_closers == 0 && raw.trim_start().starts_with('.') {
+            level += 1;
+        }
         let line = match start {
             // The rest of a string: every character counts.
             State::String => raw.to_string(),
@@ -49,7 +60,7 @@ pub fn format(source: &str) -> String {
         };
         for opens in brackets {
             if opens {
-                levels.push(level + 1);
+                levels.push((level + 1, level));
             } else {
                 levels.pop();
             }
@@ -147,6 +158,14 @@ mod tests {
     fn indents_by_brackets_and_cleans_whitespace() {
         let messy = "\n\n// бастау\nфункция f(x: бүтін) {   \n  егер x > 0 {\njаз(x);\n        } әйтпесе {\n жаз([\n1,\n2]);\n}\n\n\n\n}\n\n";
         let want = "// бастау\nфункция f(x: бүтін) {\n    егер x > 0 {\n        jаз(x);\n    } әйтпесе {\n        жаз([\n            1,\n            2]);\n    }\n\n}\n";
+        assert_eq!(format(messy), want);
+        assert_eq!(format(want), want);
+    }
+
+    #[test]
+    fn chains_of_calls_go_one_step_deeper() {
+        let messy = "тұрақты м = жаңа Мәзір()\n.қос(\"А\", функция() {\nжаз(1);\n})\n  .бөлгіш();\nжаз(м);\n";
+        let want = "тұрақты м = жаңа Мәзір()\n    .қос(\"А\", функция() {\n        жаз(1);\n    })\n    .бөлгіш();\nжаз(м);\n";
         assert_eq!(format(messy), want);
         assert_eq!(format(want), want);
     }

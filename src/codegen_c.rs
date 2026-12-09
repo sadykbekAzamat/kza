@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use crate::error::{ErrorKind, KzaError};
+use crate::files;
 use crate::interpreter;
 use crate::ir::{
     BinaryOp, ClassId, CmpKind, Comparison, Conversion, EqKind, Expr, ExprKind, FnId, FnType,
@@ -78,6 +79,9 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         loops: 0,
         volatile_locals: false,
         uses_ui: false,
+        uses_net: false,
+        uses_json: false,
+        uses_dialog: false,
     };
     // Functions in order: a function's enclosing function comes first, and records where the
     // functions it declares live (their `env`).
@@ -204,6 +208,15 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
     if gen.uses_ui {
         c.push_str(&ui_runtime());
     }
+    if gen.uses_net {
+        c.push_str(&net_runtime());
+    }
+    if gen.uses_json {
+        c.push_str(&json_runtime());
+    }
+    if gen.uses_dialog {
+        c.push_str(&dialog_runtime());
+    }
     c.push_str(
         "\n/* ---------------------------------------------------------------- program */\n\n",
     );
@@ -299,6 +312,18 @@ fn constants(sources: &Sources) -> String {
         ("KZA_MSG_FILE_READ", stdlib::FILE_CANNOT_READ.into()),
         ("KZA_MSG_FILE_UTF8", stdlib::FILE_NOT_UTF8.into()),
         ("KZA_MSG_FILE_WRITE", stdlib::FILE_CANNOT_WRITE.into()),
+        ("KZA_MSG_FILE_NOT_FOUND", files::NOT_FOUND.into()),
+        ("KZA_MSG_FILE_NO_PERMISSION", files::NO_PERMISSION.into()),
+        ("KZA_MSG_FILE_NO_FOLDER", files::NO_FOLDER.into()),
+        ("KZA_MSG_FILE_NOT_A_FOLDER", files::NOT_A_FOLDER.into()),
+        ("KZA_MSG_FILE_NOT_A_FILE", files::NOT_A_FILE.into()),
+        ("KZA_MSG_FILE_NOT_EMPTY", files::NOT_EMPTY.into()),
+        ("KZA_MSG_FILE_CANNOT_CREATE", files::CANNOT_CREATE.into()),
+        ("KZA_MSG_FILE_CANNOT_LIST", files::CANNOT_LIST.into()),
+        ("KZA_MSG_FILE_CANNOT_DELETE", files::CANNOT_DELETE.into()),
+        ("KZA_MSG_FILE_CANNOT_RENAME", files::CANNOT_RENAME.into()),
+        ("KZA_MSG_FILE_BAD_NAME", files::BAD_NAME.into()),
+        ("KZA_MSG_FILE_NO_HOME", files::NO_HOME.into()),
         ("KZA_MSG_DICT_NO_KEY", stdlib::DICT_NO_KEY.into()),
         ("KZA_WORD_OBJECT", " нысаны>".into()),
     ];
@@ -325,17 +350,144 @@ fn ui_runtime() -> String {
         ("KZA_MSG_UI_BAD_SCRIPT", session::BAD_SCRIPT),
         ("KZA_MSG_UI_NO_SCRIPT", session::NO_SCRIPT),
         ("KZA_WORD_UI_FRAME", "кадр"),
+        ("KZA_MSG_UI_FRAMELESS_LATE", session::FRAMELESS_LATE),
+        ("KZA_MSG_IMG_PREFIX", crate::ui::image::PREFIX),
+        ("KZA_MSG_IMG_CANNOT_READ", crate::ui::image::CANNOT_READ),
+        ("KZA_MSG_IMG_NOT_PNG", crate::ui::image::NOT_PNG),
+        ("KZA_MSG_IMG_BROKEN", crate::ui::image::BROKEN),
+        ("KZA_MSG_IMG_TOO_BIG", crate::ui::image::TOO_BIG),
     ] {
         writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
     }
+    c.push_str(&icon_array(crate::icon::kza_png()));
     c.push_str(&font::c_array());
     c.push_str(font::C_SOURCE);
     c.push_str(render::C_SOURCE);
+    c.push_str(IMAGE_RUNTIME);
     c.push_str(UI_RUNTIME);
     c
 }
 
 const UI_RUNTIME: &str = include_str!("../runtime/kza_ui.c");
+const IMAGE_RUNTIME: &str = include_str!("../runtime/kza_image.c");
+
+const ICON_START: &str = "/* the program's icon (PNG) */\n";
+const ICON_END: &str = "/* end of the icon */\n";
+
+/// `kza_icon_png`: the icon of a program that draws (the macOS Dock, a Linux window's
+/// `_NET_WM_ICON`; Windows takes it from the resource instead).
+fn icon_array(png: &[u8]) -> String {
+    let mut c =
+        format!("{ICON_START}#ifndef _WIN32\nstatic const unsigned char kza_icon_png[] = {{");
+    for (i, b) in png.iter().enumerate() {
+        if i % 24 == 0 {
+            c.push_str("\n   ");
+        }
+        write!(c, " {b},").unwrap();
+    }
+    c.push_str("\n};\n#endif\n");
+    c.push_str(ICON_END);
+    c
+}
+
+/// Puts another icon (a PNG) into generated C code (`kzrunb build --icon`).
+pub fn set_icon(c_code: &mut String, png: &[u8]) {
+    if let (Some(start), Some(end)) = (c_code.find(ICON_START), c_code.find(ICON_END)) {
+        c_code.replace_range(start..end + ICON_END.len(), &icon_array(png));
+    }
+}
+
+/// HTTP requests (docs/NET.md): the messages of `src/net.rs`, then `runtime/kza_net.c`.
+fn net_runtime() -> String {
+    use crate::net;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- network */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_NET_NO_CURL", net::NO_CURL),
+        ("KZA_MSG_NET_BAD_METHOD", net::BAD_METHOD),
+        ("KZA_MSG_NET_BAD_URL", net::BAD_URL),
+        ("KZA_MSG_NET_BAD_HEADER", net::BAD_HEADER),
+        ("KZA_MSG_NET_BAD_TIMEOUT", net::BAD_TIMEOUT),
+        ("KZA_MSG_NET_NOT_TEXT", net::NOT_TEXT),
+        ("KZA_MSG_NET_NO_RESPONSE", net::NO_RESPONSE),
+        ("KZA_MSG_NET_NO_TEMP", net::NO_TEMP),
+        ("KZA_MSG_NET_FAILED", net::FAILED),
+        ("KZA_MSG_NET_NO_SUCH_BEFORE", net::NO_SUCH_BEFORE),
+        ("KZA_MSG_NET_NO_SUCH_AFTER", net::NO_SUCH_AFTER),
+        ("KZA_WORD_NET_STATUS", net::KEYS[0]),
+        ("KZA_WORD_NET_HEADERS", net::KEYS[1]),
+        ("KZA_WORD_NET_BODY", net::KEYS[2]),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    writeln!(
+        c,
+        "static const char KZA_NET_USER_AGENT[] = {};",
+        c_string(&format!("KZA/{}", crate::VERSION))
+    )
+    .unwrap();
+    writeln!(c, "#define KZA_NET_MAX_BODY {}", net::MAX_BODY).unwrap();
+    c.push_str("/* curl's exit codes with a message of their own (net::FAILURES). */\n");
+    c.push_str("static const char *kza_net_failure_text(int code) {\n    switch (code) {\n");
+    for (codes, message) in net::FAILURES {
+        for code in codes {
+            writeln!(c, "    case {code}:").unwrap();
+        }
+        writeln!(c, "        return {};", c_string(message)).unwrap();
+    }
+    c.push_str("    }\n    return NULL;\n}\n");
+    c.push_str(NET_RUNTIME);
+    c
+}
+
+const NET_RUNTIME: &str = include_str!("../runtime/kza_net.c");
+
+/// The JSON tokenizer for `@json`: the messages of `src/json.rs`, then `runtime/kza_json.c`.
+fn json_runtime() -> String {
+    use crate::json;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- JSON */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_JSON_ERROR", json::JSON_ERROR),
+        ("KZA_MSG_JSON_UNCLOSED", json::UNCLOSED),
+        ("KZA_MSG_JSON_BAD_ESCAPE", json::BAD_ESCAPE),
+        ("KZA_MSG_JSON_BAD_UNICODE", json::BAD_UNICODE),
+        ("KZA_MSG_JSON_CONTROL", json::CONTROL),
+        ("KZA_MSG_JSON_BAD_NUMBER", json::BAD_NUMBER),
+        ("KZA_MSG_JSON_UNEXPECTED", json::UNEXPECTED),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    c.push_str(JSON_RUNTIME);
+    c
+}
+
+const JSON_RUNTIME: &str = include_str!("../runtime/kza_json.c");
+
+/// File dialogs: the messages of `src/dialogs.rs`, then `runtime/kza_dialog.c`.
+fn dialog_runtime() -> String {
+    use crate::dialogs;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- dialogs */\n\n",
+    );
+    let open = dialogs::Dialog::Open(Vec::new()).words();
+    let save = dialogs::Dialog::Save(String::new()).words();
+    for (name, text) in [
+        ("KZA_MSG_DIALOG_NONE", dialogs::NO_DIALOG),
+        ("KZA_MSG_DIALOG_NO_ANSWERS", dialogs::NO_ANSWERS),
+        ("KZA_WORD_DIALOG_OPEN", open.as_str()),
+        ("KZA_WORD_DIALOG_SAVE", save.as_str()),
+        ("KZA_WORD_DIALOG_FOLDER", "диалог бума"),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    c.push_str(DIALOG_RUNTIME);
+    c
+}
+
+const DIALOG_RUNTIME: &str = include_str!("../runtime/kza_dialog.c");
 
 fn fn_name(id: FnId) -> String {
     format!("f{}", id.0)
@@ -570,6 +722,12 @@ struct Gen<'a> {
     volatile_locals: bool,
     /// The program draws: it needs the font, the renderer and the window runtime.
     uses_ui: bool,
+    /// The program makes HTTP requests: `runtime/kza_net.c` goes in.
+    uses_net: bool,
+    /// The program uses `json_бөлшектер` / `json_тырнақта`: `runtime/kza_json.c` goes in.
+    uses_json: bool,
+    /// File dialogs: runtime/kza_dialog.c.
+    uses_dialog: bool,
 }
 
 impl Gen<'_> {
@@ -1438,10 +1596,13 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             Builtin::UiMouseDown => ("bool", format!("kza_ui_mouse_state(0, {at})")),
             Builtin::UiMousePressed => ("bool", format!("kza_ui_mouse_state(1, {at})")),
             Builtin::UiMouseReleased => ("bool", format!("kza_ui_mouse_state(2, {at})")),
+            Builtin::UiRightPressed => ("bool", format!("kza_ui_mouse_state(3, {at})")),
             Builtin::UiScroll => ("double", format!("kza_ui_scroll({at})")),
             Builtin::UiKeyDown => ("bool", format!("kza_ui_key_state({}, 0, {at})", a(0))),
             Builtin::UiKeyPressed => ("bool", format!("kza_ui_key_state({}, 1, {at})", a(0))),
             Builtin::UiTypedText => ("kza_str", format!("kza_ui_typed_text({at})")),
+            Builtin::UiImageWidth => ("int64_t", format!("kza_ui_image_size({}, 0, {at})", a(0))),
+            Builtin::UiImageHeight => ("int64_t", format!("kza_ui_image_size({}, 1, {at})", a(0))),
             statement => {
                 let call = match statement {
                     Builtin::UiOpen => format!("kza_ui_open({}, {}, {}, {at})", a(0), a(1), a(2)),
@@ -1449,6 +1610,26 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                     Builtin::UiWait => format!("kza_ui_frame(1, {at})"),
                     Builtin::UiClose => "kza_ui_close()".to_string(),
                     Builtin::UiClear => format!("kza_ui_clear({}, {at})", a(0)),
+                    Builtin::UiClip => {
+                        format!("kza_ui_clip({}, {}, {}, {}, {at})", a(0), a(1), a(2), a(3))
+                    }
+                    Builtin::UiUnclip => format!("kza_ui_unclip({at})"),
+                    Builtin::UiTitle => format!("kza_ui_title({}, {at})", a(0)),
+                    Builtin::UiMinimize => format!("kza_ui_act(KZA_ACT_MINIMIZE, {at})"),
+                    Builtin::UiMaximize => format!("kza_ui_act(KZA_ACT_MAXIMIZE, {at})"),
+                    Builtin::UiDrag => format!("kza_ui_act(KZA_ACT_DRAG, {at})"),
+                    Builtin::UiDark => {
+                        format!("kza_ui_act({} ? KZA_ACT_DARK : KZA_ACT_LIGHT, {at})", a(0))
+                    }
+                    Builtin::UiFrameless => format!("kza_ui_frameless({at})"),
+                    Builtin::UiImage => format!(
+                        "kza_ui_image({}, {}, {}, {}, {}, {at})",
+                        a(0),
+                        a(1),
+                        a(2),
+                        a(3),
+                        a(4)
+                    ),
                     Builtin::UiRect => format!(
                         "kza_ui_rect({}, {}, {}, {}, {}, {}, {at})",
                         a(0),
@@ -1558,6 +1739,105 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 return Ok("NULL".to_string());
             }
             LibOp::FileExists => ("bool", format!("kza_file_exists({})", arg(0))),
+            LibOp::DataDir => (
+                "kza_str",
+                format!("kza_data_dir({}, {line}, {col})", arg(0)),
+            ),
+            LibOp::MakeDir | LibOp::RemoveFile => {
+                let f = if op == LibOp::MakeDir {
+                    "kza_make_dir"
+                } else {
+                    "kza_remove_file"
+                };
+                self.line(format!("{f}({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::RenameFile => {
+                self.line(format!(
+                    "kza_rename_file({}, {}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok("NULL".to_string());
+            }
+            LibOp::ListDir => (
+                "kza_list *",
+                format!("kza_list_dir({}, {line}, {col})", arg(0)),
+            ),
+            LibOp::IsDir => ("bool", format!("kza_is_dir({})", arg(0))),
+            LibOp::FileSize => (
+                "int64_t",
+                format!("kza_file_size({}, {line}, {col})", arg(0)),
+            ),
+            LibOp::JoinPath => ("kza_str", format!("kza_join_path({}, {})", arg(0), arg(1))),
+            LibOp::ProgramDir => ("kza_str", "kza_program_dir()".to_string()),
+            LibOp::OpenDialog | LibOp::SaveDialog | LibOp::FolderDialog => {
+                self.uses_dialog = true;
+                let (kind, argument) = match op {
+                    LibOp::OpenDialog => (0, arg(0).to_string()),
+                    LibOp::SaveDialog => (1, arg(0).to_string()),
+                    _ => (2, "kza_str_lit(\"\", 0)".to_string()),
+                };
+                (
+                    "kza_str",
+                    format!("kza_dialog({kind}, {argument}, {line}, {col})"),
+                )
+            }
+            LibOp::NetStart => {
+                self.uses_net = true;
+                (
+                    "int64_t",
+                    format!(
+                        "kza_net_start({}, {}, {}, {}, {}, {line}, {col})",
+                        arg(0),
+                        arg(1),
+                        arg(2),
+                        arg(3),
+                        arg(4)
+                    ),
+                )
+            }
+            LibOp::NetDone => {
+                self.uses_net = true;
+                ("bool", format!("kza_net_done({}, {line}, {col})", arg(0)))
+            }
+            LibOp::NetResult => {
+                self.uses_net = true;
+                (
+                    "kza_dict *",
+                    format!("kza_net_result({}, {line}, {col})", arg(0)),
+                )
+            }
+            LibOp::UrlEncode => {
+                self.uses_net = true;
+                ("kza_str", format!("kza_net_encode({})", arg(0)))
+            }
+            LibOp::System => ("kza_str", "kza_system_name()".to_string()),
+            LibOp::JsonTokens => {
+                self.uses_json = true;
+                (
+                    "kza_list *",
+                    format!("kza_json_tokens({}, {line}, {col})", arg(0)),
+                )
+            }
+            LibOp::JsonQuote => {
+                self.uses_json = true;
+                ("kza_str", format!("kza_json_quote({})", arg(0)))
+            }
+            LibOp::NetRequest => {
+                self.uses_net = true;
+                (
+                    "kza_dict *",
+                    format!(
+                        "kza_net_request({}, {}, {}, {}, {}, {line}, {col})",
+                        arg(0),
+                        arg(1),
+                        arg(2),
+                        arg(3),
+                        arg(4)
+                    ),
+                )
+            }
             LibOp::StrSplit => (
                 "kza_list *",
                 format!("kza_str_split({}, {})", arg(0), arg(1)),

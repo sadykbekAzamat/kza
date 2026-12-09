@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::session::{Action, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
 use super::session::{Event, Key, KEY_BACKSPACE, KEY_CTRL, KEY_DELETE, KEY_DOWN, KEY_ENTER};
 use super::session::{KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_UP};
 
@@ -199,12 +200,37 @@ pub struct Window {
     image: Vec<u8>,
     image_w: usize,
     image_h: usize,
+    /// `терезе_жақтаусыз()`: no decorations; the program's edges resize the window.
+    frameless: bool,
+    /// Where the left button last went down, on the screen (`терезе_сүйре()` starts there).
+    last_root: (i16, i16),
+    /// Atoms for the window manager, asked for when the window opens (not while events are
+    /// being read).
+    wm: WmAtoms,
+}
+
+#[derive(Default)]
+struct WmAtoms {
+    net_wm_name: u32,
+    utf8: u32,
+    move_resize: u32,
+    change_state: u32,
+    state: u32,
+    maximized_vert: u32,
+    maximized_horz: u32,
+    theme_variant: u32,
 }
 
 impl Window {
     /// Opens a window of `width × height` points, or `None` if no X server takes it.
     /// `focus: false` (a test window) asks the window manager not to give it the keyboard.
-    pub fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+    pub fn open(
+        width: f64,
+        height: f64,
+        title: &str,
+        focus: bool,
+        frameless: bool,
+    ) -> Option<Window> {
         let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())?;
         let (stream, number, screen) = connect(&display)?;
         let mut w = Window {
@@ -240,6 +266,9 @@ impl Window {
             image: Vec::new(),
             image_w: 0,
             image_h: 0,
+            frameless,
+            last_root: (0, 0),
+            wm: WmAtoms::default(),
         };
         w.stream.set_read_timeout(Some(PATIENCE)).ok()?;
         w.setup(&number, screen)?;
@@ -257,6 +286,16 @@ impl Window {
         };
         w.wm_protocols = wm_protocols;
         w.wm_delete = wm_delete;
+        w.wm = WmAtoms {
+            net_wm_name,
+            utf8,
+            move_resize: w.atom("_NET_WM_MOVERESIZE")?,
+            change_state: w.atom("WM_CHANGE_STATE")?,
+            state: w.atom("_NET_WM_STATE")?,
+            maximized_vert: w.atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
+            maximized_horz: w.atom("_NET_WM_STATE_MAXIMIZED_HORZ")?,
+            theme_variant: w.atom("_GTK_THEME_VARIANT")?,
+        };
         w.pixels_w = (width * w.scale).round().clamp(1.0, 32767.0) as u16;
         w.pixels_h = (height * w.scale).round().clamp(1.0, 32767.0) as u16;
         w.window = w.new_id();
@@ -285,6 +324,21 @@ impl Window {
         if !focus {
             // EWMH: a window whose user time is 0 is not focused when it appears.
             w.property(window, user_time, CARDINAL, 32, &0u32.to_le_bytes());
+        }
+        if frameless {
+            // Motif hints: decorations (flag 2) none — the window manager draws no title bar.
+            let motif = w.atom("_MOTIF_WM_HINTS")?;
+            let hints: Vec<u8> = [2u32, 0, 0, 0, 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            w.property(window, motif, motif, 32, &hints);
+        }
+        // The icon in the window's title and the task bar: KZA's (programs take their own).
+        if let Some(icon) = super::image::window_icon(crate::icon::kza_png()) {
+            let net_wm_icon = w.atom("_NET_WM_ICON")?;
+            let bytes: Vec<u8> = icon.iter().flat_map(|v| v.to_le_bytes()).collect();
+            w.property(window, net_wm_icon, CARDINAL, 32, &bytes);
         }
         let mut gc = Vec::new();
         gc.extend(w.gc.to_le_bytes());
@@ -407,15 +461,26 @@ impl Window {
         self.seq = self.seq.wrapping_add(1);
     }
 
+    /// ChangeProperty: a long value (an icon) in pieces the server takes, the first replacing
+    /// what was there, the others added to its end.
     fn property(&mut self, window: u32, property: u32, kind: u32, format: u8, data: &[u8]) {
-        let mut body = Vec::new();
-        body.extend(window.to_le_bytes());
-        body.extend(property.to_le_bytes());
-        body.extend(kind.to_le_bytes());
-        body.extend([format, 0, 0, 0]);
-        body.extend(((data.len() * 8 / format as usize) as u32).to_le_bytes());
-        body.extend(data);
-        self.request(18, 0, &body);
+        let piece = (self.max_request.saturating_sub(24) / 4 * 4).max(4);
+        let mut at = 0;
+        loop {
+            let part = &data[at..(at + piece).min(data.len())];
+            let mut body = Vec::new();
+            body.extend(window.to_le_bytes());
+            body.extend(property.to_le_bytes());
+            body.extend(kind.to_le_bytes());
+            body.extend([format, 0, 0, 0]);
+            body.extend(((part.len() * 8 / format as usize) as u32).to_le_bytes());
+            body.extend(part);
+            self.request(18, if at == 0 { 0 } else { 2 }, &body);
+            at += part.len();
+            if at >= data.len() {
+                break;
+            }
+        }
     }
 
     fn atom(&mut self, name: &str) -> Option<u32> {
@@ -623,6 +688,81 @@ impl Window {
         }
     }
 
+    /// In a frameless window, the edge or corner a point (pixels from the top left) is on, as
+    /// a direction of `_NET_WM_MOVERESIZE`; none inside, or when the window has a frame.
+    fn edge(&self, x: i16, y: i16) -> Option<u32> {
+        if !self.frameless {
+            return None;
+        }
+        let border = ((6.0 * self.scale) as i32).max(1);
+        let (x, y, w, h) = (
+            x as i32,
+            y as i32,
+            self.pixels_w as i32,
+            self.pixels_h as i32,
+        );
+        let (left, right) = (x < border, x >= w - border);
+        let (top, bottom) = (y < border, y >= h - border);
+        Some(match (top, bottom, left, right) {
+            (true, _, true, _) => 0,
+            (true, _, _, true) => 2,
+            (_, true, _, true) => 4,
+            (_, true, true, _) => 6,
+            (true, _, _, _) => 1,
+            (_, _, _, true) => 3,
+            (_, true, _, _) => 5,
+            (_, _, true, _) => 7,
+            _ => return None,
+        })
+    }
+
+    /// A ClientMessage to the window manager (through the root window), about this window.
+    fn tell_wm(&mut self, kind: u32, data: [u32; 5]) {
+        let mut body = Vec::new();
+        body.extend(self.root.to_le_bytes());
+        body.extend(((1u32 << 20) | (1 << 19)).to_le_bytes()); // SubstructureRedirect | Notify
+        body.extend([33, 32, 0, 0]); // ClientMessage, format 32
+        body.extend(self.window.to_le_bytes());
+        body.extend(kind.to_le_bytes());
+        for v in data {
+            body.extend(v.to_le_bytes());
+        }
+        self.request(25, 0, &body); // SendEvent
+    }
+
+    /// `_NET_WM_MOVERESIZE` from where the button went down: `direction` 0–7 the edges and
+    /// corners (from the top left, clockwise), 8 a move.
+    fn move_resize(&mut self, direction: u32) {
+        self.request(27, 0, &0u32.to_le_bytes()); // UngrabPointer: the window manager takes it
+        let (x, y) = self.last_root;
+        self.tell_wm(self.wm.move_resize, [x as u32, y as u32, direction, 1, 1]);
+    }
+
+    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`:
+    /// requests to the window manager (EWMH, ICCCM).
+    pub fn act(&mut self, action: Action) {
+        let window = self.window;
+        match action {
+            Action::Title(title) => {
+                let (name, utf8) = (self.wm.net_wm_name, self.wm.utf8);
+                self.property(window, WM_NAME, utf8, 8, title.as_bytes());
+                self.property(window, name, utf8, 8, title.as_bytes());
+            }
+            Action::Minimize => self.tell_wm(self.wm.change_state, [3, 0, 0, 0, 0]), // iconic
+            Action::Maximize => {
+                let (vert, horz) = (self.wm.maximized_vert, self.wm.maximized_horz);
+                self.tell_wm(self.wm.state, [2, vert, horz, 1, 0]); // toggle
+            }
+            Action::Drag => self.move_resize(8),
+            Action::Dark(dark) => {
+                let text: &[u8] = if dark { b"dark" } else { b"light" };
+                let (variant, utf8) = (self.wm.theme_variant, self.wm.utf8);
+                self.property(window, variant, utf8, 8, text);
+            }
+        }
+        self.flush();
+    }
+
     pub fn close(&mut self) {
         if self.visible {
             self.visible = false;
@@ -705,9 +845,21 @@ impl Window {
                     }
                     6 | 7 => false,
                     _ => {
+                        if button == 1 && press {
+                            self.last_root = (i16_at(m, 20), i16_at(m, 22));
+                            // A frameless window: its edges resize it, as a frame's would.
+                            if let Some(direction) = self.edge(i16_at(m, 24), i16_at(m, 26)) {
+                                self.move_resize(direction);
+                                self.flush();
+                                return false;
+                            }
+                        }
                         out.push(at(i16_at(m, 24), i16_at(m, 26), self.scale));
                         if button == 1 {
                             out.push(if press { Event::Press } else { Event::Release });
+                        }
+                        if button == 3 && press {
+                            out.push(Event::RightPress);
                         }
                         true
                     }
@@ -836,6 +988,10 @@ pub fn key_of(sym: u32, code: u8) -> Option<Key> {
         0xff1b => KEY_ESCAPE,
         0xff08 => KEY_BACKSPACE,
         0xffff => KEY_DELETE,
+        0xff50 | 0xff95 => KEY_HOME,
+        0xff57 | 0xff9c => KEY_END,
+        0xff55 | 0xff9a => KEY_PAGE_UP,
+        0xff56 | 0xff9b => KEY_PAGE_DOWN,
         0xff09 | 0xfe20 => KEY_TAB,
         0xffe1 | 0xffe2 => KEY_SHIFT,
         0xffe3 | 0xffe4 => KEY_CTRL,

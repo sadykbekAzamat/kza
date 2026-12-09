@@ -8,6 +8,7 @@
 use std::ffi::{c_char, c_void, CString};
 use std::time::{Duration, Instant};
 
+use super::session::{Action, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
 use super::session::{Event, Key, KEY_BACKSPACE, KEY_CTRL, KEY_DELETE, KEY_DOWN, KEY_ENTER};
 use super::session::{KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_UP};
 
@@ -77,6 +78,8 @@ pub struct Window {
     pub scale: f64,
     shift: bool,
     control: bool,
+    /// The last left-button press (retained): `терезе_сүйре()` moves the window with it.
+    last_down: Id,
 }
 
 impl Window {
@@ -93,6 +96,23 @@ impl Window {
     unsafe fn m0<R>(&self, o: Id, s: &str) -> R {
         let f: extern "C" fn(Id, Sel) -> R = std::mem::transmute(self.msg);
         f(o, self.sel(s))
+    }
+
+    /// The application's icon in the Dock (a PNG): a program not in an `.app` gets the KZA
+    /// icon instead of a terminal's.
+    unsafe fn set_icon(&self, png: &[u8]) {
+        let bytes: extern "C" fn(Id, Sel, *const u8, u64) -> Id = std::mem::transmute(self.msg);
+        let data = bytes(
+            self.class("NSData"),
+            self.sel("dataWithBytes:length:"),
+            png.as_ptr(),
+            png.len() as u64,
+        );
+        let alloc: Id = self.m0(self.class("NSImage"), "alloc");
+        let image: Id = self.m1(alloc, "initWithData:", data);
+        if !image.is_null() {
+            let _: () = self.m1(self.app, "setApplicationIconImage:", image);
+        }
     }
 
     unsafe fn m1<A, R>(&self, o: Id, s: &str, a: A) -> R {
@@ -113,7 +133,14 @@ impl Window {
 
     /// Opens the window; `None` when Cocoa cannot be reached. `focus`: take the keyboard
     /// (not for test windows).
-    pub fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+    /// `frameless`: the content goes under a transparent title bar (the traffic lights stay).
+    pub fn open(
+        width: f64,
+        height: f64,
+        title: &str,
+        focus: bool,
+        frameless: bool,
+    ) -> Option<Window> {
         let objc = open_lib("/usr/lib/libobjc.A.dylib");
         let appkit = open_lib("/System/Library/Frameworks/AppKit.framework/AppKit");
         let cg = open_lib("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
@@ -162,12 +189,14 @@ impl Window {
                 scale: 1.0,
                 shift: false,
                 control: false,
+                last_down: std::ptr::null_mut(),
             };
             w.app = w.m0(w.class("NSApplication"), "sharedApplication");
             if w.app.is_null() {
                 return None;
             }
             let _: () = w.m1(w.app, "setActivationPolicy:", 0i64);
+            w.set_icon(crate::icon::kza_png());
             let alloc: Id = w.m0(w.class("NSWindow"), "alloc");
             let init: extern "C" fn(Id, Sel, Rect, u64, u64, i8) -> Id = std::mem::transmute(w.msg);
             let rect = Rect {
@@ -180,20 +209,21 @@ impl Window {
                 alloc,
                 w.sel("initWithContentRect:styleMask:backing:defer:"),
                 rect,
-                1 | 2 | 4 | 8,
+                // titled, closable, miniaturizable, resizable; full-size content view
+                1 | 2 | 4 | 8 | if frameless { 1 << 15 } else { 0 },
                 2,
                 0,
             );
             if w.win.is_null() {
                 return None;
             }
+            if frameless {
+                let _: () = w.m1(w.win, "setTitlebarAppearsTransparent:", 1i8);
+                let _: () = w.m1(w.win, "setTitleVisibility:", 1i64); // hidden
+            }
             let _: () = w.m1(w.win, "setReleasedWhenClosed:", 0i8);
             let _: () = w.m1(w.win, "setAcceptsMouseMovedEvents:", 1i8);
-            let title = CString::new(title.replace('\0', "")).unwrap();
-            let t: Id = w.m1(w.class("NSString"), "stringWithUTF8String:", title.as_ptr());
-            if !t.is_null() {
-                let _: () = w.m1(w.win, "setTitle:", t);
-            }
+            w.set_title(title);
             let _: () = w.m0(w.win, "center");
             if focus {
                 let _: () = w.m1(
@@ -260,8 +290,65 @@ impl Window {
         }
     }
 
+    fn string(&self, text: &str) -> Id {
+        let text = CString::new(text.replace('\0', "")).unwrap();
+        unsafe {
+            self.m1(
+                self.class("NSString"),
+                "stringWithUTF8String:",
+                text.as_ptr(),
+            )
+        }
+    }
+
+    fn set_title(&self, title: &str) {
+        let t = self.string(title);
+        if !t.is_null() {
+            unsafe {
+                let _: () = self.m1(self.win, "setTitle:", t);
+            }
+        }
+    }
+
+    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`.
+    pub fn act(&mut self, action: Action) {
+        let none = std::ptr::null_mut::<c_void>();
+        unsafe {
+            let pool = (self.pool_push)();
+            match action {
+                Action::Title(title) => self.set_title(&title),
+                Action::Minimize => {
+                    let _: () = self.m1(self.win, "miniaturize:", none);
+                }
+                Action::Maximize => {
+                    let _: () = self.m1(self.win, "zoom:", none);
+                }
+                Action::Drag => {
+                    if !self.last_down.is_null() {
+                        let _: () =
+                            self.m1(self.win, "performWindowDragWithEvent:", self.last_down);
+                    }
+                }
+                Action::Dark(dark) => {
+                    let name = self.string(if dark {
+                        "NSAppearanceNameDarkAqua"
+                    } else {
+                        "NSAppearanceNameAqua"
+                    });
+                    let look: Id = self.m1(self.class("NSAppearance"), "appearanceNamed:", name);
+                    let _: () = self.m1(self.win, "setAppearance:", look);
+                }
+            }
+            (self.pool_pop)(pool);
+        }
+    }
+
     pub fn is_visible(&self) -> bool {
-        unsafe { self.m0::<i8>(self.win, "isVisible") != 0 }
+        // A minimized window (`терезе_кішірейт()`, the yellow button) is still open.
+        unsafe {
+            self.m0::<i8>(self.win, "isVisible") != 0
+                || self.m0::<i8>(self.win, "isMiniaturized") != 0
+        }
     }
 
     /// Handles the system's events for `seconds`, or (`wait`) until some input has come.
@@ -328,10 +415,33 @@ impl Window {
                 let p: Point = self.m0(ev, "locationInWindow");
                 out.push(Event::Mouse(p.x, self.height - p.y));
                 match kind {
-                    1 => out.push(Event::Press),
+                    1 => {
+                        out.push(Event::Press);
+                        let _: Id = self.m0(ev, "retain");
+                        if !self.last_down.is_null() {
+                            let _: () = self.m0(self.last_down, "release");
+                        }
+                        self.last_down = ev;
+                    }
                     2 => out.push(Event::Release),
                     _ => {}
                 }
+                let _: () = self.m1(self.app, "sendEvent:", ev);
+                // The title bar moves the window in a loop of its own that takes the button's
+                // release: the program gets it here.
+                if kind == 1 {
+                    let buttons: u64 = self.m0(self.class("NSEvent"), "pressedMouseButtons");
+                    if buttons & 1 == 0 {
+                        out.push(Event::Release);
+                    }
+                }
+                true
+            }
+            3 => {
+                // Right mouse down: where, then the press (a context menu).
+                let p: Point = self.m0(ev, "locationInWindow");
+                out.push(Event::Mouse(p.x, self.height - p.y));
+                out.push(Event::RightPress);
                 let _: () = self.m1(self.app, "sendEvent:", ev);
                 true
             }
@@ -419,6 +529,10 @@ fn key(code: u16) -> Option<Key> {
         51 => KEY_BACKSPACE,
         53 => KEY_ESCAPE,
         117 => KEY_DELETE,
+        115 => KEY_HOME,
+        119 => KEY_END,
+        116 => KEY_PAGE_UP,
+        121 => KEY_PAGE_DOWN,
         123 => KEY_LEFT,
         124 => KEY_RIGHT,
         125 => KEY_DOWN,
@@ -427,4 +541,147 @@ fn key(code: u16) -> Option<Key> {
         59 | 62 => KEY_CTRL,
         _ => return None,
     })
+}
+
+/// Objective-C's three functions, for code that has no window (`dialog`).
+struct Objc {
+    get_class: extern "C" fn(*const c_char) -> Id,
+    sel_name: extern "C" fn(*const c_char) -> Sel,
+    msg: *mut c_void,
+}
+
+impl Objc {
+    fn load() -> Option<Objc> {
+        let objc = open_lib("/usr/lib/libobjc.A.dylib");
+        open_lib("/System/Library/Frameworks/AppKit.framework/AppKit");
+        let (class, sel, msg) = (
+            sym(objc, "objc_getClass"),
+            sym(objc, "sel_registerName"),
+            sym(objc, "objc_msgSend"),
+        );
+        if class.is_null() || sel.is_null() || msg.is_null() {
+            return None;
+        }
+        // SAFETY: the libobjc functions with their C signatures.
+        unsafe {
+            Some(Objc {
+                get_class: std::mem::transmute(class),
+                sel_name: std::mem::transmute(sel),
+                msg,
+            })
+        }
+    }
+
+    fn class(&self, name: &str) -> Id {
+        let c = CString::new(name).unwrap();
+        (self.get_class)(c.as_ptr())
+    }
+
+    fn sel(&self, name: &str) -> Sel {
+        let c = CString::new(name).unwrap();
+        (self.sel_name)(c.as_ptr())
+    }
+
+    unsafe fn m0<R>(&self, o: Id, s: &str) -> R {
+        let f: extern "C" fn(Id, Sel) -> R = std::mem::transmute(self.msg);
+        f(o, self.sel(s))
+    }
+
+    unsafe fn m1<A, R>(&self, o: Id, s: &str, a: A) -> R {
+        let f: extern "C" fn(Id, Sel, A) -> R = std::mem::transmute(self.msg);
+        f(o, self.sel(s), a)
+    }
+
+    fn string(&self, text: &str) -> Id {
+        let text = CString::new(text.replace('\0', "")).unwrap();
+        unsafe {
+            self.m1(
+                self.class("NSString"),
+                "stringWithUTF8String:",
+                text.as_ptr(),
+            )
+        }
+    }
+}
+
+/// `файл_ашу_терезесі`, `файл_сақтау_терезесі`, `бума_таңдау_терезесі`: a modal panel (on the
+/// main thread); the chosen path, `None` when cancelled. `KZA_DIALOG_CLOSE_AFTER=<ms>`: the
+/// panel closes by itself and the application does not take the focus (tests).
+pub fn dialog(dialog: &crate::dialogs::Dialog) -> Option<String> {
+    use crate::dialogs::Dialog;
+    let o = Objc::load()?;
+    let close_after: Option<f64> = std::env::var("KZA_DIALOG_CLOSE_AFTER")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    unsafe {
+        let pool_push: extern "C" fn() -> *mut c_void = std::mem::transmute(sym(
+            open_lib("/usr/lib/libobjc.A.dylib"),
+            "objc_autoreleasePoolPush",
+        ));
+        let pool_pop: extern "C" fn(*mut c_void) = std::mem::transmute(sym(
+            open_lib("/usr/lib/libobjc.A.dylib"),
+            "objc_autoreleasePoolPop",
+        ));
+        let pool = pool_push();
+        let app: Id = o.m0(o.class("NSApplication"), "sharedApplication");
+        let none = std::ptr::null_mut::<c_void>();
+        let panel: Id = match dialog {
+            Dialog::Save(name) => {
+                let panel: Id = o.m0(o.class("NSSavePanel"), "savePanel");
+                let _: () = o.m1(panel, "setNameFieldStringValue:", o.string(name));
+                panel
+            }
+            _ => o.m0(o.class("NSOpenPanel"), "openPanel"),
+        };
+        let folder = *dialog == Dialog::Folder;
+        if !matches!(dialog, Dialog::Save(_)) {
+            let _: () = o.m1(panel, "setCanChooseFiles:", i8::from(!folder));
+            let _: () = o.m1(panel, "setCanChooseDirectories:", i8::from(folder));
+            let _: () = o.m1(panel, "setAllowsMultipleSelection:", 0i8);
+        }
+        let _: () = o.m1(panel, "setCanCreateDirectories:", 1i8);
+        if let Dialog::Open(extensions) = dialog {
+            if !extensions.is_empty() {
+                let types: Id = o.m0(o.class("NSMutableArray"), "array");
+                for e in extensions {
+                    let _: () = o.m1(types, "addObject:", o.string(e));
+                }
+                let _: () = o.m1(panel, "setAllowedFileTypes:", types);
+            }
+        }
+        match close_after {
+            Some(ms) => {
+                // abortModal after the delay, also while the panel runs its modal loop.
+                let modes: Id = o.m0(o.class("NSMutableArray"), "array");
+                let _: () = o.m1(modes, "addObject:", o.string("kCFRunLoopCommonModes"));
+                let f: extern "C" fn(Id, Sel, Sel, Id, f64, Id) = std::mem::transmute(o.msg);
+                f(
+                    app,
+                    o.sel("performSelector:withObject:afterDelay:inModes:"),
+                    o.sel("abortModal"),
+                    none,
+                    ms / 1000.0,
+                    modes,
+                );
+            }
+            None => {
+                let _: () = o.m1(app, "setActivationPolicy:", 0i64);
+                let _: () = o.m1(app, "activateIgnoringOtherApps:", 1i8);
+            }
+        }
+        let response: i64 = o.m0(panel, "runModal");
+        let mut path = None;
+        if response == 1 {
+            let url: Id = o.m0(panel, "URL");
+            if !url.is_null() {
+                let text: Id = o.m0(url, "path");
+                let c: *const c_char = o.m0(text, "UTF8String");
+                if !c.is_null() {
+                    path = Some(std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned());
+                }
+            }
+        }
+        pool_pop(pool);
+        path
+    }
 }

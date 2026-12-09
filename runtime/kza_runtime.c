@@ -51,6 +51,18 @@ static const char KZA_MSG_NEG_EXP[] = "negative exponent";
 static const char KZA_MSG_FILE_READ[] = "\" cannot be read";
 static const char KZA_MSG_FILE_UTF8[] = "\" is not UTF-8 text";
 static const char KZA_MSG_FILE_WRITE[] = "\" cannot be written";
+static const char KZA_MSG_FILE_NOT_FOUND[] = "\" not found";
+static const char KZA_MSG_FILE_NO_PERMISSION[] = "\" - no permission";
+static const char KZA_MSG_FILE_NO_FOLDER[] = "\" - its folder does not exist";
+static const char KZA_MSG_FILE_NOT_A_FOLDER[] = "\" is not a folder";
+static const char KZA_MSG_FILE_NOT_A_FILE[] = "\" is not a file";
+static const char KZA_MSG_FILE_NOT_EMPTY[] = "\" folder is not empty";
+static const char KZA_MSG_FILE_CANNOT_CREATE[] = "\" folder cannot be made";
+static const char KZA_MSG_FILE_CANNOT_LIST[] = "\" folder cannot be read";
+static const char KZA_MSG_FILE_CANNOT_DELETE[] = "\" cannot be deleted";
+static const char KZA_MSG_FILE_CANNOT_RENAME[] = "\" cannot be renamed";
+static const char KZA_MSG_FILE_BAD_NAME[] = "\" is not a program's name";
+static const char KZA_MSG_FILE_NO_HOME[] = "no data folder: HOME is not set";
 static const char KZA_MSG_DICT_NO_KEY[] = " key not found";
 static const char KZA_WORD_OBJECT[] = " object>";
 static void kza_mark_globals(void) {}
@@ -67,10 +79,15 @@ static void kza_mark_globals(void) {}
 #include <windows.h>
 #define kza_isatty(f) _isatty(_fileno(f))
 #else
+#include <dirent.h>
 #include <unistd.h>
 #define kza_isatty(f) isatty(fileno(f))
+#ifdef __APPLE__
+#include <mach-o/dyld.h> /* _NSGetExecutablePath */
+#endif
 #endif
 
+#include <errno.h>
 #include <float.h>
 #include <inttypes.h>
 #include <math.h>
@@ -83,6 +100,10 @@ static void kza_mark_globals(void) {}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Something running in the background (HTTP requests): a window's oqigha_kut() then does
+ * not sleep until input comes. Set by the parts that start such work. */
+static int (*kza_busy_hook)(void) = NULL;
 
 #if defined(__GNUC__) || defined(__clang__)
 #define KZA_NORETURN __attribute__((noreturn))
@@ -473,6 +494,19 @@ static kza_str kza_str_lit(const char *ptr, int64_t len) {
     s.ptr = ptr;
     s.len = len;
     return s;
+}
+
+/* `жүйе()`: the system the program runs on (ui::system_name). */
+static kza_str kza_system_name(void) {
+#if defined(__APPLE__)
+    return kza_str_lit("macos", 5);
+#elif defined(_WIN32)
+    return kza_str_lit("windows", 7);
+#elif defined(__linux__)
+    return kza_str_lit("linux", 5);
+#else
+    return kza_str_lit("unix", 4);
+#endif
 }
 
 static kza_str kza_cstr(const char *text) {
@@ -1316,7 +1350,10 @@ static wchar_t *kza_wide_path(kza_str path) {
  * opens (as in Rust). */
 static FILE *kza_fopen(kza_str path, const char *mode) {
     FILE *f;
-    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return NULL;
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) {
+        errno = path.len == 0 ? ENOENT : EINVAL; /* as Rust's errors: not found, other */
+        return NULL;
+    }
 #ifdef _WIN32
     {
         wchar_t *wide = kza_wide_path(path), wide_mode[4];
@@ -1363,6 +1400,35 @@ static int kza_valid_utf8(const unsigned char *s, size_t n) {
     return 1;
 }
 
+/* ------------------------------------------------------------ files and folders (src/files.rs) */
+
+enum { KZA_FILE_NOT_FOUND = 1, KZA_FILE_NO_PERMISSION, KZA_FILE_OTHER };
+
+/* files::Fail from errno (Rust's ErrorKind: NotFound, PermissionDenied, the rest). */
+static int kza_file_fail(int e) {
+    if (e == ENOENT) return KZA_FILE_NOT_FOUND;
+    if (e == EACCES || e == EPERM) return KZA_FILE_NO_PERMISSION;
+    return KZA_FILE_OTHER;
+}
+
+#ifdef _WIN32
+static int kza_file_fail_win(DWORD e) {
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return KZA_FILE_NOT_FOUND;
+    if (e == ERROR_ACCESS_DENIED) return KZA_FILE_NO_PERMISSION;
+    return KZA_FILE_OTHER;
+}
+#endif
+
+/* files::explain */
+static KZA_NORETURN void kza_file_error(kza_str path, int fail, const char *not_found, const char *otherwise,
+                                        int line, int col) {
+    kza_parse_error(path,
+                    fail == KZA_FILE_NOT_FOUND       ? not_found
+                    : fail == KZA_FILE_NO_PERMISSION ? KZA_MSG_FILE_NO_PERMISSION
+                                                     : otherwise,
+                    line, col);
+}
+
 /* `файл_оқы` */
 static kza_str kza_read_file(kza_str path, int line, int col) {
     FILE *f = kza_fopen(path, "rb");
@@ -1370,7 +1436,7 @@ static kza_str kza_read_file(kza_str path, int line, int col) {
     char chunk[4096];
     size_t n;
     int failed;
-    if (!f) kza_parse_error(path, KZA_MSG_FILE_READ, line, col);
+    if (!f) kza_file_error(path, kza_file_fail(errno), KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_READ, line, col);
     kza_buf_init(&b);
     while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) kza_buf_add_bytes(&b, chunk, n);
     failed = ferror(f); /* a directory, for one */
@@ -1385,6 +1451,7 @@ static kza_str kza_read_file(kza_str path, int line, int col) {
 static void kza_write_file(kza_str path, kza_str text, int append, int line, int col) {
     FILE *f = kza_fopen(path, append ? "ab" : "wb");
     int ok = f != NULL;
+    if (!f) kza_file_error(path, kza_file_fail(errno), KZA_MSG_FILE_NO_FOLDER, KZA_MSG_FILE_WRITE, line, col);
     if (ok && text.len > 0) ok = fwrite(text.ptr, 1, (size_t)text.len, f) == (size_t)text.len;
     if (f && fclose(f) != 0) ok = 0;
     if (!ok) kza_parse_error(path, KZA_MSG_FILE_WRITE, line, col);
@@ -1407,6 +1474,374 @@ static bool kza_file_exists(kza_str path) {
         return stat(kza_str_c(path), &st) == 0;
     }
 #endif
+}
+
+/* A path the system takes: NULL for an empty one or one with a NUL byte (which Rust refuses
+ * too). Free it. */
+#ifdef _WIN32
+static wchar_t *kza_sys_path(kza_str path) {
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return NULL;
+    return kza_wide_path(path);
+}
+#else
+static char *kza_sys_path(kza_str path) {
+    char *c;
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return NULL;
+    c = (char *)malloc((size_t)path.len + 1);
+    if (!c) kza_out_of_memory();
+    memcpy(c, path.ptr, (size_t)path.len);
+    c[path.len] = '\0';
+    return c;
+}
+#endif
+
+/* `бума_ма` (`here`: the name itself, a link not followed). */
+static bool kza_dir_check(kza_str path, int here) {
+#ifdef _WIN32
+    wchar_t *p = kza_sys_path(path);
+    DWORD a;
+    (void)here;
+    if (!p) return false;
+    a = GetFileAttributesW(p);
+    free(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    char *p = kza_sys_path(path);
+    struct stat st;
+    int r;
+    if (!p) return false;
+    r = here ? lstat(p, &st) : stat(p, &st);
+    free(p);
+    return r == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static bool kza_is_dir(kza_str path) {
+    return kza_dir_check(path, 0);
+}
+
+/* The name itself exists (a link too). */
+static bool kza_exists_here(kza_str path) {
+#ifdef _WIN32
+    wchar_t *p = kza_sys_path(path);
+    DWORD a;
+    if (!p) return false;
+    a = GetFileAttributesW(p);
+    free(p);
+    return a != INVALID_FILE_ATTRIBUTES;
+#else
+    char *p = kza_sys_path(path);
+    struct stat st;
+    int r;
+    if (!p) return false;
+    r = lstat(p, &st);
+    free(p);
+    return r == 0;
+#endif
+}
+
+/* One folder; 0, or why not. */
+static int kza_mkdir_one(kza_str path) {
+#ifdef _WIN32
+    wchar_t *p = kza_sys_path(path);
+    int fail = 0;
+    if (!p) return KZA_FILE_OTHER;
+    if (!CreateDirectoryW(p, NULL)) fail = kza_file_fail_win(GetLastError());
+    free(p);
+    return fail;
+#else
+    char *p = kza_sys_path(path);
+    int fail = 0;
+    if (!p) return KZA_FILE_OTHER;
+    if (mkdir(p, 0777) != 0) fail = kza_file_fail(errno);
+    free(p);
+    return fail;
+#endif
+}
+
+static int kza_is_separator(char c) {
+#ifdef _WIN32
+    return c == '/' || c == '\\';
+#else
+    return c == '/';
+#endif
+}
+
+/* `бума_жаса`: the folder and those above it (as Rust's create_dir_all). */
+static void kza_make_dir(kza_str path, int line, int col) {
+    int64_t i;
+    if (path.len == 0) return;
+    if (memchr(path.ptr, 0, (size_t)path.len)) kza_parse_error(path, KZA_MSG_FILE_CANNOT_CREATE, line, col);
+    for (i = 1; i <= path.len; i++) {
+        kza_str prefix;
+        int fail;
+        if (i < path.len && !kza_is_separator(path.ptr[i])) continue;
+        prefix = kza_str_lit(path.ptr, i);
+        if (kza_is_dir(prefix)) continue;
+        fail = kza_mkdir_one(prefix);
+        if (fail && !kza_is_dir(prefix))
+            kza_file_error(path, fail, KZA_MSG_FILE_CANNOT_CREATE, KZA_MSG_FILE_CANNOT_CREATE, line, col);
+    }
+}
+
+static int kza_names_order(const void *a, const void *b) {
+    return kza_str_cmp(*(const kza_str *)a, *(const kza_str *)b);
+}
+
+/* The names in a folder (UTF-8 ones; not `.` and `..`) into `l`: 0, or why not. */
+static int kza_read_names(kza_str path, kza_list *l) {
+#ifdef _WIN32
+    kza_buf b;
+    wchar_t *pattern;
+    WIN32_FIND_DATAW found;
+    HANDLE h;
+    if (path.len == 0 || memchr(path.ptr, 0, (size_t)path.len)) return path.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+    kza_buf_init(&b);
+    kza_buf_add(&b, path);
+    if (!kza_is_separator(path.ptr[path.len - 1])) kza_buf_add_cstr(&b, "\\");
+    kza_buf_add_cstr(&b, "*");
+    pattern = kza_wide_path(kza_buf_finish(&b));
+    h = FindFirstFileW(pattern, &found);
+    free(pattern);
+    if (h == INVALID_HANDLE_VALUE) return kza_file_fail_win(GetLastError());
+    do {
+        int n;
+        char *name;
+        if (wcscmp(found.cFileName, L".") == 0 || wcscmp(found.cFileName, L"..") == 0) continue;
+        n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, found.cFileName, -1, NULL, 0, NULL, NULL);
+        if (n <= 0) continue; /* not Unicode: left out, as in Rust */
+        name = kza_alloc_text((size_t)n);
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, found.cFileName, -1, name, n, NULL, NULL);
+        KZA_PUSH(l, kza_str, kza_str_lit(name, (int64_t)n - 1));
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    return 0;
+#else
+    char *p = kza_sys_path(path);
+    DIR *d;
+    struct dirent *e;
+    if (!p) return path.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+    d = opendir(p);
+    free(p);
+    if (!d) return kza_file_fail(errno);
+    while ((e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        char *name;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        if (!kza_valid_utf8((const unsigned char *)e->d_name, n)) continue;
+        name = kza_alloc_text(n + 1);
+        memcpy(name, e->d_name, n + 1);
+        KZA_PUSH(l, kza_str, kza_str_lit(name, (int64_t)n));
+    }
+    closedir(d);
+    return 0;
+#endif
+}
+
+/* `бума_тізімі`: in order (by code point). */
+static kza_list *kza_list_dir(kza_str path, int line, int col) {
+    kza_list *l;
+    int fail;
+    if (kza_file_exists(path) && !kza_is_dir(path)) kza_parse_error(path, KZA_MSG_FILE_NOT_A_FOLDER, line, col);
+    l = kza_list_new(sizeof(kza_str), 8);
+    fail = kza_read_names(path, l);
+    if (fail) kza_file_error(path, fail, KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_CANNOT_LIST, line, col);
+    if (l->len > 1) qsort(l->data, (size_t)l->len, l->size, kza_names_order);
+    return l;
+}
+
+/* `файл_жой`: a file, or an empty folder. */
+static void kza_remove_file(kza_str path, int line, int col) {
+    int fail = 0;
+    if (!kza_exists_here(path)) kza_parse_error(path, KZA_MSG_FILE_NOT_FOUND, line, col);
+    if (kza_dir_check(path, 1)) {
+        kza_list *names = kza_list_new(sizeof(kza_str), 8);
+        fail = kza_read_names(path, names);
+        if (fail) kza_file_error(path, fail, KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_CANNOT_DELETE, line, col);
+        if (names->len > 0) kza_parse_error(path, KZA_MSG_FILE_NOT_EMPTY, line, col);
+#ifdef _WIN32
+        {
+            wchar_t *p = kza_sys_path(path);
+            if (!RemoveDirectoryW(p)) fail = kza_file_fail_win(GetLastError());
+            free(p);
+        }
+#else
+        {
+            char *p = kza_sys_path(path);
+            if (rmdir(p) != 0) fail = kza_file_fail(errno);
+            free(p);
+        }
+#endif
+    } else {
+#ifdef _WIN32
+        wchar_t *p = kza_sys_path(path);
+        if (!DeleteFileW(p)) fail = kza_file_fail_win(GetLastError());
+        free(p);
+#else
+        char *p = kza_sys_path(path);
+        if (unlink(p) != 0) fail = kza_file_fail(errno);
+        free(p);
+#endif
+    }
+    if (fail) kza_file_error(path, fail, KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_CANNOT_DELETE, line, col);
+}
+
+/* `файл_атын_өзгерт`: a file there is replaced (as Rust's fs::rename). */
+static void kza_rename_file(kza_str from, kza_str to, int line, int col) {
+    int fail = 0;
+    if (!kza_exists_here(from)) kza_parse_error(from, KZA_MSG_FILE_NOT_FOUND, line, col);
+#ifdef _WIN32
+    {
+        wchar_t *a = kza_sys_path(from), *b = kza_sys_path(to);
+        if (!b) fail = to.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+        else if (!MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) fail = kza_file_fail_win(GetLastError());
+        free(a);
+        free(b);
+    }
+#else
+    {
+        char *a = kza_sys_path(from), *b = kza_sys_path(to);
+        if (!b) fail = to.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+        else if (rename(a, b) != 0) fail = kza_file_fail(errno);
+        free(a);
+        free(b);
+    }
+#endif
+    if (fail == KZA_FILE_NOT_FOUND) kza_parse_error(to, KZA_MSG_FILE_NO_FOLDER, line, col);
+    if (fail) kza_file_error(from, fail, KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_CANNOT_RENAME, line, col);
+}
+
+/* `файл_өлшемі`: in bytes. */
+static int64_t kza_file_size(kza_str path, int line, int col) {
+    int fail = 0;
+    int64_t size = 0;
+    if (kza_is_dir(path)) kza_parse_error(path, KZA_MSG_FILE_NOT_A_FILE, line, col);
+#ifdef _WIN32
+    {
+        wchar_t *p = kza_sys_path(path);
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        if (!p) fail = path.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+        else if (!GetFileAttributesExW(p, GetFileExInfoStandard, &data)) fail = kza_file_fail_win(GetLastError());
+        else size = (int64_t)(((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow);
+        free(p);
+    }
+#else
+    {
+        char *p = kza_sys_path(path);
+        struct stat st;
+        if (!p) fail = path.len == 0 ? KZA_FILE_NOT_FOUND : KZA_FILE_OTHER;
+        else if (stat(p, &st) != 0) fail = kza_file_fail(errno);
+        else size = (int64_t)st.st_size;
+        free(p);
+    }
+#endif
+    if (fail) kza_file_error(path, fail, KZA_MSG_FILE_NOT_FOUND, KZA_MSG_FILE_NOT_FOUND, line, col);
+    return size;
+}
+
+/* `жол_біріктір(а, б)`: files::join */
+static kza_str kza_join_path(kza_str a, kza_str b) {
+    kza_buf r;
+    if (a.len == 0) return b;
+    kza_buf_init(&r);
+    kza_buf_add(&r, a);
+#ifdef _WIN32
+    if (!kza_is_separator(a.ptr[a.len - 1])) kza_buf_add_cstr(&r, "\\");
+#else
+    if (a.ptr[a.len - 1] != '/') kza_buf_add_cstr(&r, "/");
+#endif
+    kza_buf_add(&r, b);
+    return kza_buf_finish(&r);
+}
+
+/* An environment variable as UTF-8 text, or NULL when unset or empty. */
+static const char *kza_env_text(const char *name) {
+#ifdef _WIN32
+    wchar_t wide_name[64], *value;
+    int i, n;
+    char *text;
+    for (i = 0; name[i] && i < 63; i++) wide_name[i] = (wchar_t)(unsigned char)name[i];
+    wide_name[i] = 0;
+    value = _wgetenv(wide_name);
+    if (!value || !value[0]) return NULL;
+    n = WideCharToMultiByte(CP_UTF8, 0, value, -1, NULL, 0, NULL, NULL);
+    text = kza_alloc_text((size_t)n);
+    WideCharToMultiByte(CP_UTF8, 0, value, -1, text, n, NULL, NULL);
+    return text;
+#else
+    const char *value = getenv(name);
+    return value && value[0] ? value : NULL;
+#endif
+}
+
+/* `деректер_бумасы(атауы)`: files::data_dir */
+static kza_str kza_data_dir(kza_str name, int line, int col) {
+    const char *home;
+    kza_str base, path;
+    int64_t i;
+    int bad = name.len == 0 || (name.len == 1 && name.ptr[0] == '.') ||
+              (name.len == 2 && name.ptr[0] == '.' && name.ptr[1] == '.');
+    for (i = 0; i < name.len; i++)
+        if (name.ptr[i] == '/' || name.ptr[i] == '\\' || name.ptr[i] == ':' || name.ptr[i] == 0) bad = 1;
+    if (bad) kza_parse_error(name, KZA_MSG_FILE_BAD_NAME, line, col);
+    if ((home = kza_env_text("KZA_DATA_HOME")) != NULL) {
+        base = kza_str_lit(home, (int64_t)strlen(home));
+    } else {
+#if defined(_WIN32)
+        home = kza_env_text("APPDATA");
+        if (!home) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_FILE_NO_HOME, line, col);
+        base = kza_str_lit(home, (int64_t)strlen(home));
+#elif defined(__APPLE__)
+        home = kza_env_text("HOME");
+        if (!home) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_FILE_NO_HOME, line, col);
+        base = kza_join_path(kza_str_lit(home, (int64_t)strlen(home)), kza_str_lit("Library/Application Support", 27));
+#else
+        home = kza_env_text("XDG_DATA_HOME");
+        if (home && home[0] == '/') {
+            base = kza_str_lit(home, (int64_t)strlen(home));
+        } else {
+            home = kza_env_text("HOME");
+            if (!home) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_FILE_NO_HOME, line, col);
+            base = kza_join_path(kza_str_lit(home, (int64_t)strlen(home)), kza_str_lit(".local/share", 12));
+        }
+#endif
+    }
+    path = kza_join_path(base, name);
+    kza_make_dir(path, line, col);
+    return path;
+}
+
+/* `бағдарлама_бумасы()`: the executable's folder. */
+static kza_str kza_program_dir(void) {
+    char *path = NULL;
+    int64_t i;
+#if defined(_WIN32)
+    wchar_t wide[32768];
+    DWORD n = GetModuleFileNameW(NULL, wide, 32768);
+    if (n > 0 && n < 32768) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, wide, (int)n, NULL, 0, NULL, NULL);
+        path = kza_alloc_text((size_t)len + 1);
+        WideCharToMultiByte(CP_UTF8, 0, wide, (int)n, path, len, NULL, NULL);
+        path[len] = '\0';
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(NULL, &size);
+    path = kza_alloc_text((size_t)size + 1);
+    if (_NSGetExecutablePath(path, &size) != 0) path = NULL;
+#elif defined(__linux__)
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n > 0) {
+        path = kza_alloc_text((size_t)n + 1);
+        memcpy(path, buf, (size_t)n);
+        path[n] = '\0';
+    }
+#endif
+    if (!path) return kza_str_lit(".", 1);
+    for (i = (int64_t)strlen(path) - 1; i >= 0; i--)
+        if (kza_is_separator(path[i])) return kza_str_lit(path, i > 0 ? i : 1);
+    return kza_str_lit(".", 1);
 }
 
 /* Strings */

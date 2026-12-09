@@ -24,7 +24,8 @@ COMMANDS:
                                 --target <os>  build for another system: windows, linux,
                                                macos, windows-arm64, linux-arm64, macos-x64
                                 --emit c       write the C code only
-                                --icon <f.ico> the icon of a Windows program (default: KZA's)
+                                --icon <file>  the program's icon, .ico or .png (default: KZA's)
+                                --app          a macOS application: <name>.app with its icon
     fmt <files.kza>    Put programs in the standard layout (indentation, spaces); --check only checks
     lsp                Language server for editors (Language Server Protocol over stdio)
     setup              Download Zig (~50 MB, once): builds for every system, no C compiler needed
@@ -128,6 +129,7 @@ fn report_all(errors: &[kza::KzaError], sources: &kza::Sources) {
 }
 
 fn cmd_run(path: &str) -> u8 {
+    kza::files::set_program_dir(Path::new(path));
     let Some(source) = read_source(path) else {
         return 1;
     };
@@ -220,12 +222,13 @@ const NO_C_COMPILER: u8 = 3;
 
 fn cmd_build(args: &[String]) -> u8 {
     const USAGE: &str =
-        "build <file.kza> [-o <output>] [--target <os>] [--emit c] [--icon <file.ico>]";
+        "build <file.kza> [-o <output>] [--target <os>] [--emit c] [--icon <file.ico|file.png>] [--app]";
     let mut input = None;
     let mut output = None;
     let mut icon_path: Option<String> = None;
     let mut target = None;
     let mut emit_c = false;
+    let mut app = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -256,6 +259,7 @@ fn cmd_build(args: &[String]) -> u8 {
                 Some(value) => icon_path = Some(value.clone()),
                 None => return usage(USAGE),
             },
+            "--app" => app = true,
             _ if input.is_none() => input = Some(arg.clone()),
             _ => return usage(USAGE),
         }
@@ -266,16 +270,44 @@ fn cmd_build(args: &[String]) -> u8 {
     let Some(source) = read_source(&path) else {
         return 1;
     };
-    let icon = match &icon_path {
-        None => None,
+    // --icon: an .ico (Windows; its largest PNG image elsewhere) or a PNG (made into an .ico
+    // for Windows, used as it is on macOS and for a Linux window).
+    let (icon, icon_png) = match &icon_path {
+        None => (None, None),
         Some(icon_path) => match fs::read(icon_path) {
-            Ok(bytes) if kza::native::is_icon(&bytes) => Some(bytes),
+            Ok(bytes) if kza::native::is_icon(&bytes) => {
+                let png = kza::icon::pngs_in_ico(&bytes)
+                    .into_iter()
+                    .max_by_key(|(size, _)| *size)
+                    .map(|(_, png)| png.to_vec());
+                (Some(bytes), png)
+            }
+            Ok(bytes) if kza::icon::png_size(&bytes).is_some() => {
+                (kza::icon::ico_from_png(&bytes), Some(bytes))
+            }
             Ok(_) => {
-                eprintln!("қате: '{icon_path}' белгіше (.ico) файлы емес");
+                eprintln!("қате: '{icon_path}' белгіше (.ico не .png) файлы емес");
                 return 2;
             }
             Err(e) => {
                 eprintln!("қате: '{icon_path}' файлын оқу мүмкін болмады: {e}");
+                return 2;
+            }
+        },
+    };
+    let macos = target.map_or(cfg!(target_os = "macos"), |t| t.name.starts_with("macos"));
+    if app && !macos {
+        eprintln!("қате: --app тек macOS бағдарламаларына (--target macos)");
+        return 2;
+    }
+    // The .app's icon: checked before anything is built.
+    let icns = match (&icon_png, app) {
+        (_, false) => None,
+        (None, true) => Some(kza::icon::kza_icns()),
+        (Some(png), true) => match kza::icon::icns_from_pngs(&[png]) {
+            Ok(icns) => Some(icns),
+            Err(message) => {
+                eprintln!("қате: {message}");
                 return 2;
             }
         },
@@ -288,7 +320,7 @@ fn cmd_build(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let c_code = match kza::codegen_c::generate(&compiled.module, &sources) {
+    let mut c_code = match kza::codegen_c::generate(&compiled.module, &sources) {
         Ok(code) => code,
         Err(error) => {
             report(&error, &sources);
@@ -299,6 +331,10 @@ fn cmd_build(args: &[String]) -> u8 {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "program".to_string());
+
+    if let Some(png) = &icon_png {
+        kza::codegen_c::set_icon(&mut c_code, png);
+    }
 
     if emit_c {
         let out = output.unwrap_or_else(|| format!("{stem}.c"));
@@ -317,8 +353,51 @@ fn cmd_build(args: &[String]) -> u8 {
     if windows && out.extension().is_none() {
         out.set_extension("exe");
     }
-    if icon.is_some() && !windows {
-        eprintln!("ескерту: --icon тек Windows бағдарламаларына қолданылады");
+    // Linux: the icon of the program's window (`_NET_WM_ICON`, from a PNG).
+    if icon.is_some() && !windows && !macos && (!window || icon_png.is_none()) {
+        eprintln!("ескерту: Linux-та --icon тек терезе ашатын бағдарламаның терезесіне қолданылады (PNG суретімен)");
+    }
+    // --app: <name>.app/Contents/{Info.plist, MacOS/<name>, Resources/icon.icns}.
+    let bundle = app.then(|| {
+        let mut bundle = out.clone();
+        if bundle.extension().and_then(|e| e.to_str()) != Some("app") {
+            bundle.set_extension("app");
+        }
+        bundle
+    });
+    if let Some(bundle) = &bundle {
+        let name = bundle
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| stem.clone());
+        if bundle.exists() {
+            // Only an earlier bundle is replaced, never another directory.
+            if !bundle.join("Contents/Info.plist").exists() {
+                eprintln!("қате: '{}' бар, бірақ ол .app емес", bundle.display());
+                return 2;
+            }
+            let _ = fs::remove_dir_all(bundle);
+        }
+        let contents = bundle.join("Contents");
+        let made = fs::create_dir_all(contents.join("MacOS"))
+            .and_then(|_| fs::create_dir_all(contents.join("Resources")))
+            .and_then(|_| {
+                fs::write(
+                    contents.join("Info.plist"),
+                    kza::icon::info_plist(&name, &name, &stem),
+                )
+            })
+            .and_then(|_| {
+                fs::write(
+                    contents.join("Resources/icon.icns"),
+                    icns.as_deref().unwrap_or_default(),
+                )
+            });
+        if let Err(e) = made {
+            eprintln!("қате: '{}' жасалмады: {e}", bundle.display());
+            return 1;
+        }
+        out = contents.join("MacOS").join(&name);
     }
     let Some(compiler) = choose_compiler(target) else {
         return NO_C_COMPILER;
@@ -358,6 +437,17 @@ fn cmd_build(args: &[String]) -> u8 {
     let _ = fs::remove_dir_all(&dir);
     match result {
         Ok(()) => {
+            if let Some(bundle) = &bundle {
+                // An ad-hoc signature for the whole bundle, where macOS can make one.
+                if cfg!(target_os = "macos") {
+                    let _ = process::Command::new("codesign")
+                        .args(["--force", "--sign", "-"])
+                        .arg(bundle)
+                        .output();
+                }
+                println!("✓ {} құрастырылды", bundle.display());
+                return 0;
+            }
             println!("✓ {} құрастырылды", out.display());
             0
         }

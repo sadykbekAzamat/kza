@@ -1963,11 +1963,21 @@ impl Checker {
             Builtin::UiTextWidth => (vec![s, f, b], Type::Float),
             Builtin::UiColor => (vec![i.clone(), i.clone(), i.clone(), i], Type::Str),
             Builtin::UiMouseX | Builtin::UiMouseY | Builtin::UiScroll => (vec![], Type::Float),
-            Builtin::UiMouseDown | Builtin::UiMousePressed | Builtin::UiMouseReleased => {
-                (vec![], Type::Bool)
-            }
+            Builtin::UiMouseDown
+            | Builtin::UiMousePressed
+            | Builtin::UiMouseReleased
+            | Builtin::UiRightPressed => (vec![], Type::Bool),
             Builtin::UiKeyDown | Builtin::UiKeyPressed => (vec![s], Type::Bool),
             Builtin::UiTypedText => (vec![], Type::Str),
+            Builtin::UiImage => (vec![s, f.clone(), f.clone(), f.clone(), f], Type::Null),
+            Builtin::UiImageWidth | Builtin::UiImageHeight => (vec![s], Type::Int),
+            Builtin::UiClip => (vec![f.clone(), f.clone(), f.clone(), f], Type::Null),
+            Builtin::UiTitle => (vec![s], Type::Null),
+            Builtin::UiDark => (vec![b], Type::Null),
+            Builtin::UiMinimize | Builtin::UiMaximize | Builtin::UiDrag | Builtin::UiFrameless => {
+                (vec![], Type::Null)
+            }
+            Builtin::UiUnclip => (vec![], Type::Null),
             _ => unreachable!("drawing built-ins only"),
         };
         let name = builtin.name();
@@ -1977,11 +1987,13 @@ impl Checker {
             .enumerate()
             .map(|(n, (arg, ty))| self.coerce(arg, ty, true, || arg_label(name, n)))
             .collect();
-        // The optional last argument (`түс` keeps 3 or 4: transparency has no default).
-        if values.len() < params.len() && builtin != Builtin::UiColor {
+        // The optional last arguments (`түс` keeps 3 or 4: transparency has no default).
+        while values.len() < params.len() && builtin != Builtin::UiColor {
             let default = match builtin {
                 Builtin::UiRect | Builtin::UiOutline => ExprKind::Float(0.0),
                 Builtin::UiText | Builtin::UiTextWidth => ExprKind::Bool(false),
+                // A picture's own size.
+                Builtin::UiImage => ExprKind::Float(-1.0),
                 _ => unreachable!("only these have an optional argument"),
             };
             values.push(mk(default, params[values.len()].clone(), span));
@@ -2470,7 +2482,16 @@ impl Checker {
         span: Span,
     ) -> Expr {
         let name = builtin.name();
-        let mut args = self.check_all(args, scope);
+        let mut args = if matches!(builtin, Builtin::NetRequest | Builtin::NetStart) {
+            // The headers may be an empty `{}`: it is a сөздік<мәтін, мәтін>.
+            let headers = Type::Dict(Box::new(Type::Str), Box::new(Type::Str));
+            args.iter()
+                .enumerate()
+                .map(|(i, a)| self.check_expr_with(a, scope, (i == 2).then_some(&headers)))
+                .collect()
+        } else {
+            self.check_all(args, scope)
+        };
         let count = args.len();
         match builtin {
             Builtin::Print => return mk(ExprKind::Print(args), Type::Null, span),
@@ -2493,6 +2514,34 @@ impl Checker {
         if builtin.is_ui() {
             return self.ui_call(builtin, args, span);
         }
+        if matches!(builtin, Builtin::NetRequest | Builtin::NetStart) {
+            // желі_сұрау / желі_бастау(әдіс, адрес, тақырыптар, дене, күту_мс?): the timeout is
+            // filled in.
+            if args.len() == 4 {
+                let timeout = crate::net::DEFAULT_TIMEOUT_MS;
+                args.push(mk(ExprKind::Int(timeout), Type::Int, span));
+            }
+            let text_dict = Type::Dict(Box::new(Type::Str), Box::new(Type::Str));
+            let params = [
+                Type::Str,
+                Type::Str,
+                text_dict.clone(),
+                Type::Str,
+                Type::Int,
+            ];
+            let values = args
+                .into_iter()
+                .zip(&params)
+                .enumerate()
+                .map(|(i, (arg, ty))| self.coerce(arg, ty, false, || arg_label(name, i)))
+                .collect();
+            let (op, ty) = if builtin == Builtin::NetStart {
+                (LibOp::NetStart, Type::Int)
+            } else {
+                (LibOp::NetRequest, text_dict)
+            };
+            return mk(ExprKind::Lib { op, args: values }, ty, span);
+        }
         // Built-ins with fixed argument types.
         let typed = match builtin {
             Builtin::IsInt => Some((LibOp::IsInt, vec![Type::Str], Type::Bool)),
@@ -2506,6 +2555,38 @@ impl Checker {
                 Some((LibOp::AppendFile, vec![Type::Str, Type::Str], Type::Null))
             }
             Builtin::FileExists => Some((LibOp::FileExists, vec![Type::Str], Type::Bool)),
+            Builtin::DataDir => Some((LibOp::DataDir, vec![Type::Str], Type::Str)),
+            Builtin::MakeDir => Some((LibOp::MakeDir, vec![Type::Str], Type::Null)),
+            Builtin::ListDir => Some((
+                LibOp::ListDir,
+                vec![Type::Str],
+                Type::List(Box::new(Type::Str)),
+            )),
+            Builtin::IsDir => Some((LibOp::IsDir, vec![Type::Str], Type::Bool)),
+            Builtin::RemoveFile => Some((LibOp::RemoveFile, vec![Type::Str], Type::Null)),
+            Builtin::RenameFile => {
+                Some((LibOp::RenameFile, vec![Type::Str, Type::Str], Type::Null))
+            }
+            Builtin::FileSize => Some((LibOp::FileSize, vec![Type::Str], Type::Int)),
+            Builtin::JoinPath => Some((LibOp::JoinPath, vec![Type::Str, Type::Str], Type::Str)),
+            Builtin::ProgramDir => Some((LibOp::ProgramDir, vec![], Type::Str)),
+            Builtin::OpenDialog => Some((LibOp::OpenDialog, vec![Type::Str], Type::Str)),
+            Builtin::SaveDialog => Some((LibOp::SaveDialog, vec![Type::Str], Type::Str)),
+            Builtin::FolderDialog => Some((LibOp::FolderDialog, vec![], Type::Str)),
+            Builtin::JsonTokens => Some((
+                LibOp::JsonTokens,
+                vec![Type::Str],
+                Type::List(Box::new(Type::Str)),
+            )),
+            Builtin::JsonQuote => Some((LibOp::JsonQuote, vec![Type::Str], Type::Str)),
+            Builtin::System => Some((LibOp::System, vec![], Type::Str)),
+            Builtin::UrlEncode => Some((LibOp::UrlEncode, vec![Type::Str], Type::Str)),
+            Builtin::NetDone => Some((LibOp::NetDone, vec![Type::Int], Type::Bool)),
+            Builtin::NetResult => Some((
+                LibOp::NetResult,
+                vec![Type::Int],
+                Type::Dict(Box::new(Type::Str), Box::new(Type::Str)),
+            )),
             _ => None,
         };
         if let Some((op, params, ret)) = typed {

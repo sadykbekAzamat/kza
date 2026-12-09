@@ -566,7 +566,7 @@ fn drawing(seed: u64) -> String {
             number(&mut rng),
             number(&mut rng),
         );
-        let line = match rng.below(6) {
+        let line = match rng.below(10) {
             0 => format!(
                 "тіктөртбұрыш({a}, {b}, {c}, {d}, {}, {})",
                 colour(&mut rng),
@@ -590,11 +590,30 @@ fn drawing(seed: u64) -> String {
                 colour(&mut rng),
                 bold(&mut rng)
             ),
-            _ => format!(
+            5 => format!(
                 "жаз(мәтін_ені({}, {a}, {}))",
                 text(&mut rng),
                 bold(&mut rng)
             ),
+            // Clips (nested; one too many undone is nothing) and pictures at odd sizes.
+            6 => format!("қию({a}, {b}, {c}, {d})"),
+            7 => "қиюды_тоқтат()".to_string(),
+            8 => format!("фон({})", colour(&mut rng)),
+            _ => {
+                let picture = rng.pick(&["kza64", "rgba8", "pal4-trns", "one"]);
+                let size = match rng.below(3) {
+                    0 => String::new(),
+                    1 => format!(", {c}"),
+                    _ => format!(", {c}, {d}"),
+                };
+                format!(
+                    "сурет_сал({:?}, {a}, {b}{size})",
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join(format!("tests/images/{picture}.png"))
+                        .display()
+                        .to_string()
+                )
+            }
         };
         p += &format!("    {line};\n");
     }
@@ -654,4 +673,338 @@ fn random_drawings_look_the_same_compiled() {
         );
     }
     eprintln!("random drawings: {failed} stopped with a run-time error, the same both ways");
+}
+
+// ------------------------------------------------------------------ random JSON
+
+/// A random JSON value as text: nested objects and lists, Kazakh text and escapes (a
+/// surrogate pair, a lone surrogate), numbers of every shape, odd whitespace.
+fn json_value(rng: &mut Rng, depth: usize, out: &mut String) {
+    let space = |rng: &mut Rng, out: &mut String| {
+        out.push_str(rng.pick(&["", "", " ", "\n  ", "\t", "\r\n"]));
+    };
+    match if depth > 3 {
+        2 + rng.below(4)
+    } else {
+        rng.below(6)
+    } {
+        0 => {
+            out.push('{');
+            for i in 0..rng.below(4) {
+                if i > 0 {
+                    out.push(',');
+                }
+                space(rng, out);
+                out.push_str(rng.pick(&["\"а\"", "\"кілт\"", "\"x\"", "\"\\u04d9\"", "\"\""]));
+                space(rng, out);
+                out.push(':');
+                json_value(rng, depth + 1, out);
+            }
+            out.push('}');
+        }
+        1 => {
+            out.push('[');
+            for i in 0..rng.below(5) {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_value(rng, depth + 1, out);
+            }
+            space(rng, out);
+            out.push(']');
+        }
+        2 => {
+            out.push('"');
+            for _ in 0..rng.below(6) {
+                out.push_str(rng.pick(&[
+                    "сәлем",
+                    "a",
+                    " ",
+                    "\\n",
+                    "\\\"",
+                    "\\\\",
+                    "\\/",
+                    "\\u0430",
+                    "\\ud83d\\ude00",
+                    "\\ud800",
+                    "\\t",
+                    "😀",
+                    "ә",
+                ]));
+            }
+            out.push('"');
+        }
+        3 => out.push_str(rng.pick(&[
+            "0",
+            "-0",
+            "7",
+            "-12",
+            "3.25",
+            "-0.5e-3",
+            "1E+2",
+            "9007199254740993",
+            "123456789012345678901234567890",
+            "1e400",
+        ])),
+        4 => out.push_str(rng.pick(&["true", "false", "null"])),
+        _ => out.push_str(rng.pick(&["1", "\"\"", "[]", "{}"])),
+    }
+    space(rng, out);
+}
+
+/// Random JSON, some of it damaged, read and written again by `@json`: the same answers (or
+/// the same errors) interpreted and compiled; the tokenizer never panics.
+#[test]
+fn random_json_reads_the_same_compiled() {
+    let kzrunb = env!("CARGO_BIN_EXE_kzrunb");
+    let dir = work_dir().join("json");
+    fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(seed() ^ 0x15_0A);
+    let count = cases(40);
+    for case in 0..count {
+        let mut text = String::new();
+        json_value(&mut rng, 0, &mut text);
+        if rng.chance(40) {
+            // Damage: delete, insert or replace a character.
+            let mut chars: Vec<char> = text.chars().collect();
+            let at = rng.below(chars.len() + 1);
+            let piece = rng.pick(&[
+                ",", ":", "{", "}", "[", "]", "\"", "\\", "0", "-", "e", ".", "\n", "x",
+            ]);
+            match rng.below(3) {
+                0 if at < chars.len() => {
+                    chars.remove(at);
+                }
+                1 if at < chars.len() => chars[at] = piece.chars().next().unwrap(),
+                _ => chars.insert(at, piece.chars().next().unwrap()),
+            }
+            text = chars.into_iter().collect();
+        }
+        let _ = kza::json::tokens(&text);
+        fs::write(dir.join(format!("case{case}.json")), &text).unwrap();
+    }
+    let program = format!(
+        "жүкте \"@json\";\nүшін і ішінде 0..{count} {{\n    байқа {{\n        жаз(json_жаз(json_талда(файл_оқы({:?} + мәтінге(і) + \".json\"))));\n    }} ұста (е) {{\n        жаз(е);\n    }}\n}}\n",
+        format!("{}/case", dir.display())
+    );
+    let path = dir.join("read.kza");
+    fs::write(&path, &program).unwrap();
+    let interpreted = run(Command::new(kzrunb).arg("run").arg(&path));
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    let exe = dir.join(if cfg!(windows) { "read.exe" } else { "read" });
+    let built = run(Command::new(kzrunb)
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(&exe));
+    if built.2 == Some(3) {
+        assert!(env::var_os("KZA_REQUIRE_CC").is_none(), "no C compiler");
+        return;
+    }
+    assert_eq!(built.2, Some(0), "{}", built.1);
+    let native = run(&mut Command::new(&exe));
+    assert_eq!(native, interpreted, "@json reads differently compiled");
+    let errors = interpreted
+        .0
+        .lines()
+        .filter(|l| l.starts_with("JSON"))
+        .count();
+    eprintln!("random JSON: {count} texts, {errors} with errors, the same both ways");
+}
+
+/// Random text (quotes, backslashes, broken `\u` escapes, control characters, Kazakh letters,
+/// emoji) for the JSON tokenizer, address encoding and request checks: no panic; tokens end
+/// with `$` and each has its place; every error says where.
+#[test]
+fn json_tokens_and_requests_never_panic() {
+    let mut rng = Rng(seed() ^ 0x70_4E);
+    let pieces = [
+        "{", "}", "[", "]", ":", ",", "\"", "\\", "\\u", "\\ud83d", "\\ude00", "u12", "0", "-",
+        "1.5e-3", ".", "e", "true", "nul", " ", "\n", "\t", "\u{1}", "ә", "😀", "a", "/", "%",
+    ];
+    for _ in 0..cases(3000) {
+        let text: String = (0..rng.below(20)).map(|_| rng.pick(&pieces)).collect();
+        match kza::json::tokens(&text) {
+            Ok(tokens) => {
+                assert_eq!(tokens.len() % 2, 0, "{text:?}");
+                assert_eq!(tokens[tokens.len() - 2], "$", "{text:?}");
+                for place in tokens.iter().skip(1).step_by(2) {
+                    let (line, col) = place.split_once(':').expect("line:column");
+                    assert!(line.parse::<usize>().is_ok() && col.parse::<usize>().is_ok());
+                }
+            }
+            Err(message) => assert!(message.starts_with(kza::json::JSON_ERROR), "{message}"),
+        }
+        let quoted = kza::json::quote(&text);
+        let back = kza::json::tokens(&quoted).expect("a quoted text reads back");
+        assert_eq!(back[0], format!("\"{text}"), "{text:?}");
+        let encoded = kza::net::encode(&text);
+        assert!(encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~%".contains(&b)));
+        let headers = [(text.clone(), text.clone())];
+        let request = kza::net::Request {
+            method: rng.pick(&["GET", "post", "HEAD", ""]),
+            url: &format!(
+                "{}{text}",
+                rng.pick(&["http://", "https://a.kz/", "ftp://", ""])
+            ),
+            headers: &headers,
+            body: &text,
+            timeout_ms: rng.int(),
+        };
+        if let Ok(method) = kza::net::check(&request) {
+            let files = kza::net::Files {
+                body: "b",
+                headers: "h",
+                output: "o",
+                errors: "e",
+            };
+            let config = kza::net::curl_config(&request, &method, &files);
+            // Every value stays on its own line: nothing can add an option.
+            assert_eq!(config.lines().count(), config.matches('\n').count());
+            assert!(config
+                .lines()
+                .all(|l| !l.starts_with("data-binary") || l.contains("\"@b\"")));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ PNG pictures
+
+/// A test picture (tests/images) with random damage: bytes changed, cut short, a piece
+/// repeated or the header's size, bit depth, colour type or interlacing changed.
+fn damaged_png(rng: &mut Rng, pictures: &[Vec<u8>]) -> Vec<u8> {
+    let mut png = pictures[rng.below(pictures.len())].clone();
+    for _ in 0..1 + rng.below(3) {
+        let n = png.len();
+        if n == 0 {
+            break;
+        }
+        match rng.below(7) {
+            0 => {
+                let at = rng.below(n);
+                png[at] = rng.next() as u8;
+            }
+            1 => {
+                let at = rng.below(n);
+                png[at] ^= 1 << rng.below(8);
+            }
+            2 => png.truncate(rng.below(n + 1)),
+            3 => {
+                let (a, b) = (rng.below(n), rng.below(n));
+                let piece = png[a.min(b)..a.max(b)].to_vec();
+                let at = rng.below(png.len() + 1);
+                png.splice(at..at, piece);
+            }
+            // IHDR: width, height (big ones too), bit depth, colour type, interlacing.
+            4 if n > 28 => {
+                let at = 16 + 4 * rng.below(2);
+                let value: u32 = match rng.below(4) {
+                    0 => rng.below(70) as u32,
+                    1 => 8192 + rng.below(3) as u32,
+                    2 => 1 << rng.below(32),
+                    _ => rng.next() as u32,
+                };
+                png[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            }
+            5 if n > 28 => png[24 + rng.below(5)] = [0, 1, 2, 3, 4, 6, 8, 16, 255][rng.below(9)],
+            // Inside the image data, past its zlib header.
+            _ if n > 60 => {
+                let at = 45 + rng.below(n - 45);
+                png[at] = png[at].wrapping_add(1 + rng.below(255) as u8);
+            }
+            _ => {}
+        }
+    }
+    png
+}
+
+/// The PNG decoder never panics on damaged pictures, and the interpreter and an executable
+/// read and draw them the same: the same sizes, the same errors, the same pixels.
+#[test]
+fn damaged_pictures_read_the_same_compiled() {
+    let kzrunb = env!("CARGO_BIN_EXE_kzrunb");
+    let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images");
+    let mut pictures: Vec<Vec<u8>> = fs::read_dir(&images)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
+        .map(|p| fs::read(p).unwrap())
+        .collect();
+    pictures.sort();
+    let mut rng = Rng(seed() ^ 0x0B_1A6E);
+    // In the process: many pictures, quickly.
+    let mut broken = 0;
+    for _ in 0..cases(40) * 50 {
+        let png = damaged_png(&mut rng, &pictures);
+        let result = panic::catch_unwind(|| kza::ui::image::decode(&png).map(|i| i.pixels.len()));
+        match result {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => broken += 1,
+            Err(_) => {
+                let path = work_dir().join("panic.png");
+                fs::write(&path, &png).unwrap();
+                panic!("the decoder panicked on {}", path.display());
+            }
+        }
+    }
+    // Both ways: a program that reads and draws each picture, at scale 1.5.
+    let dir = work_dir().join("png");
+    fs::create_dir_all(&dir).unwrap();
+    let count = cases(40);
+    for case in 0..count {
+        let png = if case < pictures.len() {
+            pictures[case].clone()
+        } else {
+            damaged_png(&mut rng, &pictures)
+        };
+        fs::write(dir.join(format!("case{case}.png")), png).unwrap();
+    }
+    let program = format!(
+        "терезе(40, 30, \"сурет\");\nүшін і ішінде 0..{count} {{\n    байқа {{\n        тұрақты ж = {:?} + мәтінге(і) + \".png\";\n        жаз(і, сурет_ені(ж), сурет_биіктігі(ж));\n        фон(\"#336699\");\n        сурет_сал(ж, -3.5, 2.25, 37, 21.5);\n        сурет_сал(ж, 20, 10);\n        кадр();\n    }} ұста (е) {{\n        жаз(е);\n    }}\n}}\n",
+        format!("{}/case", dir.display())
+    );
+    let path = dir.join("pictures.kza");
+    fs::write(&path, &program).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "100000 жабу\n").unwrap();
+    let window = |command: &mut Command| {
+        command
+            .env("KZA_UI_HEADLESS", &script)
+            .env("KZA_UI_TRACE", "1")
+            .env("KZA_UI_SCALE", "1.5");
+    };
+    let mut interpreter = Command::new(kzrunb);
+    window(interpreter.arg("run").arg(&path));
+    let interpreted = run(&mut interpreter);
+    assert_eq!(interpreted.2, Some(0), "{}", interpreted.1);
+    let exe = dir.join(if cfg!(windows) {
+        "pictures.exe"
+    } else {
+        "pictures"
+    });
+    let built = run(Command::new(kzrunb)
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(&exe));
+    if built.2 == Some(3) {
+        assert!(env::var_os("KZA_REQUIRE_CC").is_none(), "no C compiler");
+        return;
+    }
+    assert_eq!(built.2, Some(0), "{}", built.1);
+    let mut native = Command::new(&exe);
+    window(&mut native);
+    let native = run(&mut native);
+    assert_eq!(native, interpreted, "pictures read differently compiled");
+    let errors = interpreted
+        .0
+        .lines()
+        .filter(|l| l.starts_with("сурет:"))
+        .count();
+    eprintln!(
+        "damaged PNG: {} in the process ({broken} broken), {count} both ways ({errors} with errors)",
+        cases(40) * 50
+    );
 }

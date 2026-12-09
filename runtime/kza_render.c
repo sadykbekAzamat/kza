@@ -284,6 +284,10 @@ typedef struct {
     int64_t width, height;
     double scale; /* pixels per point */
     kza_color *pixels;
+    /* Where drawing goes (qiyu): left, top, right, bottom in pixels; the clips it is inside. */
+    int64_t clip[4];
+    int64_t (*clips)[4];
+    size_t clip_count, clip_cap;
 } kza_canvas;
 
 static void kza_canvas_init(kza_canvas *c, double width, double height, double scale) {
@@ -298,6 +302,45 @@ static void kza_canvas_init(kza_canvas *c, double width, double height, double s
     c->pixels = (kza_color *)malloc((size_t)(w * h) * sizeof(kza_color));
     if (!c->pixels) abort();
     for (i = 0; i < w * h; i++) c->pixels[i] = 0xFFFFFFFFu;
+    c->clip[0] = c->clip[1] = 0;
+    c->clip[2] = w;
+    c->clip[3] = h;
+    c->clips = NULL;
+    c->clip_count = c->clip_cap = 0;
+}
+
+static int64_t kza_clamp64(int64_t v, int64_t lo, int64_t hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* Canvas::clip: qiyu(x, y, eni, biiktigi), inside the clip before it. */
+static void kza_canvas_clip(kza_canvas *c, double x, double y, double w, double h) {
+    int64_t l = c->clip[0], t = c->clip[1], r = c->clip[2], b = c->clip[3], left, top;
+    if (c->clip_count == c->clip_cap) {
+        c->clip_cap = c->clip_cap ? c->clip_cap * 2 : 8;
+        c->clips = (int64_t(*)[4])realloc(c->clips, c->clip_cap * sizeof *c->clips);
+        if (!c->clips) abort();
+    }
+    memcpy(c->clips[c->clip_count++], c->clip, sizeof c->clip);
+    left = kza_clamp64(kza_fdiv(kza_fixed(x, c->scale) + 128, 256), l, r);
+    top = kza_clamp64(kza_fdiv(kza_fixed(y, c->scale) + 128, 256), t, b);
+    c->clip[2] = kza_clamp64(kza_fdiv(kza_fixed(x + w, c->scale) + 128, 256), left, r);
+    c->clip[3] = kza_clamp64(kza_fdiv(kza_fixed(y + h, c->scale) + 128, 256), top, b);
+    c->clip[0] = left;
+    c->clip[1] = top;
+}
+
+/* Canvas::unclip */
+static void kza_canvas_unclip(kza_canvas *c) {
+    if (c->clip_count > 0) memcpy(c->clip, c->clips[--c->clip_count], sizeof c->clip);
+}
+
+/* Canvas::reset_clip: a new frame starts without a clip. */
+static void kza_canvas_reset_clip(kza_canvas *c) {
+    c->clip_count = 0;
+    c->clip[0] = c->clip[1] = 0;
+    c->clip[2] = c->width;
+    c->clip[3] = c->height;
 }
 
 static kza_color kza_blend(kza_color dst, kza_color color, unsigned coverage) {
@@ -318,10 +361,10 @@ static void kza_canvas_fill(kza_canvas *c, int64_t top, int64_t bottom, int64_t 
     unsigned char *out;
     if ((color >> 24) == 0 || top >= bottom || left >= right) return;
     row_from = kza_fdiv(top, 256);
-    if (row_from < 0) row_from = 0;
+    if (row_from < c->clip[1]) row_from = c->clip[1];
     row_to = kza_fdiv(bottom - 1, 256) + 1;
-    if (row_to > c->height) row_to = c->height;
-    if (row_from >= row_to || right <= 0 || left >= c->width * 256) return;
+    if (row_to > c->clip[3]) row_to = c->clip[3];
+    if (row_from >= row_to || right <= c->clip[0] * 256 || left >= c->clip[2] * 256) return;
     kza_row_init(&row, c->width);
     out = (unsigned char *)malloc((size_t)c->width);
     if (!out) abort();
@@ -334,7 +377,7 @@ static void kza_canvas_fill(kza_canvas *c, int64_t top, int64_t bottom, int64_t 
                 if (spans[2 * j] < spans[2 * j + 1]) kza_row_span(&row, spans[2 * j], spans[2 * j + 1]);
         }
         from = kza_row_take(&row, out, &count);
-        for (i = 0; i < count; i++) {
+        for (i = from < c->clip[0] ? c->clip[0] - from : 0; i < count && from + i < c->clip[2]; i++) {
             kza_color *p = &c->pixels[y * c->width + from + i];
             if (out[i]) *p = kza_blend(*p, color, out[i]);
         }
@@ -346,8 +389,9 @@ static void kza_canvas_fill(kza_canvas *c, int64_t top, int64_t bottom, int64_t 
 /* fon(tus) */
 static void kza_canvas_clear(kza_canvas *c, kza_color color) {
     if ((color >> 24) == 255) {
-        int64_t i;
-        for (i = 0; i < c->width * c->height; i++) c->pixels[i] = color;
+        int64_t x, y;
+        for (y = c->clip[1]; y < c->clip[3]; y++)
+            for (x = c->clip[0]; x < c->clip[2]; x++) c->pixels[y * c->width + x] = color;
     } else {
         kza_shape s;
         s.kind = KZA_SHAPE_RECT;
@@ -666,11 +710,11 @@ static void kza_blend_mask(kza_canvas *c, const kza_mask *m, int64_t ox, int64_t
     int64_t my, mx;
     for (my = 0; my < m->height; my++) {
         int64_t y = oy + m->top + my;
-        if (y < 0 || y >= c->height) continue;
+        if (y < c->clip[1] || y >= c->clip[3]) continue;
         for (mx = 0; mx < m->width; mx++) {
             int64_t x = ox + m->left + mx;
             unsigned a = m->alpha[my * m->width + mx];
-            if (a != 0 && x >= 0 && x < c->width) {
+            if (a != 0 && x >= c->clip[0] && x < c->clip[2]) {
                 kza_color *p = &c->pixels[y * c->width + x];
                 *p = kza_blend(*p, color, a);
             }

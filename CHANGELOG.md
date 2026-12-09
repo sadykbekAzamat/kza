@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.8.0 — 2026-12-09
+
+Networking and desktop applications: a KZA program can talk to web services and be a real
+desktop application — its own icon and title bar, menus, dialogs, files, pictures.
+
+- **Networking:** `желі_сұрау(әдіс, адрес, тақырыптар, дене, күту_мс?)` makes an HTTP or HTTPS
+  request through the system's `curl` (part of macOS, Windows 10/11 and Linux); `желі_бастау`,
+  `желі_дайын_ба`, `желі_нәтиже` make it in the background; `адрес_кодта` encodes a URL part.
+  Clear errors in Kazakh (no curl, no server, a time-out). In the playground requests go
+  through the browser.
+- **JSON and `@желі`:** `жүкте "@json";` reads and writes JSON (errors say the line and
+  column); `жүкте "@желі";` gives `json_ал`, `ал`, `жібер`, `json_жібер`, `Жауап`, and requests
+  in the background with handlers (`фонда_ал(...).орындалғанда(...)`) that keep a window
+  responsive. `@кадр` calls registered functions every frame.
+- **Pictures:** `сурет_сал(жол, х, у, ені?, биіктігі?)`, `сурет_ені`, `сурет_биіктігі`: every kind
+  of PNG, decoded by KZA itself (no libraries), scaled smoothly, the same pixel for pixel
+  interpreted and compiled; the widget `Сурет`.
+- **Icons:** the window shows the program's icon (Windows, macOS Dock, Linux `_NET_WM_ICON`);
+  `kzrunb build --icon` takes a PNG too; `--app` makes a macOS `.app` with its `.icns`.
+- **Clipping and scrolling:** `қию` / `қиюды_тоқтат`; widgets `АйналмаАймақ` (a scroll area)
+  and `АйналдыруЖолағы` (a scroll bar); `ТаңдауТізімі` gets a scroll bar; keys Home, End,
+  Page Up, Page Down.
+- **New widgets in `@терезе`:** `Ауыстырғыш` (radio buttons), `МәтінАлаңы` (several lines:
+  selection, scrolling), `ТүсетінТізім` (drop-down), `Қойындылар` (tabs), `Үдеріс` (progress),
+  `Мәзір` and `МәзірЖолағы` (menus, right-click menus), tooltips (`кеңесі`), messages and
+  questions over the application (`хабар_көрсет`, `сұрақ_қой`, `диалог_көрсет`);
+  `тінтуір_оң_басылды()` for the right button.
+- **The window:** `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`,
+  `терезе_қараңғы` (a dark frame; `@терезе` follows its theme), `терезе_жақтаусыз()` with the
+  widget `ТерезеТақырыбы` (`қ.өз_тақырыбы()`): a title bar of the application's own, buttons
+  next to minimize / maximize / close; `жүйе()` says the system.
+- **Files and folders:** `деректер_бумасы` (the application's own data folder), `бума_жаса`,
+  `бума_тізімі`, `бума_ма`, `файл_жой`, `файл_атын_өзгерт`, `файл_өлшемі`, `жол_біріктір`,
+  `бағдарлама_бумасы`; file errors now say why (`"а.txt" жоқ`, `— рұқсат жоқ`, `— оның бумасы
+  жоқ`); `жүкте "@баптаулар";` keeps settings between runs. In the playground the data folder
+  is kept by the browser.
+- **Dialogs:** `файл_ашу_терезесі`, `файл_сақтау_терезесі`, `бума_таңдау_терезесі` — the
+  system's (macOS panels, Windows common dialogs, zenity / kdialog on Linux); in the
+  playground the page's own, and «Save» downloads.
+- **Examples and lessons:** «Жазбалар» (notes, with its own icon), a form with every widget,
+  currency rates and a converter from the internet; lessons 18 (networking) and 19 (a desktop
+  application) of the tutorial.
+- **Fixes:** on macOS a click after dragging the window by its title bar was lost; a minimized
+  macOS window counted as closed; `kzrunb fmt` indents chains of calls (`.қос(...)` lines).
+- **Testing:** a local HTTP server for the network tests (never the internet), a stand-in X
+  server for window requests, `KZA_DIALOG_ANSWERS` for dialogs, `KZA_DATA_HOME` for data
+  folders; fuzzing of JSON, PNG decoding and drawing with clipping and pictures; sanitizers.
+- VS Code extension 0.8.0: highlighting for every new built-in, new snippets.
+
 ## 0.7.0 — 2026-12-08
 
 Windows and graphics: a KZA program can open a window, draw, and read the mouse and the

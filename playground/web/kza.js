@@ -13,13 +13,20 @@ export function version(module) {
 }
 
 /**
+ * `http(request)`: makes an HTTP request at once and returns the answer, or null for none.
+ * `request`: `{method, url, headers: [[name, value]…], body, timeout}`; the answer:
+ * `{status, headers: "name: value\n…", body}`, or `{failed: true}`, `{timeout: true}`.
+ *
  * `ui`: where a program's window goes, or null for none. `open(width, height, title)` returns
  * the pixels per point (0: no window); `frame(rgba, width, height, wait)` shows the picture
  * (a Uint8ClampedArray, copied) and returns the next frame's input as event lines (see
- * src/lib.rs); `close()`.
+ * src/lib.rs); `close()`; `act(words)` — `атауы <title>`, `кішірейт`, … (see session.rs).
  */
-function instantiate(module, write, now, sleep, ui) {
+function instantiate(module, write, now, sleep, ui, http = null, files = null, dialog = null) {
   let memory;
+  let answer = new Uint8Array(0);
+  let kept = new Uint8Array(0);
+  let chosen = new Uint8Array(0);
   const decoders = [new TextDecoder(), new TextDecoder()];
   const instance = new WebAssembly.Instance(module, {
     env: {
@@ -44,6 +51,44 @@ function instantiate(module, write, now, sleep, ui) {
       kza_host_ui_close() {
         if (ui) ui.close();
       },
+      kza_host_ui_act(wordsPtr, wordsLen) {
+        if (ui && ui.act) ui.act(new TextDecoder().decode(new Uint8Array(memory.buffer, wordsPtr, wordsLen)));
+      },
+      kza_host_http(requestPtr, requestLen) {
+        const request = JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, requestPtr, requestLen)));
+        answer = encoder.encode(JSON.stringify(http ? http(request) : { unavailable: true }));
+        return answer.length;
+      },
+      kza_host_http_take(outPtr) {
+        new Uint8Array(memory.buffer, outPtr, answer.length).set(answer);
+      },
+      kza_host_files() {
+        kept = encoder.encode(JSON.stringify(files ? files.load() : {}));
+        return kept.length;
+      },
+      kza_host_files_take(outPtr) {
+        new Uint8Array(memory.buffer, outPtr, kept.length).set(kept);
+      },
+      kza_host_dialog(kindPtr, kindLen, argumentPtr, argumentLen) {
+        const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+        const result = dialog ? dialog(text(kindPtr, kindLen), text(argumentPtr, argumentLen)) : { unavailable: true };
+        chosen = encoder.encode(JSON.stringify(result));
+        return chosen.length;
+      },
+      kza_host_dialog_take(outPtr) {
+        new Uint8Array(memory.buffer, outPtr, chosen.length).set(chosen);
+      },
+      kza_host_file_save(pathPtr, pathLen, dataPtr, dataLen, present) {
+        if (!files) return;
+        const path = new TextDecoder().decode(new Uint8Array(memory.buffer, pathPtr, pathLen));
+        let data = null;
+        if (present) {
+          let binary = '';
+          for (const byte of new Uint8Array(memory.buffer, dataPtr, dataLen)) binary += String.fromCharCode(byte);
+          data = btoa(binary);
+        }
+        files.save(path, data);
+      },
     },
   });
   memory = instance.exports.memory;
@@ -55,8 +100,13 @@ function instantiate(module, write, now, sleep, ui) {
  * output (stream 0) and error reports (stream 1) as they come. Returns 0 when the program
  * ran to its end, 1 after an error. Every run gets a fresh instance, so nothing carries over.
  */
-export function run(module, source, input, { write, now = () => Date.now(), sleep, ui = null }) {
-  const instance = instantiate(module, write, now, sleep, ui);
+export function run(
+  module,
+  source,
+  input,
+  { write, now = () => Date.now(), sleep, ui = null, http = null, files = null, dialog = null },
+) {
+  const instance = instantiate(module, write, now, sleep, ui, http, files, dialog);
   const { memory, kza_alloc, kza_run } = instance.exports;
   const pass = (text) => {
     const bytes = encoder.encode(text);

@@ -38,6 +38,10 @@ struct Report {
     repaints: Vec<bool>,
     destroyed: bool,
     window_size: (u16, u16),
+    /// Messages to the window manager (SendEvent to the root): their type and data.
+    wm_messages: Vec<(String, [u32; 5])>,
+    /// UngrabPointer requests.
+    ungrabs: usize,
     problems: Vec<String>,
 }
 
@@ -73,6 +77,9 @@ fn pointer(kind: u8, button: u8, x: i16, y: i16, window: u32) -> [u8; 32] {
         &[
             (8, ROOT, 4),
             (12, window, 4),
+            // On the screen the window stands at (100, 200).
+            (20, (x + 100) as u16 as u32, 2),
+            (22, (y + 200) as u16 as u32, 2),
             (24, x as u16 as u32, 2),
             (26, y as u16 as u32, 2),
             (30, 1, 1),
@@ -126,6 +133,7 @@ fn keymap() -> Vec<u32> {
     set(38, [0x61, 0x41, 0x6c6, 0x6e6]); // a A ф Ф
     set(52, [0x7a, 0x5a, 0x10004d9, 0x10004d8]); // z Z ә Ә
     set(113, [0xff51, 0, 0, 0]); // Left
+    set(117, [0xff56, 0, 0, 0]); // Page Down
     set(50, [0xffe1, 0, 0, 0]); // Shift
     map
 }
@@ -374,7 +382,12 @@ impl Server {
                     .unwrap_or_else(|| format!("atom {}", u32_at(b, 4)));
                 let format = b[12] as usize;
                 let n = u32_at(b, 16) as usize * format / 8;
-                self.report.properties.insert(name, b[20..20 + n].to_vec());
+                let value = self.report.properties.entry(name).or_default();
+                match byte {
+                    0 => *value = b[20..20 + n].to_vec(),
+                    2 => value.extend(&b[20..20 + n]),
+                    _ => self.report.problems.push("ChangeProperty: prepend".into()),
+                }
             }
             55 => {}
             8 => {
@@ -384,6 +397,24 @@ impl Server {
             }
             72 => self.put_image(byte, b, plan),
             4 => self.report.destroyed = true,
+            25 => {
+                // SendEvent: a ClientMessage about our window to the root, for the window manager.
+                let e = &b[8..40];
+                if u32_at(b, 0) != ROOT || e[0] != 33 || e[1] != 32 || u32_at(e, 4) != self.window {
+                    self.report.problems.push("SendEvent: unexpected".into());
+                }
+                let kind = u32_at(e, 8);
+                let name = self
+                    .atoms
+                    .iter()
+                    .find(|(_, &v)| v == kind)
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or_default();
+                let data = [0, 1, 2, 3, 4].map(|k| u32_at(e, 12 + 4 * k));
+                // Atoms in the data by name (as numbers they differ from run to run).
+                self.report.wm_messages.push((name, data));
+            }
+            27 => self.report.ungrabs += 1,
             _ => self.report.problems.push(format!("request {opcode}")),
         }
     }
@@ -560,6 +591,8 @@ const PROGRAM: &str = r##"терезе(200, 120, "Сынақ: ә");
     егер тінтуір_жіберілді() { басылды = басылды + 1; }
     тіктөртбұрыш(тінтуір_х() - 10, тінтуір_у() - 10, 20, 20, "көк", 4);
     жазу = жазу + енгізілген_мәтін();
+    егер перне_басылды("бет төмен") { жазу = жазу + "↓"; }
+    егер тінтуір_оң_басылды() { жазу = жазу + "о"; }
     мәтін_сал(жазу, 8, 8, 16, "қара");
     жаз(тінтуір_х(), тінтуір_у(), тінтуір_басулы(), перне_басулы("сол"), перне_басылды("a"), айналдыру(), терезе_ені());
     оқиға_күт();
@@ -578,7 +611,7 @@ const EXPECTED: &str = "0.0 0.0 жалған жалған жалған 0.0 200
 50.0 60.0 жалған ақиқат жалған 1.0 200
 50.0 60.0 жалған жалған жалған 0.0 200
 50.0 60.0 жалған жалған жалған 0.0 300
-соңы 1 aфӘ
+соңы 1 a↓офӘ
 ";
 
 fn plan() -> Plan {
@@ -588,7 +621,17 @@ fn plan() -> Plan {
         // An Expose first: the same picture again, then the press.
         (2, vec![Expose, Button(true, 1, 50, 60)]),
         (3, vec![Button(false, 1, 50, 60)]),
-        (4, vec![Key(true, 38, 1, 0), Key(false, 38, 2, 0)]),
+        (
+            4,
+            vec![
+                Key(true, 38, 1, 0),
+                Key(false, 38, 2, 0),
+                Key(true, 117, 3, 0),
+                Key(false, 117, 4, 0),
+                Button(true, 3, 50, 60),
+                Button(false, 3, 50, 60),
+            ],
+        ),
         // The second layout (group 2): ф; with Shift: Ә.
         (
             5,
@@ -631,6 +674,11 @@ fn check(name: &str, output: &Output, report: &Report, dpi: u32, cookie: &[u8]) 
         "{name}"
     );
     assert_eq!(report.properties["WM_CLASS"], b"kza\0KZA\0", "{name}");
+    assert_eq!(
+        report.properties["_NET_WM_ICON"],
+        icon_bytes(kza::icon::kza_png()),
+        "{name}: KZA's icon, 64, 32 and 16 pixels"
+    );
     let delete = report.properties["WM_PROTOCOLS"].clone();
     assert_eq!(delete.len(), 4, "{name}");
     assert!(
@@ -671,6 +719,13 @@ fn x11_windows_with_a_stand_in_server() {
     }
 }
 
+/// `_NET_WM_ICON` as a program sends it for a PNG.
+fn icon_bytes(png: &[u8]) -> Vec<u8> {
+    let icon = kza::ui::image::window_icon(png).expect("a PNG");
+    assert_eq!(icon.len(), 2 + 64 * 64 + 2 + 32 * 32 + 2 + 16 * 16);
+    icon.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
 /// A test window (`KZA_UI_FRAMES`) does not take the keyboard, gets no input to wait for and
 /// closes itself; a program run where no X server answers gets the usual error.
 #[test]
@@ -695,6 +750,39 @@ fn x11_test_windows_and_no_server() {
     assert_eq!(report.properties["_NET_WM_USER_TIME"], [0, 0, 0, 0]);
     assert!(report.destroyed);
 
+    // A program built with its own icon (a PNG that is not square) shows it on the window.
+    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/rgb8-big.png");
+    let exe = work_dir().join("x11-icon");
+    let out = Command::new(env!("CARGO_BIN_EXE_kzrunb"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--icon")
+        .arg(&png)
+        .output()
+        .unwrap();
+    if out.status.code() != Some(3) {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut native = Command::new(&exe);
+        native.env("KZA_UI_FRAMES", "2");
+        let (output, report) = against_server("icon", native, 96, None, Vec::new());
+        assert!(output.status.success());
+        assert_eq!(
+            report.properties["_NET_WM_ICON"],
+            icon_bytes(&std::fs::read(&png).unwrap())
+        );
+    }
+
     let out = Command::new(env!("CARGO_BIN_EXE_kzrunb"))
         .arg("run")
         .arg(&source)
@@ -710,6 +798,108 @@ fn x11_test_windows_and_no_server() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A frameless window (`терезе_жақтаусыз()`) asks for no decorations; a press on its edge
+/// goes to the window manager as a resize, not to the program; `терезе_сүйре()` ungrabs the
+/// pointer and asks for a move from where the button went down; `терезе_атауы`,
+/// `терезе_қараңғы`, `терезе_үлкейт`, `терезе_кішірейт` set properties and send messages —
+/// interpreted and compiled the same.
+#[test]
+fn x11_frameless_windows_and_their_requests() {
+    let source = work_dir().join("x11-frameless.kza");
+    std::fs::write(
+        &source,
+        r#"терезе_жақтаусыз();
+терезе(200, 120, "Жақтаусыз");
+айнымалы н = 0;
+әзірге терезе_ашық_па() {
+    фон("ақ");
+    егер тінтуір_басылды() {
+        жаз("басылды", тінтуір_х(), тінтуір_у());
+        терезе_сүйре();
+    }
+    егер н == 1 {
+        терезе_атауы("Жаңа ә");
+        терезе_қараңғы(ақиқат);
+        терезе_үлкейт();
+        терезе_кішірейт();
+    }
+    н = н + 1;
+    оқиға_күт();
+}
+жаз("соңы", тінтуір_басулы());
+"#,
+    )
+    .unwrap();
+    use Input::*;
+    let plan = || -> Plan {
+        vec![
+            (1, vec![Button(true, 1, 2, 60), Button(false, 1, 2, 60)]),
+            // The move takes the release (a window manager's grab): the program is told.
+            (2, vec![Button(true, 1, 100, 10)]),
+            (3, vec![Close]),
+        ]
+    };
+    let check = |name: &str, output: &Output, report: &Report| {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            stdout,
+            "басылды 100.0 10.0\nсоңы жалған\n",
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(report.problems.is_empty(), "{name}: {:?}", report.problems);
+        let hints: Vec<u8> = [2u32, 0, 0, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(report.properties["_MOTIF_WM_HINTS"], hints, "{name}");
+        assert_eq!(
+            report.properties["_NET_WM_NAME"],
+            "Жаңа ә".as_bytes(),
+            "{name}"
+        );
+        assert_eq!(report.properties["WM_NAME"], "Жаңа ә".as_bytes(), "{name}");
+        assert_eq!(report.properties["_GTK_THEME_VARIANT"], b"dark", "{name}");
+        let messages: Vec<(&str, [u32; 5])> = report
+            .wm_messages
+            .iter()
+            .map(|(kind, data)| (kind.as_str(), *data))
+            .collect();
+        let state = messages
+            .iter()
+            .find(|m| m.0 == "_NET_WM_STATE")
+            .expect("maximize");
+        assert_eq!((state.1[0], state.1[3]), (2, 1), "{name}: a toggle");
+        assert!(
+            messages.contains(&("WM_CHANGE_STATE", [3, 0, 0, 0, 0])),
+            "{name}"
+        );
+        // The left edge (x 2 of 200): a resize from there; the press at (100, 10): a move.
+        assert!(
+            messages.contains(&("_NET_WM_MOVERESIZE", [102, 260, 7, 1, 1])),
+            "{name}: {messages:?}"
+        );
+        assert!(
+            messages.contains(&("_NET_WM_MOVERESIZE", [200, 210, 8, 1, 1])),
+            "{name}: {messages:?}"
+        );
+        assert_eq!(report.ungrabs, 2, "{name}");
+    };
+    let mut run = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+    run.arg("run").arg(&source);
+    let (output, report) = against_server("frameless-run", run, 96, None, plan());
+    check("run", &output, &report);
+    if let Some(exe) = build(&source, "x11-frameless") {
+        let (output, report) = against_server("frameless-exe", Command::new(exe), 96, None, plan());
+        check("exe", &output, &report);
+    }
 }
 
 /// The processor time (user + system, seconds) `command` takes, through bash's `time`.
@@ -771,5 +961,65 @@ fn idle_windows_use_no_processor() {
             "{name}: waiting for input took {:.3} s of processor time",
             idle - busy
         );
+    }
+}
+
+/// A window that waits for input (`оқиға_күт`) while a request runs in the background goes
+/// on drawing frames without any input, so it sees the answer: here the X server sends
+/// nothing at all, and the program closes its window when the answer comes.
+#[test]
+fn background_requests_wake_a_waiting_window() {
+    if Command::new("curl").arg("--version").output().is_err() {
+        eprintln!("skipped: no curl");
+        return;
+    }
+    let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = http.local_addr().unwrap();
+    thread::spawn(move || {
+        for (mut stream, _) in http.incoming().flatten().map(|s| (s, ())) {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            thread::sleep(Duration::from_millis(300));
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let source = work_dir().join("x11-background.kza");
+    std::fs::write(
+        &source,
+        format!(
+            "тұрақты н = желі_бастау(\"GET\", \"http://{address}/\", {{}}, \"\");\nтерезе(80, 60, \"Фон\");\nайнымалы кадрлар = 0;\nәзірге терезе_ашық_па() {{\n    фон(\"ақ\");\n    кадрлар += 1;\n    егер желі_дайын_ба(н) {{\n        жаз(желі_нәтиже(н)[\"дене\"], кадрлар > 1);\n        терезе_жап();\n    }} әйтпесе {{\n        оқиға_күт();\n    }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let exe = build(&source, "x11-background");
+    for way in ["run", "exe"] {
+        let command = if way == "run" {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+            run.arg("run").arg(&source);
+            run
+        } else {
+            match &exe {
+                Some(exe) => Command::new(exe),
+                None => return,
+            }
+        };
+        let (output, report) =
+            against_server(&format!("background-{way}"), command, 96, None, Vec::new());
+        assert!(
+            output.status.success(),
+            "{way}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "ok ақиқат\n",
+            "{way}"
+        );
+        assert!(report.problems.is_empty(), "{way}: {:?}", report.problems);
+        assert!(report.frames.len() > 1, "{way}");
     }
 }

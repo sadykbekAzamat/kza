@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::error::KzaError;
+use crate::files;
 use crate::stdlib::{self, Rng};
 use crate::token::Span;
 use crate::value::{
@@ -63,6 +64,8 @@ pub struct Interpreter<'a> {
     rng: Rng,
     /// The window, once `терезе(...)` has opened it.
     ui: Option<Box<crate::ui::session::Session>>,
+    /// `терезе_жақтаусыз()` was called: the window will have no title bar of the system's.
+    ui_frameless: bool,
 }
 
 impl<'a> Interpreter<'a> {
@@ -86,6 +89,7 @@ impl<'a> Interpreter<'a> {
             depth: 0,
             rng: Rng::from_env(),
             ui: None,
+            ui_frameless: false,
         }
     }
 
@@ -1068,28 +1072,96 @@ impl<'a> Interpreter<'a> {
                 }
             },
             Builtin::ReadFile => {
-                let path = str_arg(&args[0], span)?;
-                let bytes = std::fs::read(path)
-                    .map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_CANNOT_READ)))?;
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_NOT_UTF8)))?;
-                Value::str(&text)
+                Value::str(&files::read_text(str_arg(&args[0], span)?).map_err(runtime)?)
             }
             Builtin::WriteFile | Builtin::AppendFile => {
                 let path = str_arg(&args[0], span)?;
                 let text = str_arg(&args[1], span)?;
-                let written = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .append(builtin == Builtin::AppendFile)
-                    .truncate(builtin == Builtin::WriteFile)
-                    .open(path)
-                    .and_then(|mut file| file.write_all(text.as_bytes()));
-                written.map_err(|_| runtime(format!("\"{path}{}", stdlib::FILE_CANNOT_WRITE)))?;
+                files::write_text(path, text, builtin == Builtin::AppendFile).map_err(runtime)?;
                 Value::Null
             }
-            Builtin::FileExists => {
-                Value::Bool(std::path::Path::new(str_arg(&args[0], span)?).exists())
+            Builtin::FileExists => Value::Bool(files::exists(str_arg(&args[0], span)?)),
+            Builtin::DataDir => {
+                Value::str(&files::data_dir(str_arg(&args[0], span)?).map_err(runtime)?)
+            }
+            Builtin::MakeDir => {
+                files::create_dir(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::ListDir => {
+                let names = files::list(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::list(names.iter().map(|n| Value::str(n)).collect())
+            }
+            Builtin::IsDir => Value::Bool(files::is_dir(str_arg(&args[0], span)?)),
+            Builtin::RemoveFile => {
+                files::remove(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::RenameFile => {
+                let to = str_arg(&args[1], span)?;
+                files::rename(str_arg(&args[0], span)?, to).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::FileSize => {
+                Value::Int(files::size(str_arg(&args[0], span)?).map_err(runtime)?)
+            }
+            Builtin::JoinPath => Value::str(&files::join(
+                str_arg(&args[0], span)?,
+                str_arg(&args[1], span)?,
+            )),
+            Builtin::ProgramDir => Value::str(&files::program_dir()),
+            Builtin::OpenDialog | Builtin::SaveDialog | Builtin::FolderDialog => {
+                use crate::dialogs::{self, Dialog};
+                let dialog = match builtin {
+                    Builtin::OpenDialog => Dialog::open(str_arg(&args[0], span)?),
+                    Builtin::SaveDialog => Dialog::Save(str_arg(&args[0], span)?.to_string()),
+                    _ => Dialog::Folder,
+                };
+                Value::str(&dialogs::ask(dialog).map_err(runtime)?)
+            }
+            Builtin::JsonTokens => {
+                let tokens = crate::json::tokens(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::list(tokens.iter().map(|t| Value::str(t)).collect())
+            }
+            Builtin::UrlEncode => Value::str(&crate::net::encode(str_arg(&args[0], span)?)),
+            Builtin::JsonQuote => Value::str(&crate::json::quote(str_arg(&args[0], span)?)),
+            Builtin::System => Value::str(crate::ui::system_name()),
+            Builtin::NetRequest | Builtin::NetStart => {
+                let headers = match &args[2] {
+                    Value::Dict(d) => d
+                        .borrow()
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect::<Vec<_>>(),
+                    other => {
+                        return Err(KzaError::type_error(
+                            format!("сөздік күтілді, бірақ {} берілді", other.type_name()),
+                            span,
+                        ))
+                    }
+                };
+                let timeout_ms = match args.get(4) {
+                    Some(v) => int_arg(v, span)?,
+                    None => crate::net::DEFAULT_TIMEOUT_MS,
+                };
+                let request = crate::net::Request {
+                    method: str_arg(&args[0], span)?,
+                    url: str_arg(&args[1], span)?,
+                    headers: &headers,
+                    body: str_arg(&args[3], span)?,
+                    timeout_ms,
+                };
+                if builtin == Builtin::NetStart {
+                    Value::Int(crate::net::start(&request).map_err(runtime)?)
+                } else {
+                    answer(crate::net::perform(&request).map_err(runtime)?)
+                }
+            }
+            Builtin::NetDone => {
+                Value::Bool(crate::net::is_done(int_arg(&args[0], span)?).map_err(runtime)?)
+            }
+            Builtin::NetResult => {
+                answer(crate::net::result(int_arg(&args[0], span)?).map_err(runtime)?)
             }
             _ => unreachable!("handled in call_builtin or call_ui"),
         })
@@ -1111,6 +1183,15 @@ impl<'a> Interpreter<'a> {
         };
         // These need no window.
         match builtin {
+            Builtin::UiImageWidth | Builtin::UiImageHeight => {
+                let image = crate::ui::image::load(s(0)?).map_err(err)?;
+                let side = if builtin == Builtin::UiImageWidth {
+                    image.width
+                } else {
+                    image.height
+                };
+                return Ok(Value::Int(side as i64));
+            }
             Builtin::UiTextWidth => {
                 return Ok(Value::Float(font::text_width(s(0)?, f(1)?, b(2)?)));
             }
@@ -1127,12 +1208,20 @@ impl<'a> Interpreter<'a> {
                 if self.ui.is_some() {
                     return Err(err(session::WINDOW_TWICE.into()));
                 }
-                let window = session::Session::open(f(0)?, f(1)?, s(2)?).map_err(err)?;
+                let window =
+                    session::Session::open(f(0)?, f(1)?, s(2)?, self.ui_frameless).map_err(err)?;
                 self.ui = Some(Box::new(window));
                 return Ok(Value::Null);
             }
             Builtin::UiIsOpen => {
                 return Ok(Value::Bool(self.ui.as_ref().is_some_and(|ui| ui.is_open())));
+            }
+            Builtin::UiFrameless => {
+                if self.ui.is_some() {
+                    return Err(err(session::FRAMELESS_LATE.into()));
+                }
+                self.ui_frameless = true;
+                return Ok(Value::Null);
             }
             Builtin::UiClose => {
                 if let Some(ui) = &mut self.ui {
@@ -1191,11 +1280,47 @@ impl<'a> Interpreter<'a> {
                 ui.canvas().text(s(0)?, f(1)?, f(2)?, f(3)?, c, bold);
                 Value::Null
             }
+            Builtin::UiClip => {
+                ui.canvas().clip(f(0)?, f(1)?, f(2)?, f(3)?);
+                Value::Null
+            }
+            Builtin::UiTitle => {
+                ui.act(session::Action::Title(s(0)?.to_string()));
+                Value::Null
+            }
+            Builtin::UiMinimize => {
+                ui.act(session::Action::Minimize);
+                Value::Null
+            }
+            Builtin::UiMaximize => {
+                ui.act(session::Action::Maximize);
+                Value::Null
+            }
+            Builtin::UiDrag => {
+                ui.act(session::Action::Drag);
+                Value::Null
+            }
+            Builtin::UiDark => {
+                ui.act(session::Action::Dark(b(0)?));
+                Value::Null
+            }
+            Builtin::UiUnclip => {
+                ui.canvas().unclip();
+                Value::Null
+            }
+            Builtin::UiImage => {
+                let image = crate::ui::image::load(s(0)?).map_err(err)?;
+                let opt = |i: usize| args.get(i).map_or(Ok(-1.0), |v| float_arg(v, span));
+                let (w, h) = crate::ui::image::size_of(&image, opt(3)?, opt(4)?);
+                ui.canvas().image(&image, f(1)?, f(2)?, w, h);
+                Value::Null
+            }
             Builtin::UiMouseX => Value::Float(input.mouse_x),
             Builtin::UiMouseY => Value::Float(input.mouse_y),
             Builtin::UiMouseDown => Value::Bool(input.mouse_down),
             Builtin::UiMousePressed => Value::Bool(input.mouse_pressed),
             Builtin::UiMouseReleased => Value::Bool(input.mouse_released),
+            Builtin::UiRightPressed => Value::Bool(input.right_pressed),
             Builtin::UiScroll => Value::Float(input.scroll),
             Builtin::UiKeyDown => Value::Bool(input.keys_down.contains(&key(0)?)),
             Builtin::UiKeyPressed => Value::Bool(input.keys_pressed.contains(&key(0)?)),
@@ -1251,6 +1376,16 @@ fn dict_method(dict: &Rc<RefCell<Dict>>, name: &str, args: &[Value], span: Span)
             ))
         }
     })
+}
+
+/// The dictionary a request gives back: `мәртебе`, `тақырыптар`, `дене`.
+fn answer(response: crate::net::Response) -> Value {
+    let mut dict = Dict::default();
+    let values = [response.status.to_string(), response.headers, response.body];
+    for (key, value) in crate::net::KEYS.iter().zip(values) {
+        dict.insert(Value::str(key), Value::str(&value));
+    }
+    Value::dict(dict)
 }
 
 fn str_arg(value: &Value, span: Span) -> Result<&str> {

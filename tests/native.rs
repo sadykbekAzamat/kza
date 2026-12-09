@@ -147,13 +147,33 @@ fn no_window() -> String {
     path.to_str().unwrap().to_string()
 }
 
+/// A data folder for the examples' own files (`деректер_бумасы`): not the user's.
+fn test_data() -> String {
+    work_dir().join("data").to_str().unwrap().to_string()
+}
+
+/// A curl that is not there: programs that go to the internet get their clear error instead
+/// (tests never use the internet; tests/net.rs has a server of its own).
+fn no_curl() -> String {
+    work_dir()
+        .join("no-such-curl")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
 #[test]
 fn examples() {
     let programs = programs_in("examples");
     assert!(programs.len() >= 10);
-    let no_window = no_window();
+    let (no_window, no_curl, data) = (no_window(), no_curl(), test_data());
     for (name, path) in programs {
-        same_behaviour_in(&path, &name, "", &[("KZA_UI_HEADLESS", &no_window)]);
+        let env = [
+            ("KZA_UI_HEADLESS", no_window.as_str()),
+            ("KZA_CURL", no_curl.as_str()),
+            ("KZA_DATA_HOME", data.as_str()),
+        ];
+        same_behaviour_in(&path, &name, "", &env);
     }
 }
 
@@ -161,15 +181,20 @@ fn examples() {
 #[test]
 fn tutorial_examples() {
     let programs = programs_in("docs/oqulyq/examples");
-    assert!(programs.len() >= 17);
-    let no_window = no_window();
+    assert!(programs.len() >= 18);
+    let (no_window, no_curl, data) = (no_window(), no_curl(), test_data());
     for (name, path) in programs {
         let exe_name = format!("oqulyq-{name}");
         same_behaviour_in(
             &path,
             &exe_name,
             "Айгерім\n14\n",
-            &[("KZA_SEED", "7"), ("KZA_UI_HEADLESS", &no_window)],
+            &[
+                ("KZA_SEED", "7"),
+                ("KZA_UI_HEADLESS", &no_window),
+                ("KZA_CURL", &no_curl),
+                ("KZA_DATA_HOME", &data),
+            ],
         );
     }
 }
@@ -217,16 +242,89 @@ fn drawing_examples_behave_the_same_without_a_window() {
              9 тінтуір 60 157\n9 басу\n10 жіберу\n11 тінтуір 300 405\n11 басу\n12 жіберу\n",
             "Нан, Алма, Қант, Ет\n",
         ),
+        (
+            "examples/forma.kza",
+            "# аты, ауыстырғыш (оң), қала (тізімнен), мәтін алаңы (Enter, Shift+сол, мәзірден бәрін\n\
+             # белгілеу), қараңғы тақырып, кеңес, «Жіберу» → «Иә», Анықтама, Файл → Шығу → Esc, қайта → Иә\n\
+             2 тінтуір 200 150\n\
+             2 басу\n\
+             3 жіберу\n\
+             4 мәтін Айгүл Сәрсен\n\
+             5 перне tab\n\
+             6 перне оң\n\
+             7 тінтуір 260 296\n\
+             7 басу\n\
+             8 жіберу\n\
+             9 тінтуір 200 424\n\
+             9 басу\n\
+             10 жіберу\n\
+             11 тінтуір 260 420\n\
+             11 басу\n\
+             12 жіберу\n\
+             13 мәтін Сәлем\n\
+             14 перне енгізу\n\
+             15 мәтін KZA тілі\n\
+             16 перне_басу shift\n\
+             16 перне сол\n\
+             17 перне сол\n\
+             18 перне сол\n\
+             19 перне_жіберу shift\n\
+             20 мәтін ІЛІ\n\
+             21 тінтуір 260 420\n\
+             21 оң_басу\n\
+             22 тінтуір 300 436\n\
+             22 басу\n\
+             23 жіберу\n\
+             24 мәтін Жаңа мәтін\n\
+             25 тінтуір 170 65\n\
+             25 басу\n\
+             26 жіберу\n\
+             27 тінтуір 100 145\n\
+             27 басу\n\
+             28 жіберу\n\
+             29 тінтуір 65 65\n\
+             29 басу\n\
+             30 жіберу\n\
+             31 тінтуір 260 565\n\
+             70 басу\n\
+             71 жіберу\n\
+             73 перне енгізу\n\
+             75 тінтуір 113 17\n\
+             75 басу\n\
+             76 жіберу\n\
+             77 тінтуір 150 50\n\
+             77 басу\n\
+             78 жіберу\n\
+             80 перне шығу\n\
+             82 тінтуір 38 17\n\
+             82 басу\n\
+             83 жіберу\n\
+             84 тінтуір 60 92\n\
+             84 басу\n\
+             85 жіберу\n\
+             87 перне шығу\n\
+             89 тінтуір 38 17\n\
+             89 басу\n\
+             90 жіберу\n\
+             91 перне төмен\n\
+             92 перне жоғары\n\
+             93 перне енгізу\n\
+             95 перне енгізу\n\
+             100 жабу\n",
+            "Жіберілді: Айгүл Сәрсен 1 3 Жаңа мәтін\nСау болыңыз!\n",
+        ),
     ] {
         let path = root.join(file);
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let script_path = dir.join(format!("{name}.txt"));
         fs::write(&script_path, script).unwrap();
         let script_path = script_path.to_str().unwrap();
+        let data = test_data();
         let env = [
             ("KZA_UI_HEADLESS", script_path),
             ("KZA_UI_TRACE", "1"),
             ("KZA_SEED", "7"),
+            ("KZA_DATA_HOME", data.as_str()),
         ];
         same_behaviour_in(&path, &format!("drawing-{name}"), "", &env);
         let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
@@ -1362,6 +1460,7 @@ fn windows_programs_carry_an_icon_and_version_information() {
     assert!(!contains(&bytes, &icon[icon.len() - 512..]));
 }
 
+/// An `.ico` or a PNG; a file with only PNG's first bytes is neither.
 #[test]
 fn build_refuses_an_icon_that_is_not_an_ico_file() {
     let source = work_dir().join("bad_icon.kza");
@@ -1377,7 +1476,7 @@ fn build_refuses_an_icon_that_is_not_an_ico_file() {
     );
     assert_eq!(result.code, Some(2));
     assert!(
-        result.stderr.contains("белгіше (.ico) файлы емес"),
+        result.stderr.contains("белгіше (.ico не .png) файлы емес"),
         "{}",
         result.stderr
     );
@@ -1772,6 +1871,633 @@ fn the_renderer_draws_the_same_in_rust_and_c() {
     assert_eq!(result.stdout.lines().count(), expected.lines().count());
 }
 
+/// Files and folders (`бума_жаса`, `бума_тізімі`, `файл_жой`, `файл_атын_өзгерт`,
+/// `файл_өлшемі`, `деректер_бумасы` under `KZA_DATA_HOME`, `бағдарлама_бумасы`) and their
+/// errors, interpreted and compiled: the same answers, the same messages; the program leaves
+/// nothing behind. Then `@баптаулар` keeps settings from one run (interpreted) for the next
+/// (compiled).
+#[test]
+fn files_and_folders_behave_the_same_compiled() {
+    let dir = work_dir().join("files");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("files.kza");
+    fs::write(&path, FILES_PROGRAM).unwrap();
+    let root = dir.to_str().unwrap();
+    let data = dir.join("сынақ").join("data");
+    let env = [("KZA_DATA_HOME", data.to_str().unwrap())];
+    same_behaviour_in(&path, "files-exe", &format!("{root}\n"), &env);
+    let out = outcome_with_input(
+        kzrunb().arg("run").arg(&path).envs(env),
+        &format!("{root}\n"),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let text = out.stdout.replace(root, "R").replace('\\', "/");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], r#"["z.txt", "б", "хат.txt", "Ә.txt"]"#);
+    assert_eq!(lines[1], "20 ақиқат жалған");
+    assert_eq!(lines[2], r#"["z2.txt", "в"] z"#);
+    assert_eq!(lines[3], "жою бос емес \"Т/а/б\" бумасы бос емес");
+    assert_eq!(
+        lines[6],
+        "жазу бумасы жоқ \"Т/жоқ/x.txt\" — оның бумасы жоқ"
+    );
+    assert_eq!(lines[7], "тізім файл \"Т/а/хат.txt\" бума емес");
+    assert_eq!(lines[9], "өлшем бума \"Т/а\" файл емес");
+    assert_eq!(lines[12], "ат бумасы жоқ \"Т/жоқ/x\" — оның бумасы жоқ");
+    assert!(
+        lines[14].starts_with("атау \"а/б\" — бағдарламаның атауы емес"),
+        "{}",
+        lines[14]
+    );
+    assert_eq!(lines[15], "бос жол \"\" жоқ");
+    assert_eq!(
+        &lines[16..],
+        [
+            "[]",
+            "Т/data/Менің қосымшам ақиқат",
+            "ақиқат",
+            "ақиқат",
+            "жалған"
+        ]
+    );
+
+    // The program's folder: the .kza file's when interpreted, the executable's when built.
+    let path = dir.join("where.kza");
+    fs::write(&path, "жаз(бағдарлама_бумасы());\n").unwrap();
+    let same = |a: &str, b: &Path| fs::canonicalize(a.trim()).ok() == fs::canonicalize(b).ok();
+    let interpreted = outcome(kzrunb().arg("run").arg(&path));
+    assert!(same(&interpreted.stdout, &dir), "{}", interpreted.stdout);
+    if let Some(exe) = build(&path, "where-exe") {
+        let built = outcome(&mut native(&exe));
+        assert!(
+            same(&built.stdout, exe.parent().unwrap()),
+            "{}",
+            built.stdout
+        );
+    }
+
+    let path = dir.join("settings.kza");
+    fs::write(&path, SETTINGS_PROGRAM).unwrap();
+    let env = [("KZA_DATA_HOME", dir.join("settings-data"))];
+    let first = outcome(kzrunb().arg("run").arg(&path).envs(env.clone()));
+    assert_eq!(
+        first.stdout, "ақшыл 0 жалған 1.5 []\nмәтін емес жалған\n",
+        "{}",
+        first.stderr
+    );
+    let Some(exe) = build(&path, "settings-exe") else {
+        return;
+    };
+    let second = outcome(native(&exe).envs(env));
+    assert_eq!(
+        second.stdout,
+        "қараңғы 1 ақиқат 2.25 [\"тақырып\", \"ашылды\", \"үлкен\", \"өлшем\"]\nмәтін емес жалған\n"
+    );
+}
+
+const FILES_PROGRAM: &str = r##"тұрақты түбір = жол_біріктір(оқы(), "сынақ");
+бума_жаса(жол_біріктір(түбір, "а/б/в"));
+бума_жаса(жол_біріктір(түбір, "а/б/в"));
+файл_жаз(жол_біріктір(түбір, "а/хат.txt"), "Сәлем");
+файл_қос(жол_біріктір(түбір, "а/хат.txt"), ", әлем");
+файл_жаз(жол_біріктір(түбір, "а/Ә.txt"), "");
+файл_жаз(жол_біріктір(түбір, "а/z.txt"), "z");
+жаз(бума_тізімі(жол_біріктір(түбір, "а")));
+жаз(файл_өлшемі(жол_біріктір(түбір, "а/хат.txt")), бума_ма(жол_біріктір(түбір, "а")), бума_ма(жол_біріктір(түбір, "а/хат.txt")));
+файл_атын_өзгерт(жол_біріктір(түбір, "а/z.txt"), жол_біріктір(түбір, "а/б/z2.txt"));
+жаз(бума_тізімі(жол_біріктір(түбір, "а/б")), файл_оқы(жол_біріктір(түбір, "а/б/z2.txt")));
+функция байқап(ат: мәтін, ф: функция()) {
+    байқа { ф(); жаз(ат, "ok"); } ұста (е) { жаз(ат, е.ауыстыр(түбір, "Т")); }
+}
+байқап("жою бос емес", функция() { файл_жой(жол_біріктір(түбір, "а/б")); });
+байқап("жою жоқ", функция() { файл_жой(жол_біріктір(түбір, "жоқ")); });
+байқап("оқу жоқ", функция() { жаз(файл_оқы(жол_біріктір(түбір, "жоқ.txt"))); });
+байқап("жазу бумасы жоқ", функция() { файл_жаз(жол_біріктір(түбір, "жоқ/x.txt"), "x"); });
+байқап("тізім файл", функция() { жаз(бума_тізімі(жол_біріктір(түбір, "а/хат.txt"))); });
+байқап("тізім жоқ", функция() { жаз(бума_тізімі(жол_біріктір(түбір, "жоқ"))); });
+байқап("өлшем бума", функция() { жаз(файл_өлшемі(жол_біріктір(түбір, "а"))); });
+байқап("өлшем жоқ", функция() { жаз(файл_өлшемі(жол_біріктір(түбір, "жоқ"))); });
+байқап("ат жоқ", функция() { файл_атын_өзгерт(жол_біріктір(түбір, "жоқ"), жол_біріктір(түбір, "x")); });
+байқап("ат бумасы жоқ", функция() { файл_атын_өзгерт(жол_біріктір(түбір, "а/Ә.txt"), жол_біріктір(түбір, "жоқ/x")); });
+байқап("бума файл", функция() { бума_жаса(жол_біріктір(түбір, "а/хат.txt/ішкі")); });
+байқап("атау", функция() { жаз(деректер_бумасы("а/б")); });
+байқап("бос жол", функция() { жаз(файл_оқы("")); });
+файл_жой(жол_біріктір(түбір, "а/б/z2.txt"));
+файл_жой(жол_біріктір(түбір, "а/б/в"));
+жаз(бума_тізімі(жол_біріктір(түбір, "а/б")));
+тұрақты д = деректер_бумасы("Менің қосымшам");
+жаз(д.ауыстыр(түбір, "Т"), бума_ма(д));
+жаз(бума_ма(бағдарлама_бумасы()));
+жаз(жүйе() != "");
+файл_жой(жол_біріктір(түбір, "а/б"));
+файл_жой(жол_біріктір(түбір, "а/хат.txt"));
+файл_жой(жол_біріктір(түбір, "а/Ә.txt"));
+файл_жой(жол_біріктір(түбір, "а"));
+файл_жой(д);
+файл_жой(жол_біріктір(түбір, "data"));
+файл_жой(түбір);
+жаз(файл_бар_ма(түбір));
+"##;
+
+const SETTINGS_PROGRAM: &str = r##"жүкте "@баптаулар";
+тұрақты б = жаңа Баптаулар("Сынақ баптаулары");
+жаз(б.ал("тақырып", "ақшыл"), б.бүтін_ал("ашылды", 0), б.логикалық_ал("үлкен", жалған), б.бөлшек_ал("өлшем", 1.5), б.кілттер());
+б.орнат("тақырып", "қараңғы");
+б.бүтін_орнат("ашылды", б.бүтін_ал("ашылды", 0) + 1);
+б.логикалық_орнат("үлкен", ақиқат);
+б.бөлшек_орнат("өлшем", 2.25);
+б.орнат("уақытша", "x");
+б.жой("уақытша");
+жаз(б.ал("ашылды", "мәтін емес"), б.бар_ма("уақытша"));
+"##;
+
+/// The window's requests without a window (`KZA_UI_TRACE` prints them): a frameless window,
+/// its title, a dark frame, a move that ends the press, maximize, minimize, and
+/// `терезе_жақтаусыз()` once the window is open; then `ТерезеТақырыбы` — a drag and a double
+/// click on it, its minimize button, a button of the program's on it, its close button.
+/// Interpreter = executable.
+#[test]
+fn window_requests_behave_the_same_without_a_window() {
+    let dir = work_dir().join("window-requests");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "1 тінтуір 10 10\n1 басу\n5 жабу\n").unwrap();
+    let path = dir.join("requests.kza");
+    fs::write(&path, WINDOW_REQUESTS).unwrap();
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    same_behaviour_in(&path, "window-requests-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(out.code, Some(1));
+    assert_eq!(
+        out.stdout,
+        format!("{}\nжалған ақиқат\n", kza::ui::system_name())
+    );
+    let actions: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("терезе "))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "терезе жақтаусыз",
+            "терезе атауы Екінші ә",
+            "терезе қараңғы ақиқат",
+            "терезе сүйре",
+            "терезе үлкейт",
+            "терезе кішірейт"
+        ]
+    );
+    assert!(
+        out.stderr.contains("терезе ашылмай тұрып"),
+        "{}",
+        out.stderr
+    );
+
+    let script = dir.join("title-bar.txt");
+    fs::write(&script, TITLE_BAR_SCRIPT).unwrap();
+    let path = dir.join("title-bar.kza");
+    fs::write(&path, TITLE_BAR).unwrap();
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    same_behaviour_in(&path, "title-bar-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "анықтама\nсоңы\n");
+    let actions: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("терезе "))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "терезе жақтаусыз",
+            "терезе сүйре",
+            "терезе үлкейт",
+            "терезе кішірейт",
+            "терезе атауы Жаңа атау"
+        ]
+    );
+}
+
+const WINDOW_REQUESTS: &str = r##"терезе_жақтаусыз();
+терезе(200, 100, "Бірінші");
+жаз(жүйе());
+терезе_атауы("Екінші ә");
+терезе_қараңғы(ақиқат);
+фон("көк");
+кадр();
+терезе_сүйре();
+терезе_үлкейт();
+терезе_кішірейт();
+кадр();
+жаз(тінтуір_басулы(), тінтуір_жіберілді());
+терезе_жақтаусыз();
+"##;
+
+const TITLE_BAR: &str = r##"жүкте "@терезе";
+тұрақты қ = жаңа Қосымша("Тақырып", 360, 200);
+тұрақты т = қ.өз_тақырыбы();
+т.mac = жалған;   // Windows пен Linux батырмалары, кез келген жүйеде бірдей
+т.қос(жаңа Батырма("?", функция() { жаз("анықтама"); қ.атауын_өзгерт("Жаңа атау"); }));
+қ.мәзір_жолағын_қой(жаңа МәзірЖолағы().қос("Файл", жаңа Мәзір().қос("Шығу", функция() { қ.жап(); })));
+қ.қос(жаңа Жазу("Мазмұны"));
+қ.іске_қос();
+жаз("соңы");
+"##;
+
+const TITLE_BAR_SCRIPT: &str = "\
+2 тінтуір 100 17\n\
+2 басу\n\
+3 жіберу\n\
+4 басу\n\
+5 жіберу\n\
+6 тінтуір 245 17\n\
+6 басу\n\
+7 жіберу\n\
+8 тінтуір 196 17\n\
+8 басу\n\
+9 жіберу\n\
+10 тінтуір 337 17\n\
+11 басу\n\
+12 жіберу\n\
+";
+
+/// The notes example (`examples/zhazbalar.kza`) without a window: a new note from its own
+/// title bar (Tab, Enter), its title and text typed, «save as» and «open from a file» through
+/// the menu with dialog answers, a note deleted after the question, the dark theme. The
+/// interpreter and the executable see, draw and keep the same; started again, the notes, the
+/// theme and the last note come back from the data folder.
+#[test]
+fn notes_example_keeps_its_notes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/zhazbalar.kza");
+    let dir = work_dir().join("notes");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("out")).unwrap();
+    fs::write(
+        dir.join("imported.txt"),
+        "Сыртқы файлдағы мәтін\nекінші жол\n",
+    )
+    .unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, NOTES_SCRIPT).unwrap();
+    let saved = dir.join("out").join("сақталған.txt");
+    let answers = dir.join("answers.txt");
+    let imported = dir.join("imported.txt");
+    fs::write(
+        &answers,
+        format!("{}\n{}\n", saved.display(), imported.display()),
+    )
+    .unwrap();
+    let run_with = |data: &str, command: &mut Command| -> Outcome {
+        outcome(
+            command
+                .env("KZA_DATA_HOME", dir.join(data))
+                .env("KZA_DIALOG_ANSWERS", &answers)
+                .env("KZA_UI_HEADLESS", &script)
+                .env("KZA_UI_TRACE", "1"),
+        )
+    };
+    let interpreted = run_with("data-run", kzrunb().arg("run").arg(&path));
+    assert_eq!(interpreted.code, Some(0), "{}", interpreted.stderr);
+    assert_eq!(interpreted.stdout, "Жазбалар: 2\n");
+    let traced: Vec<&str> = interpreted
+        .stderr
+        .lines()
+        .filter(|l| !l.starts_with("кадр "))
+        .collect();
+    assert_eq!(
+        traced,
+        [
+            "терезе жақтаусыз",
+            "диалог сақтау Жаңа жазба — сатып алу.txt",
+            "диалог ашу txt md",
+            "терезе қараңғы ақиқат"
+        ]
+    );
+    let notes = fs::read_to_string(dir.join("data-run/Жазбалар/жазбалар.json")).unwrap();
+    assert!(
+        notes.contains("\"атауы\": \"Жаңа жазба — сатып алу\""),
+        "{notes}"
+    );
+    assert!(notes.contains("\"мәтіні\": \"Нан\\nСүт\""), "{notes}");
+    assert!(!notes.contains("imported"), "{notes}");
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "Нан\nСүт");
+    let Some(exe) = build(&path, "notes-exe") else {
+        return;
+    };
+    let compiled = run_with("data-exe", &mut native(&exe));
+    assert_eq!(compiled, interpreted, "the notes example differs compiled");
+    let again = outcome(
+        native(&exe)
+            .env("KZA_DATA_HOME", dir.join("data-exe"))
+            .env("KZA_UI_HEADLESS", no_window())
+            .env("KZA_UI_TRACE", "1"),
+    );
+    assert_eq!(again.stdout, "Жазбалар: 2\n", "{}", again.stderr);
+    assert!(
+        again.stderr.contains("терезе қараңғы ақиқат"),
+        "{}",
+        again.stderr
+    );
+}
+
+const NOTES_SCRIPT: &str = "\
+2 перне tab\n\
+3 перне енгізу\n\
+4 перне tab\n\
+5 перне tab\n\
+6 мәтін  — сатып алу\n\
+7 перне tab\n\
+8 мәтін Нан\n\
+9 перне енгізу\n\
+10 мәтін Сүт\n\
+11 тінтуір 30 50\n\
+11 басу\n\
+12 жіберу\n\
+13 тінтуір 100 145\n\
+13 басу\n\
+14 жіберу\n\
+15 тінтуір 30 50\n\
+15 басу\n\
+16 жіберу\n\
+17 тінтуір 100 115\n\
+17 басу\n\
+18 жіберу\n\
+19 тінтуір 30 50\n\
+19 басу\n\
+20 жіберу\n\
+21 тінтуір 100 185\n\
+21 басу\n\
+22 жіберу\n\
+24 перне енгізу\n\
+25 тінтуір 85 50\n\
+25 басу\n\
+26 жіберу\n\
+27 тінтуір 120 115\n\
+27 басу\n\
+28 жіберу\n\
+30 жабу\n\
+";
+
+/// The widgets of 0.8 in `@терезе`, by the keyboard and the mouse, without a window:
+/// `МәтінАлаңы` (Home, Backspace joining lines, Enter splitting one, Ctrl+Home, a selection
+/// over two lines replaced by typing, Delete, End, Ctrl+A), `Ауыстырғыш` (Space, ↑ and ↓
+/// round the group), `ТүсетінТізім` (↓, Enter opening it, ↓ and Enter choosing, Esc), `Қойындылар`
+/// (→, ←), a context menu (Esc, a click outside, an item) and a question (Esc, Tab to «Жоқ»,
+/// «Иә»). Interpreter = executable.
+#[test]
+fn widgets_behave_the_same_without_a_window() {
+    let dir = work_dir().join("widgets-08");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, WIDGETS_SCRIPT).unwrap();
+    let path = dir.join("widgets.kza");
+    fs::write(&path, WIDGETS_PROGRAM).unwrap();
+    let script = script.to_str().unwrap();
+    same_behaviour_in(
+        &path,
+        "widgets-08-exe",
+        "",
+        &[("KZA_UI_HEADLESS", script), ("KZA_UI_TRACE", "1")],
+    );
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env("KZA_UI_HEADLESS", script),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "\
+мәтін: бір|екіүш\n\
+мәтін: бір|екі|үш\n\
+мәтін: Жкі|үш\n\
+мәтін: Жі|үш\n\
+мәтін: Жіүш\n\
+мәтін: \n\
+мәтін: сәлем\n\
+ауыстырғыш 0\n\
+ауыстырғыш 2\n\
+ауыстырғыш 0\n\
+тізім 0\n\
+тізім 1\n\
+қойынды 1\n\
+қойынды 0\n\
+мәзір: тазалау\n\
+мәтін: KZA\n\
+жауап жалған\n\
+жауап жалған\n\
+жауап ақиқат\n\
+соңы KZA 0 1 0 ZA\n"
+    );
+}
+
+const WIDGETS_PROGRAM: &str = r##"жүкте "@терезе";
+тұрақты қ = жаңа Қосымша("Элементтер", 400, 460);
+тұрақты алаң = жаңа МәтінАлаңы();
+алаң.орнат("бір\nекі\nүш");
+алаң.өзгергенде = функция(м: мәтін) { жаз("мәтін:", м.ауыстыр("\n", "|")); };
+алаң.мәзірі = жаңа Мәзір()
+    .қос("Тазалау", функция() { жаз("мәзір: тазалау"); алаң.орнат(""); })
+    .бөлгіш()
+    .қос("Сұрақ", функция() { жаз("жауап", қ.сұрақ_қой("Сұрақ", "Иә ма?")); });
+тұрақты топ = жаңа АуыстырғышТобы();
+топ.өзгергенде = функция(і: бүтін) { жаз("ауыстырғыш", і); };
+тұрақты қатар = жаңа Қатар();
+үшін ат ішінде ["А", "Ә", "Б"] { қатар.қос(жаңа Ауыстырғыш(ат, топ)); }
+тұрақты тізім = жаңа ТүсетінТізім(["а", "ә", "б"]);
+тізім.таңдалғанда = функция(і: бүтін) { жаз("тізім", і); };
+тұрақты қойынды = жаңа Қойындылар().қос("Бір", жаңа Жазу("бірінші")).қос("Екі", жаңа Жазу("екінші"));
+қойынды.ауысқанда = функция(і: бүтін) { жаз("қойынды", і); };
+тұрақты үдеріс = жаңа Үдеріс();
+үдеріс.мәні = 0.4;
+қ.қос(алаң).қос(қатар).қос(тізім).қос(қойынды).қос(үдеріс);
+қ.іске_қос();
+жаз("соңы", алаң.мәтіні().ауыстыр("\n", "|"), топ.таңдалғаны, тізім.таңдалғаны, қойынды.таңдалғаны, алаң.белгіленгені());
+"##;
+
+const WIDGETS_SCRIPT: &str = "\
+2 перне tab\n\
+3 перне басы\n\
+4 перне өшіру\n\
+5 перне енгізу\n\
+6 перне_басу ctrl\n\
+6 перне басы\n\
+7 перне_жіберу ctrl\n\
+8 перне_басу shift\n\
+8 перне төмен\n\
+9 перне оң\n\
+10 перне_жіберу shift\n\
+11 мәтін Ж\n\
+12 перне жою\n\
+13 перне соңы\n\
+14 перне жою\n\
+15 перне_басу ctrl\n\
+15 перне a\n\
+16 перне_жіберу ctrl\n\
+17 перне өшіру\n\
+18 мәтін сәлем\n\
+19 перне tab\n\
+20 перне бос орын\n\
+21 перне жоғары\n\
+22 перне төмен\n\
+23 перне tab\n\
+24 перне tab\n\
+25 перне tab\n\
+26 перне төмен\n\
+27 перне енгізу\n\
+28 перне төмен\n\
+29 перне енгізу\n\
+30 перне бос орын\n\
+31 перне шығу\n\
+32 перне tab\n\
+33 перне оң\n\
+34 перне сол\n\
+35 тінтуір 100 60\n\
+35 оң_басу\n\
+36 перне шығу\n\
+37 оң_басу\n\
+38 тінтуір 395 455\n\
+38 басу\n\
+39 жіберу\n\
+40 тінтуір 100 60\n\
+40 оң_басу\n\
+41 тінтуір 150 80\n\
+41 басу\n\
+42 жіберу\n\
+43 мәтін KZA\n\
+44 перне_басу shift\n\
+44 перне сол\n\
+45 перне сол\n\
+46 перне_жіберу shift\n\
+47 тінтуір 100 60\n\
+47 оң_басу\n\
+48 тінтуір 150 110\n\
+48 басу\n\
+49 жіберу\n\
+50 перне шығу\n\
+52 тінтуір 100 60\n\
+52 оң_басу\n\
+53 тінтуір 150 110\n\
+53 басу\n\
+54 жіберу\n\
+55 перне tab\n\
+56 перне енгізу\n\
+58 тінтуір 100 60\n\
+58 оң_басу\n\
+59 тінтуір 150 110\n\
+59 басу\n\
+60 жіберу\n\
+61 перне енгізу\n\
+63 жабу\n\
+";
+
+/// Scrolling in `@терезе` (`АйналмаАймақ`, `АйналдыруЖолағы`, `ТаңдауТізімі` with its bar),
+/// without a window: the wheel, a click inside the scrolled column, Tab bringing a button into
+/// view, Enter, keys on the area (End, Home, Page Down, Space), dragging the thumb past the
+/// end and back, the list's wheel, keys and bar. Interpreter = executable at scales 1 and 2.
+#[test]
+fn scrolling_widgets_behave_the_same_without_a_window() {
+    let dir = work_dir().join("scroll-widgets");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, SCROLL_SCRIPT).unwrap();
+    let path = dir.join("scrolling.kza");
+    fs::write(&path, SCROLL_PROGRAM).unwrap();
+    let script = script.to_str().unwrap();
+    for scale in ["1", "2"] {
+        same_behaviour_in(
+            &path,
+            "scrolling",
+            "",
+            &[
+                ("KZA_UI_HEADLESS", script),
+                ("KZA_UI_TRACE", "1"),
+                ("KZA_UI_SCALE", scale),
+            ],
+        );
+    }
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env("KZA_UI_HEADLESS", script),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "айналды 80\nайналды 140\nбасылды 5\nайналды 171\nбасылды 7\nайналды 778\n\
+         айналды 0\nайналды 158\nайналды 316\nайналды 778\nайналды 138\n\
+         таңдалды 4 3\nтаңдалды 8 5\nтаңдалды 29 26\nсоңы 138 22 29\n"
+    );
+}
+
+const SCROLL_PROGRAM: &str = r##"жүкте "@терезе";
+тұрақты қ = жаңа Қосымша("Айналдыру", 360, 340);
+тұрақты баған = жаңа Баған();
+баған.шегініс = 8;
+үшін і ішінде 1..21 {
+    тұрақты н = і;
+    баған.қос(жаңа Батырма("Батырма " + мәтінге(і), функция() { жаз("басылды", н); }));
+}
+тұрақты аймақ = жаңа АйналмаАймақ(баған);
+аймақ.көрінетін_биіктігі = 160;
+аймақ.тік.өзгергенде = функция(м: бөлшек) { жаз("айналды", дөңгелекте(м)); };
+қ.қос(аймақ);
+айнымалы аттар: тізім<мәтін> = [];
+үшін і ішінде 0..30 { аттар.қосу("Жол " + мәтінге(і)); }
+тұрақты тізім1 = жаңа ТаңдауТізімі(аттар);
+тізім1.көрінетін = 4;
+тізім1.таңдалғанда = функция(і: бүтін) { жаз("таңдалды", і, тізім1.айналым); };
+қ.қос(тізім1);
+қ.іске_қос();
+жаз("соңы", дөңгелекте(аймақ.тік.мәні), тізім1.айналым, тізім1.таңдалғаны);
+"##;
+
+const SCROLL_SCRIPT: &str = "\
+2 тінтуір 100 100\n\
+3 айналдыру -2\n\
+4 айналдыру -1.5\n\
+5 тінтуір 100 90\n\
+5 басу\n\
+6 жіберу\n\
+7 перне tab\n\
+8 перне tab\n\
+9 перне енгізу\n\
+10 тінтуір 100 174\n\
+10 басу\n\
+11 жіберу\n\
+12 перне соңы\n\
+13 перне басы\n\
+14 перне бет төмен\n\
+15 перне бос орын\n\
+16 тінтуір 337 80\n\
+16 басу\n\
+17 тінтуір 337 200\n\
+18 тінтуір 337 50\n\
+19 жіберу\n\
+20 тінтуір 150 250\n\
+20 айналдыру -3\n\
+21 тінтуір 150 230\n\
+21 басу\n\
+22 жіберу\n\
+23 перне бет төмен\n\
+24 перне соңы\n\
+25 тінтуір 337 200\n\
+25 басу\n\
+26 жіберу\n\
+27 жабу\n\
+";
+
 /// A program that draws, run without a window (`KZA_UI_HEADLESS`): a script of input by
 /// frame, the hash of every frame (`KZA_UI_TRACE`), at two scales. The interpreter and the
 /// executable must print, draw and fail the same.
@@ -1817,8 +2543,82 @@ fn drawing_programs_behave_the_same_without_a_window() {
 }
 жаз(терезе_ашық_па());
 "##;
+    // Pictures (tests/images): every kind of PNG, own size, scaled, in proportion, cut by the
+    // window's edges; the `Сурет` widget; a missing file caught, then one that is not a PNG.
+    let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images");
+    let pictures = format!(
+        r##"тұрақты бума = {images:?} + "/";
+тұрақты аттар = ["rgba8", "rgb8-trns", "rgb16", "rgba16-adam7", "gray1", "gray2", "gray4-trns", "gray8-adam7", "gray16-trns", "ga8", "ga16", "pal1", "pal2-adam7", "pal4-trns", "pal8-trns", "rgb8-stored", "one", "gray8-adam7-small", "rgb8-big", "kza64"];
+терезе(300, 200, "Суреттер");
+үшін к ішінде 0..3 {{
+    фон("#203040");
+    айнымалы і = 0;
+    үшін а ішінде аттар {{
+        тұрақты ж = бума + а + ".png";
+        егер к == 0 {{ сурет_сал(ж, (і % 5) * 60 + 0.3, (і / 5) * 50 - 2.7); }}
+        егер к == 1 {{ сурет_сал(ж, (і % 5) * 60, (і / 5) * 50, 37.5); }}
+        егер к == 2 {{ сурет_сал(ж, (і % 5) * 60 - 10, (і / 5) * 50 + 0.5, 70.25, 13); }}
+        і += 1;
+    }}
+    сурет_сал(бума + "kza64.png", 250, 150, -1, 120);
+    жаз(к, сурет_ені(бума + "rgb8-big.png"), сурет_биіктігі(бума + "rgb8-big.png"));
+    кадр();
+}}
+байқа {{
+    сурет_сал(бума + "жоқ.png", 0, 0);
+}} ұста (е) {{
+    жаз(е.ауыстыр(бума, ""));
+}}
+сурет_сал(бума + "../native.rs", 0, 0);
+"##
+    );
+    // Clips: nested, undone once too often, of no size, with NaN; every kind of drawing in one.
+    let clips = r##"терезе(200, 150, "Қию");
+үшін к ішінде 0..4 {
+    фон("#eeeeee");
+    қию(10.3, 10.6, 120 + к, 80.5);
+    фон("#88aacc80");
+    шеңбер(60, 50, 70, "қызыл");
+    қию(40, 30, 100, 100);
+    мәтін_сал("Сәлем әлем, қию!", 20, 35, 22, "қара", ақиқат);
+    тіктөртбұрыш(0, 0, 200, 150, "#00ff0040");
+    қиюды_тоқтат();
+    сызық(0, 0, 200, 150, 5, "көк");
+    қиюды_тоқтат();
+    қиюды_тоқтат();
+    жиек(5, 5, 190, 140, 2, "күлгін", 8);
+    қию(150, 100, -20, 30);
+    фон("қара");
+    егер к == 3 { қию(0 / 0.0, 5, 5, 5); фон("сары"); }
+    кадр();
+}
+"##;
+    let picture_widget = format!(
+        r##"жүкте "@терезе";
+тұрақты бума = {images:?} + "/";
+тұрақты қ = жаңа Қосымша("Сурет", 320, 260);
+тұрақты үлкен = жаңа Сурет(бума + "rgb8-big.png");
+үлкен.масштабы = 3.0;
+қ.қос(жаңа Қатар().қос(жаңа Сурет(бума + "kza64.png")).қос(жаңа Жазу("KZA")).қос(үлкен));
+тұрақты тор = жаңа Тор(4);
+үшін а ішінде ["rgba8", "pal4-trns", "ga16", "gray1"] {{
+    тұрақты с = жаңа Сурет(бума + а + ".png");
+    с.масштабы = 8.0;
+    тор.қос(с);
+}}
+қ.қос(тор);
+қ.іске_қос();
+жаз("соңы");
+"##
+    );
     let script = script.to_str().unwrap();
-    for (name, source) in [("ui_button", button), ("ui_shapes", shapes)] {
+    for (name, source) in [
+        ("ui_button", button),
+        ("ui_shapes", shapes),
+        ("ui_pictures", pictures.as_str()),
+        ("ui_picture_widget", picture_widget.as_str()),
+        ("ui_clips", clips),
+    ] {
         let path = dir.join(format!("{name}.kza"));
         fs::write(&path, source).unwrap();
         for scale in ["1", "2"] {
@@ -1944,6 +2744,132 @@ fn drawing_errors_are_the_same() {
         assert!(out.code == Some(0) || no_window, "{}", out.stderr);
     } else {
         assert!(no_window, "{}", out.stderr);
+    }
+}
+
+const DIALOG_PROGRAM: &str = r#"тұрақты ашылған = файл_ашу_терезесі("*.txt; md");
+жаз("ашылды:", ашылған);
+тұрақты сақталған = файл_сақтау_терезесі("есеп ә.txt");
+жаз("сақталды:", сақталған == "", сақталған);
+жаз("бума:", бума_таңдау_терезесі());
+жаз("тағы:", файл_ашу_терезесі(""));
+"#;
+
+/// File dialogs without a dialog: answers from `KZA_DIALOG_ANSWERS` (an empty line: cancelled,
+/// none left: cancelled), each dialog in `KZA_UI_TRACE`; on Unix also through a stand-in
+/// `zenity` and `kdialog` (their arguments, a cancel, an answer) and with none at all.
+/// Interpreter = executable.
+#[test]
+fn file_dialogs_behave_the_same_compiled() {
+    let dir = work_dir().join("dialogs");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dialogs.kza");
+    fs::write(&path, DIALOG_PROGRAM).unwrap();
+    let answers = dir.join("answers.txt");
+    fs::write(&answers, "/home/а/хат.txt\n\n/home/а\n").unwrap();
+    let env = [
+        ("KZA_DIALOG_ANSWERS", answers.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    same_behaviour_in(&path, "dialogs-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(
+        out.stdout, "ашылды: /home/а/хат.txt\nсақталды: ақиқат \nбума: /home/а\nтағы: \n",
+        "{}",
+        out.stderr
+    );
+    assert_eq!(
+        out.stderr,
+        "диалог ашу txt md\nдиалог сақтау есеп ә.txt\nдиалог бума\nдиалог ашу \n"
+    );
+    #[cfg(unix)]
+    for program in ["zenity", "kdialog"] {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(program);
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join(program);
+        fs::write(
+            &fake,
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$DIALOG_LOG\"; done\necho -- >> \"$DIALOG_LOG\"\ncase \"$*\" in\n  *save*) exit 1 ;;\n  *directory*) echo /папка ;;\n  *) printf '/файл ә.txt\\n' ;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let log = dir.join(format!("{program}.log"));
+        let _ = fs::remove_file(&log);
+        let env = [
+            ("KZA_DIALOG_PROGRAM", fake.to_str().unwrap()),
+            ("DIALOG_LOG", log.to_str().unwrap()),
+        ];
+        same_behaviour_in(&path, &format!("dialogs-{program}-exe"), "", &env);
+        let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+        assert_eq!(
+            out.stdout, "ашылды: /файл ә.txt\nсақталды: ақиқат \nбума: /папка\nтағы: /файл ә.txt\n",
+            "{program}: {}",
+            out.stderr
+        );
+        let args = fs::read_to_string(&log).unwrap().replace('\n', "|");
+        let once = if program == "zenity" {
+            "--file-selection|--file-filter=*.txt *.md|--|--file-selection|--save|--confirm-overwrite|--filename=есеп ә.txt|--|--file-selection|--directory|--|--file-selection|--|"
+        } else {
+            "--getopenfilename|.|*.txt *.md|--|--getsavefilename|есеп ә.txt|--|--getexistingdirectory|.|--|--getopenfilename|.|--|"
+        };
+        // Both runs (interpreted, compiled) asked the same, then the checked one.
+        assert_eq!(args, once.repeat(3), "{program}");
+    }
+    #[cfg(unix)]
+    {
+        let none = outcome(
+            kzrunb()
+                .arg("run")
+                .arg(&path)
+                .env("KZA_DIALOG_PROGRAM", dir.join("no-such-program")),
+        );
+        assert_eq!(none.code, Some(1));
+        assert!(
+            none.stderr.contains("файл терезесі ашылмады"),
+            "{}",
+            none.stderr
+        );
+    }
+}
+
+/// Real file dialogs on macOS, for `KZA_UI_REAL=1`: each panel opens, closes by itself
+/// (`KZA_DIALOG_CLOSE_AFTER`) without taking the focus, and counts as cancelled — interpreted
+/// and compiled.
+#[test]
+fn real_file_dialogs_close_by_themselves() {
+    if !cfg!(target_os = "macos") || env::var_os("KZA_UI_REAL").is_none() {
+        eprintln!("skipped: real dialogs need KZA_UI_REAL=1 on macOS");
+        return;
+    }
+    let dir = work_dir().join("real-dialogs");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dialogs.kza");
+    fs::write(&path, DIALOG_PROGRAM).unwrap();
+    let expected = "ашылды: \nсақталды: ақиқат \nбума: \nтағы: \n";
+    let started = std::time::Instant::now();
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env("KZA_DIALOG_CLOSE_AFTER", "300"),
+    );
+    assert_eq!(out.stdout, expected, "{}", out.stderr);
+    // Four panels, each open until it closed itself.
+    assert!(
+        started.elapsed().as_secs_f64() > 1.1,
+        "{:?}",
+        started.elapsed()
+    );
+    if let Some(exe) = build(&path, "real-dialogs-exe") {
+        let started = std::time::Instant::now();
+        let out = outcome(native(&exe).env("KZA_DIALOG_CLOSE_AFTER", "300"));
+        assert_eq!(out.stdout, expected, "{}", out.stderr);
+        assert!(
+            started.elapsed().as_secs_f64() > 1.1,
+            "{:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -2137,4 +3063,107 @@ fn widget_programs_behave_the_same_without_a_window() {
         assert_eq!(out.code, Some(0), "{}", out.stderr);
         assert_eq!(out.stdout, expected, "{name}");
     }
+}
+
+/// The `@json` library compiled (its tokenizer is in `runtime/kza_json.c`): the same as the
+/// interpreter, and what tests/language.rs expects.
+#[test]
+fn the_json_library_compiles() {
+    let path = work_dir().join("json_program.kza");
+    fs::write(&path, include_str!("json_program.kza")).unwrap();
+    same_behaviour_at(&path, "json_program", "");
+    let out = outcome(kzrunb().arg("run").arg(&path));
+    assert_eq!(out.stdout, include_str!("json_program.txt"));
+}
+
+/// `--icon` takes a PNG: a Windows program carries it; `--app` makes a macOS application with
+/// it (Info.plist, the program, an `.icns`), which runs; a PNG of a size macOS does not know
+/// and `--app` for another system are clear errors.
+#[test]
+fn cross_png_icons_and_mac_apps() {
+    let dir = work_dir().join("icons");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let png = kza::icon::kza_png();
+    let png_path = dir.join("icon.png");
+    fs::write(&png_path, png).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/kalkulyator.kza");
+    let build = |extra: &[&str], out: &Path| {
+        outcome(
+            kzrunb()
+                .arg("build")
+                .arg(&source)
+                .args(extra)
+                .arg("--icon")
+                .arg(&png_path)
+                .arg("-o")
+                .arg(out),
+        )
+    };
+
+    let exe = dir.join("calc.exe");
+    let result = build(&["--target", "windows"], &exe);
+    if result.code == Some(NO_C_COMPILER) {
+        assert!(
+            env::var_os("KZA_REQUIRE_ZIG").is_none(),
+            "{}",
+            result.stderr
+        );
+        eprintln!("skipped: Zig is not installed (kzrunb setup)");
+        return;
+    }
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let bytes = fs::read(&exe).unwrap();
+    assert!(
+        bytes.windows(png.len()).any(|w| w == png),
+        "the PNG icon is in the .exe"
+    );
+
+    let app = dir.join("Калькулятор");
+    let target: &[&str] = if cfg!(target_os = "macos") {
+        &["--app"]
+    } else {
+        &["--app", "--target", "macos"]
+    };
+    let result = build(target, &app);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let contents = dir.join("Калькулятор.app/Contents");
+    let plist = fs::read_to_string(contents.join("Info.plist")).unwrap();
+    assert!(plist.contains("<string>Калькулятор</string>"), "{plist}");
+    assert!(
+        plist.contains("<string>kz.kza.app.kalkulyator</string>"),
+        "{plist}"
+    );
+    let icns = fs::read(contents.join("Resources/icon.icns")).unwrap();
+    assert_eq!(&icns[..4], b"icns");
+    assert!(icns.windows(png.len()).any(|w| w == png));
+    let program = contents.join("MacOS/Калькулятор");
+    assert_eq!(&fs::read(&program).unwrap()[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
+    if cfg!(target_os = "macos") {
+        let empty = dir.join("no-window.txt");
+        fs::write(&empty, "").unwrap();
+        let out = outcome(Command::new(&program).env("KZA_UI_HEADLESS", &empty));
+        assert_eq!(out.stdout, "экранда: 0\n", "{}", out.stderr);
+    }
+
+    let small = kza::icon::pngs_in_ico(kza::native::KZA_ICON)
+        .into_iter()
+        .find(|(size, _)| *size == 24)
+        .unwrap()
+        .1;
+    fs::write(&png_path, small).unwrap();
+    let wrong = build(target, &dir.join("wrong"));
+    assert_eq!(wrong.code, Some(2));
+    assert!(
+        wrong.stderr.contains(kza::icon::BAD_ICON_SIZE),
+        "{}",
+        wrong.stderr
+    );
+    let windows_app = build(&["--app", "--target", "windows"], &dir.join("w"));
+    assert_eq!(windows_app.code, Some(2));
+    assert!(
+        windows_app.stderr.contains("--app"),
+        "{}",
+        windows_app.stderr
+    );
 }

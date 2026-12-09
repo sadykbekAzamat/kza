@@ -36,7 +36,7 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 (through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
 package manager, editor support and a standard library.
 
-> **Status: early development (v0.7).** The front end (lexer, parser, AST), a static type
+> **Status: early development (v0.8).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today, and `kzrunb build` compiles every program
 > the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
@@ -45,9 +45,9 @@ package manager, editor support and a standard library.
 The [**playground**](https://sadykbekazamat.github.io/kza/) runs KZA in a web browser — write
 a program and press **Іске қосу** (Ctrl+Enter); nothing to install.
 
-**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 17 short
+**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 18 short
 lessons, from the first `жаз` to classes, a game, dictionaries, catching errors,
-inheritance and programs with windows and buttons, each with an example that opens in the
+inheritance, programs with windows and buttons, and requests to the internet with JSON, each with an example that opens in the
 playground.
 
 ## Install
@@ -66,7 +66,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.7.0` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.8.0` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
@@ -113,6 +113,10 @@ or MSVC; set `KZA_CC` to choose one). No C compiler? Run `kzrunb setup` once: it
 [Zig](https://ziglang.org) (~50 MB, checked by SHA-256) into `~/.kza`, and `kzrunb` uses its
 built-in C compiler. `kzrunb build file.kza --emit c` writes the C code without compiling it.
 
+**macOS applications.** `kzrunb build app.kza --app -o Калькулятор` makes `Калькулятор.app`
+(with `Info.plist` and the KZA icon, or yours with `--icon my.png` — a square PNG of 16 to 1024
+points): it opens with a double click and shows its icon in the Dock.
+
 ### Building for another system
 
 With Zig installed (`kzrunb setup`), any computer can build for any other — for example, a
@@ -140,7 +144,7 @@ keeps using the same small amount of memory.
 
 - **Icon and details.** A Windows program built with Zig (always with `--target windows`; on
   Windows itself whenever Zig is installed) has the KZA icon, and its properties name the
-  program. `--icon my.ico` sets another icon.
+  program. `--icon my.ico` (or `--icon my.png`) sets another icon; the window shows it too.
 - **Double-click.** Started from Explorer, a program gets a console window of its own that
   would close the moment it ends. So it waits for Enter first — after an error too — and its
   output stays readable. Started from a terminal, it does not wait.
@@ -207,6 +211,55 @@ Buttons, text fields, check boxes, sliders and lists come from the built-in libr
 - Reference: [drawing and windows](docs/SPEC.md#drawing-and-windows-07); how it works:
   [`docs/UI.md`](docs/UI.md).
 
+## Desktop applications
+
+Since 0.8 a KZA program is a real desktop application: its own icon and title bar, menus,
+dialogs, files of its own, pictures.
+
+<p align="center">
+  <img src="docs/images/zhazbalar.png" alt="The notes application «Жазбалар» written in KZA" height="300">
+</p>
+
+- **Widgets** (`@терезе`): also radio buttons, a multi-line text area (selection, scrolling),
+  a drop-down list, tabs, a progress bar, scroll areas and scroll bars, menus (a menu bar and
+  right-click menus), tooltips, PNG pictures; messages and questions over the application:
+  `қ.хабар_көрсет(...)`, `егер қ.сұрақ_қой("Жою", "Жойылсын ба?") { … }`.
+- **The window:** `қ.өз_тақырыбы()` — a title bar of the application's own, with its buttons
+  next to minimize, maximize and close (on macOS the traffic lights stay); `терезе_атауы`,
+  `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, a dark frame with a dark theme.
+- **Files:** `деректер_бумасы("Атауы")` — the application's own data folder; folders and files
+  (`бума_жаса`, `бума_тізімі`, `файл_жой`, `файл_атын_өзгерт`, `файл_өлшемі`, …); settings
+  kept between runs with `жүкте "@баптаулар";`; the system's «Open», «Save» and folder
+  dialogs. In the playground the data folder lives in the browser and «Save» downloads.
+- **Pictures and icons:** `сурет_сал("сурет.png", х, у)` draws a PNG (KZA decodes it itself);
+  `kzrunb build app.kza --icon icon.png` gives an executable its icon, `--app` makes a macOS
+  `.app`.
+
+The notes application above is [`zhazbalar.kza`](examples/zhazbalar.kza); a form with every
+widget is [`forma.kza`](examples/forma.kza); lesson 19 of the [tutorial](docs/oqulyq/README.md)
+builds a small one.
+
+## Networking and JSON
+
+Also since 0.8: HTTP and HTTPS requests (through the system's `curl`, which macOS, Windows 10/11
+and Linux have) and JSON, in the playground too.
+
+```kza
+жүкте "@желі";
+
+байқа {
+    тұрақты бағам = json_ал("https://open.er-api.com/v6/latest/USD");
+    жаз("1 доллар =", бағам.ал("rates").ал("KZT").саны(), "теңге");
+} ұста (қате) {
+    жаз("Интернеттен алу мүмкін болмады:", қате);
+}
+```
+
+`json_ал`, `ал`, `жібер`, `json_жібер` wait for the answer; `фонда_ал(...)` makes a request in
+the background, so a window stays responsive. `жүкте "@json";` reads and writes JSON on its
+own. Examples: [`valyuta.kza`](examples/valyuta.kza), [`aiyrbastau.kza`](examples/aiyrbastau.kza);
+the reference is [`docs/NET.md`](docs/NET.md).
+
 ## Editor support
 
 **VS Code:** the [KZA Language](https://marketplace.visualstudio.com/items?itemName=kz-beta.kza-language)
@@ -218,7 +271,7 @@ file. To install from source:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.7.0.vsix
+code --install-extension kza-language-0.8.0.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
@@ -332,8 +385,14 @@ Time and files: `уақыт` · `күт` (sleep) · `файл_оқы` · `фай
 `файл_бар_ма` (exists).
 Drawing and windows: `терезе` (open a window) · `кадр` / `оқиға_күт` (show a frame, read the
 input) · `фон` · `тіктөртбұрыш` · `жиек` · `шеңбер` · `сызық` · `мәтін_сал` · `түс` ·
-`тінтуір_х` / `тінтуір_у` · `тінтуір_басылды` · `перне_басылды` · `енгізілген_мәтін` · … —
-and the widget library `жүкте "@терезе";`.
+`тінтуір_х` / `тінтуір_у` · `тінтуір_басылды` · `перне_басылды` · `енгізілген_мәтін` ·
+`сурет_сал` (a PNG) · `қию` (clipping) · `терезе_атауы` · … — and the widget library
+`жүкте "@терезе";`.
+Folders and dialogs: `деректер_бумасы` (the application's data folder) · `бума_жаса` ·
+`бума_тізімі` · `файл_жой` · `файл_атын_өзгерт` · `жол_біріктір` · `файл_ашу_терезесі` /
+`файл_сақтау_терезесі` (the system's «Open» / «Save»).
+Networking: `желі_сұрау` (an HTTP request) · `желі_бастау` (in the background) — and the
+libraries `@желі`, `@json`, `@баптаулар` (settings).
 
 String methods: `бөл` (split) · `ауыстыр` (replace) · `бар_ма` (contains) · `басталады` /
 `аяқталады` (starts / ends with) · `орны` (index of) · `кесінді` (substring) · `тазала`
@@ -423,7 +482,8 @@ The compiler is written in Rust with no external dependencies.
 **Phase 5 — Ecosystem**
 - [x] Standard library, first part: math, random numbers, time, files, string and list methods
 - [x] Dictionaries `сөздік<K, V>` and programs of several files (`жүкте`)
-- [ ] Standard library: networking, async
+- [x] Standard library: networking (HTTP, HTTPS, JSON, requests in the background), folders and
+  dialogs (0.8)
 - [ ] Package manager and registry
 - [x] Tutorial in Kazakh and an online playground (WebAssembly)
 - [ ] Documentation website
@@ -436,7 +496,10 @@ The compiler is written in Rust with no external dependencies.
 - [x] Text in Kazakh with a built-in font; the same picture interpreted and compiled
 - [x] Widget library `@терезе`: buttons, text fields, check boxes, sliders, lists, layout
 - [x] Anonymous functions `функция(...) { ... }`
-- [ ] Images, more widgets, several windows; a full desktop application in KZA
+- [x] Images, more widgets (menus, tabs, text areas, scroll areas, dialogs, tooltips) (0.8)
+- [x] A full desktop application in KZA: its own icon and title bar, files, «Open» / «Save»
+  ([`zhazbalar.kza`](examples/zhazbalar.kza), 0.8)
+- [ ] Several windows; the clipboard
 
 The long-term vision (in Russian) is in [`start.md`](start.md).
 

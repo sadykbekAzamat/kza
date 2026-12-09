@@ -12,7 +12,20 @@
 //!   picture (RGBA, top row first), then write the next frame's input into `out` (events in
 //!   the headless script's words, one per line, see `kza::ui::session::parse_event`) and
 //!   return its length; `wait`: wait until there is some (`оқиға_күт`);
-//! - `kza_host_ui_close()`: the program closed its window.
+//! - `kza_host_ui_close()`: the program closed its window;
+//! - `kza_host_ui_act(words, len)`: `терезе_атауы` and the like (only the title shows here);
+//! - `kza_host_http(request_ptr, request_len) -> usize`: an HTTP request (JSON, see
+//!   `kza::net::NetHost`), made at once; the answer's length in bytes, then
+//!   `kza_host_http_take(out_ptr)` copies the answer (JSON) there.
+//!
+//! - `kza_host_files() -> usize`: the data files the page keeps (JSON `{path: base64}`, see
+//!   `kza::files::FileHost`): their length, then `kza_host_files_take(out_ptr)` copies them;
+//! - `kza_host_file_save(path, path_len, data, data_len, present)`: a data file changed
+//!   (`present` 1, its bytes) or went (0).
+//!
+//! - `kza_host_dialog(kind, kind_len, argument, argument_len) -> usize`: a file dialog
+//!   (`kza::dialogs::DialogHost`), answered at once; the answer's length, then
+//!   `kza_host_dialog_take(out_ptr)` copies it (JSON).
 //!
 //! It calls `kza_alloc` / `kza_free` to pass text in, then `kza_run`.
 
@@ -40,6 +53,54 @@ extern "C" {
         out_len: usize,
     ) -> usize;
     fn kza_host_ui_close();
+    fn kza_host_ui_act(words: *const u8, len: usize);
+    fn kza_host_http(request: *const u8, request_len: usize) -> usize;
+    fn kza_host_http_take(out: *mut u8);
+    fn kza_host_files() -> usize;
+    fn kza_host_files_take(out: *mut u8);
+    fn kza_host_file_save(path: *const u8, path_len: usize, data: *const u8, len: usize, present: u32);
+    fn kza_host_dialog(kind: *const u8, kind_len: usize, argument: *const u8, argument_len: usize)
+        -> usize;
+    fn kza_host_dialog_take(out: *mut u8);
+}
+
+fn dialog(kind: &str, argument: &str) -> String {
+    // SAFETY: the page reads both before returning, then writes exactly as many bytes as it
+    // said.
+    let mut answer = vec![0u8; unsafe {
+        kza_host_dialog(kind.as_ptr(), kind.len(), argument.as_ptr(), argument.len())
+    }];
+    unsafe { kza_host_dialog_take(answer.as_mut_ptr()) };
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+fn files_load() -> String {
+    // SAFETY: the page writes exactly as many bytes as it said.
+    let mut files = vec![0u8; unsafe { kza_host_files() }];
+    unsafe { kza_host_files_take(files.as_mut_ptr()) };
+    String::from_utf8_lossy(&files).into_owned()
+}
+
+fn files_save(path: &str, bytes: Option<&[u8]>) {
+    let data = bytes.unwrap_or(&[]);
+    // SAFETY: the page reads both before returning.
+    unsafe {
+        kza_host_file_save(
+            path.as_ptr(),
+            path.len(),
+            data.as_ptr(),
+            data.len(),
+            u32::from(bytes.is_some()),
+        )
+    };
+}
+
+fn http(request: &str) -> String {
+    // SAFETY: the page reads the request before returning, then writes exactly as many bytes
+    // as it said.
+    let mut answer = vec![0u8; unsafe { kza_host_http(request.as_ptr(), request.len()) }];
+    unsafe { kza_host_http_take(answer.as_mut_ptr()) };
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 fn ui_open(width: f64, height: f64, title: &str) -> Option<f64> {
@@ -79,6 +140,11 @@ fn ui_frame(pixels: &[u32], width: usize, height: usize, wait: bool) -> String {
 fn ui_close() {
     // SAFETY: a plain call into the page.
     unsafe { kza_host_ui_close() }
+}
+
+fn ui_act(words: &str) {
+    // SAFETY: the page reads the words before returning.
+    unsafe { kza_host_ui_act(words.as_ptr(), words.len()) }
 }
 
 const OUTPUT: u32 = 0;
@@ -126,6 +192,13 @@ fn setup() {
             open: ui_open,
             frame: ui_frame,
             close: ui_close,
+            act: ui_act,
+        });
+        kza::net::set_host(kza::net::NetHost { request: http });
+        kza::dialogs::set_dialog_host(kza::dialogs::DialogHost { ask: dialog });
+        kza::files::set_file_host(kza::files::FileHost {
+            load: files_load,
+            save: files_save,
         });
         // A bug in the interpreter: say so, rather than fail without a word.
         std::panic::set_hook(Box::new(|info| {

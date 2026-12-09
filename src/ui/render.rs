@@ -409,6 +409,9 @@ pub struct Canvas {
     pub scale: f64,
     pub pixels: Vec<Color>,
     glyphs: HashMap<(bool, u16, i64), Mask>,
+    /// Where drawing goes (`қию`): left, top, right, bottom in pixels; the clips it is inside.
+    pub clip: [i64; 4],
+    clips: Vec<[i64; 4]>,
 }
 
 impl Canvas {
@@ -422,7 +425,35 @@ impl Canvas {
             scale,
             pixels: vec![0xFFFF_FFFF; w * h],
             glyphs: HashMap::new(),
+            clip: [0, 0, w as i64, h as i64],
+            clips: Vec::new(),
         }
+    }
+
+    /// `қию(х, у, ені, биіктігі)`: drawing only inside this rectangle (its edges rounded to
+    /// pixels, as a picture's are) and inside the clip before it.
+    pub fn clip(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        let px = |v: f64| fdiv(self.fx(v) + 128, 256);
+        let [l, t, r, b] = self.clip;
+        let left = px(x).clamp(l, r);
+        let top = px(y).clamp(t, b);
+        let right = px(x + w).clamp(left, r);
+        let bottom = px(y + h).clamp(top, b);
+        self.clips.push(self.clip);
+        self.clip = [left, top, right, bottom];
+    }
+
+    /// `қиюды_тоқтат()`: back to the clip before the last `қию` (nothing if there is none).
+    pub fn unclip(&mut self) {
+        if let Some(clip) = self.clips.pop() {
+            self.clip = clip;
+        }
+    }
+
+    /// A new frame starts without a clip.
+    pub fn reset_clip(&mut self) {
+        self.clips.clear();
+        self.clip = [0, 0, self.width as i64, self.height as i64];
     }
 
     fn fx(&self, v: f64) -> i64 {
@@ -431,8 +462,12 @@ impl Canvas {
 
     /// `фон(түс)`: the whole canvas (a transparent colour blends like any other).
     pub fn clear(&mut self, color: Color) {
+        let [l, t, r, b] = self.clip;
         if color >> 24 == 255 {
-            self.pixels.fill(color);
+            for y in t..b {
+                let row = y as usize * self.width;
+                self.pixels[row + l as usize..row + r as usize].fill(color);
+            }
         } else {
             let (w, h) = (self.width as i64 * 256, self.height as i64 * 256);
             self.fill(0, h, 0, w, color, |sy| {
@@ -455,9 +490,10 @@ impl Canvas {
         if color >> 24 == 0 || top >= bottom || left >= right {
             return;
         }
-        let row_from = fdiv(top, 256).max(0);
-        let row_to = (fdiv(bottom - 1, 256) + 1).min(self.height as i64);
-        if row_from >= row_to || right <= 0 || left >= self.width as i64 * 256 {
+        let [cl, ct, cr, cb] = self.clip;
+        let row_from = fdiv(top, 256).max(ct);
+        let row_to = (fdiv(bottom - 1, 256) + 1).min(cb);
+        if row_from >= row_to || right <= cl * 256 || left >= cr * 256 {
             return;
         }
         let mut row = Row::new(self.width);
@@ -471,9 +507,16 @@ impl Canvas {
                     }
                 }
             }
-            let from = row.take(&mut out);
-            let start = y as usize * self.width + from;
-            blend_row(&mut self.pixels[start..start + out.len()], &out, color);
+            let from = row.take(&mut out) as i64;
+            let (lo, hi) = (from.max(cl), (from + out.len() as i64).min(cr));
+            if lo < hi {
+                let start = y as usize * self.width;
+                blend_row(
+                    &mut self.pixels[start + lo as usize..start + hi as usize],
+                    &out[(lo - from) as usize..(hi - from) as usize],
+                    color,
+                );
+            }
         }
     }
 
@@ -540,6 +583,13 @@ impl Canvas {
     }
 
     /// `мәтін_сал(мәтін, х, у, өлшем, түс, қалың)`: (х, у) is the top left of the first line.
+    /// `сурет_сал`: a picture over `x, y, w, h` points (edges rounded to pixels, as shapes are).
+    pub fn image(&mut self, image: &super::image::Image, x: f64, y: f64, w: f64, h: f64) {
+        let px = |v: f64| fdiv(self.fx(v) + 128, 256);
+        let (left, top, right, bottom) = (px(x), px(y), px(x + w), px(y + h));
+        super::image::draw(self, image, left, top, right, bottom);
+    }
+
     pub fn text(&mut self, text: &str, x: f64, y: f64, size: f64, color: Color, bold: bool) {
         let face = font().face(bold);
         let size64 = fdiv(self.fx(size), 4).clamp(0, 64 * 1024);
@@ -576,15 +626,7 @@ impl Canvas {
                 .glyphs
                 .entry((bold, glyph, size64))
                 .or_insert_with(|| render_mask(&glyph_edges(face, glyph, size64)));
-            blend_mask(
-                &mut self.pixels,
-                self.width,
-                self.height,
-                mask,
-                ox,
-                oy,
-                color,
-            );
+            blend_mask(&mut self.pixels, self.width, self.clip, mask, ox, oy, color);
             pen_x += fdiv(face.advance(glyph) as i64 * size64 * 4, upm);
         }
         if self.glyphs.len() > 4096 {
@@ -635,21 +677,22 @@ fn blend_row(pixels: &mut [Color], coverage: &[u8], color: Color) {
 fn blend_mask(
     pixels: &mut [Color],
     width: usize,
-    height: usize,
+    clip: [i64; 4],
     m: &Mask,
     ox: i64,
     oy: i64,
     color: Color,
 ) {
+    let [cl, ct, cr, cb] = clip;
     for my in 0..m.height {
         let y = oy + m.top + my as i64;
-        if y < 0 || y >= height as i64 {
+        if y < ct || y >= cb {
             continue;
         }
         for mx in 0..m.width {
             let x = ox + m.left + mx as i64;
             let c = m.alpha[my * m.width + mx];
-            if c != 0 && x >= 0 && x < width as i64 {
+            if c != 0 && x >= cl && x < cr {
                 let i = y as usize * width + x as usize;
                 pixels[i] = blend(pixels[i], color, c);
             }
@@ -720,5 +763,40 @@ mod tests {
         c.text("Сәлем", 2.0, 2.0, 16.0, 0xFF00_0000, false);
         assert!(c.pixels.iter().any(|&p| p != 0xFFFF_FFFF));
         assert_eq!(Canvas::new(80.0, 30.0, 2.0).width, 160);
+    }
+
+    #[test]
+    fn clips_nest_and_end() {
+        let mut c = Canvas::new(20.0, 10.0, 1.0);
+        c.clear(0xFF00_0000);
+        c.clip(2.0, 1.0, 10.0, 5.0);
+        c.clip(-5.0, 3.0, 9.4, 100.0); // inside the first: x 2..4, y 3..6
+        assert_eq!(c.clip, [2, 3, 4, 6]);
+        c.clear(0xFFFF_FFFF);
+        c.text("Ж", -2.0, 0.0, 30.0, 0xFFFF_0000, true);
+        let inked = |c: &Canvas| -> Vec<(usize, usize)> {
+            (0..c.pixels.len())
+                .filter(|&i| c.pixels[i] != 0xFF00_0000)
+                .map(|i| (i % c.width, i / c.width))
+                .collect()
+        };
+        assert!(inked(&c)
+            .iter()
+            .all(|&(x, y)| (2..4).contains(&x) && (3..6).contains(&y)));
+        assert_eq!(inked(&c).len(), 6);
+        c.unclip();
+        assert_eq!(c.clip, [2, 1, 12, 6]);
+        c.rect(0.0, 0.0, 20.0, 10.0, 0.0, 0xFF00_FF00);
+        assert_eq!(inked(&c).len(), 50);
+        // Undone once too often: nothing; a clip of no size draws nothing.
+        c.unclip();
+        c.unclip();
+        assert_eq!(c.clip, [0, 0, 20, 10]);
+        c.clip(5.0, 5.0, -3.0, f64::NAN);
+        c.clear(0xFFFF_FFFF);
+        assert_eq!(inked(&c).len(), 50);
+        c.reset_clip();
+        c.clear(0xFFFF_FFFF);
+        assert_eq!(inked(&c).len(), 200);
     }
 }

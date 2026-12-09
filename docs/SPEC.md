@@ -285,8 +285,42 @@ of a file only, and works when the program is run from a file (`kzrunb run`, `ch
 
 A name that starts with `@` is a **library built into `kzrunb`** (and the playground): no file
 is read. `жүкте "@терезе";` gives the widgets of `docs/UI.md` — `Қосымша`, `Жазу`,
-`Батырма`, `Өріс`, `Құсбелгі`, `Жүгірткі`, `ТаңдауТізімі`, `Баған`, `Қатар`, `Тор` —
-written in KZA (`lib/tereze.kza`). An unknown `@` name is an error that lists the libraries.
+`Батырма`, `Өріс`, `Құсбелгі`, `Жүгірткі`, `ТаңдауТізімі`, `Сурет`, `АйналмаАймақ`,
+`АйналдыруЖолағы`, `Ауыстырғыш` (with `АуыстырғышТобы`), `МәтінАлаңы`, `ТүсетінТізім`,
+`Қойындылар`, `Үдеріс`, `Мәзір`, `МәзірЖолағы`, `ТерезеТақырыбы` (`қ.өз_тақырыбы()`), `Баған`,
+`Қатар`, `Тор`; `кеңесі` (a tooltip)
+and `мәзірі` (a context menu) on every element; `қ.хабар_көрсет(...)`, `қ.сұрақ_қой(...)` —
+written in KZA (`lib/tereze.kza`). `жүкте "@json";` (0.8) reads and writes JSON
+(`lib/json.kza`, see `docs/NET.md`):
+
+- `json_талда(мәтін): JSON` reads a text; an error names its line and column, e.g.
+  `JSON қатесі (1:9): кілт (мәтін) күтілді, бірақ '}' табылды`.
+- A `JSON` value: `түрі()` (`"нысан"`, `"тізім"`, `"мәтін"`, `"сан"`, `"логикалық"`,
+  `"бос"`), `ал(кілт)`, `бар_ма(кілт)`, `кілттер()`, `элемент(і)`, `элементтер()`,
+  `ұзындық()`, `мәтіні()`, `саны()`, `бүтіні()` (exact, from the number as written),
+  `логикалығы()`, `бос_па()`; asking for the wrong kind is an error.
+- Building: `json_нысан()`, `json_тізім()`, `json_мәтін(м)`, `json_сан(с)`,
+  `json_бүтін(б)`, `json_логикалық(л)`, `json_бос()`; `.орнат(кілт, мән)` and `.қос(мән)`
+  return the value itself. `json_жаз(мән)` writes compact JSON, `json_әдемі(мән)` indented.
+- The library rests on two built-in functions: `json_бөлшектер(мәтін): тізім<мәтін>` (the
+  tokens, each followed by its `"line:column"`) and `json_тырнақта(мәтін): мәтін` (the text
+  as a JSON string, with `"`, `\` and control characters escaped).
+
+`жүкте "@желі";` (0.8, loads `@json` too) makes requests easy (`lib/zheli.kza`):
+`ал(адрес)`, `жібер(адрес, дене)`, `сұрау(әдіс, адрес, тақырыптар, дене)` give a `Жауап`
+(`мәртебе`, `денесі`, `тақырып(аты)` in any case, `сәтті_ме()` for 200–299, `тексер()` — an
+error unless it is, `json()`); `json_ал(адрес): JSON` and `json_жібер(адрес, мән)`;
+`параметрлермен(адрес, сөздік)` adds encoded parameters; the variable `желі_күту_мс` (30000)
+is the timeout. The built-in `адрес_кодта(мәтін)` writes every byte except `A–Z a–z 0–9 - .
+_ ~` as `%XX`. In the background: `фонда(әдіс, адрес, тақырыптар, дене)` and `фонда_ал(адрес)`
+give a `Сұрау` — `дайын_ба()`, `жауап()` (waits), `орындалғанда(функция(ж: Жауап) {…})`,
+`қате_болғанда(функция(қате: мәтін) {…})`; a `Қосымша` runs these each frame by itself, other
+programs call `фондағыларды_тексер()` (it gives the number still running).
+
+`жүкте "@кадр";` is the link between the two: `кадр_сайын(функция() {…})` registers a function
+that `Қосымша` (or `кадр_сайынғыларды_шақыр()`) calls each frame.
+
+An unknown `@` name is an error that lists the libraries.
 
 ## 6. Expressions
 
@@ -369,6 +403,33 @@ Files are read and written as UTF-8 text, byte for byte (no line-ending conversi
 | `файл_жаз(жол, мәтін)`  | Writes the text to the file, replacing what it held     |
 | `файл_қос(жол, мәтін)`  | Adds the text to the end of the file (creates it if needed) |
 | `файл_бар_ма(жол)`      | `ақиқат` if a file or directory of that name exists     |
+| `бума_ма(жол)`          | `ақиқат` if it is a folder (0.8)                        |
+| `бума_жаса(жол)`        | Makes the folder and the folders above it (nothing if it is there) |
+| `бума_тізімі(жол): тізім<мәтін>` | The names in a folder, in order (by code point) |
+| `файл_жой(жол)`         | Deletes a file or an empty folder                       |
+| `файл_атын_өзгерт(ескі, жаңа)` | Renames or moves a file or folder (a file at `жаңа` is replaced) |
+| `файл_өлшемі(жол): бүтін` | The file's size in bytes                              |
+| `жол_біріктір(а, б): мәтін` | `а`, the system's separator (`\` on Windows, `/` elsewhere) unless `а` ends with one, `б` |
+| `деректер_бумасы(атауы): мәтін` | The application's own data folder, made if missing: `%APPDATA%\атауы`, `~/Library/Application Support/атауы`, `~/.local/share/атауы` (or `$XDG_DATA_HOME`); `KZA_DATA_HOME` moves them |
+| `бағдарлама_бумасы(): мәтін` | The program's folder: the `.kza` file's (`kzrunb run`), the executable's (built) |
+| `файл_ашу_терезесі(сүзгі): мәтін` | The system's «Open» dialog: the chosen file's path, `""` if cancelled; `сүзгі` — extensions like `"txt md"` or `"*.png"`, `""` for all |
+| `файл_сақтау_терезесі(атауы): мәтін` | The «Save» dialog, `атауы` suggested: the path to write, `""` if cancelled |
+| `бума_таңдау_терезесі(): мәтін` | Choosing a folder: its path, `""` if cancelled |
+
+Errors name the path and say why: `"а.txt" жоқ` (missing), `"а.txt" — рұқсат жоқ` (no
+permission), `"б/а.txt" — оның бумасы жоқ` (writing where there is no folder), `"а" бумасы
+бос емес`, `"а" бума емес`, `"а" файл емес`. In the playground files live in memory for the
+run; what is under `деректер_бумасы(...)` (`/деректер/атауы`) the browser keeps
+(`localStorage`). `жүкте "@баптаулар";` gives `Баптаулар(атауы)`: settings in
+`баптаулар.json` in the data folder — `ал`, `бүтін_ал`, `бөлшек_ал`, `логикалық_ал` (with a
+default), `орнат`, `бүтін_орнат`, `бөлшек_орнат`, `логикалық_орнат`, `жой`, `бар_ма`, `кілттер`;
+each change is saved at once.
+
+The dialogs are the system's: `NSOpenPanel`/`NSSavePanel` on macOS, the common dialogs on
+Windows, `zenity` or `kdialog` on Linux (without either they are an error). In the playground
+«Open» is the page's own (the chosen file goes to `/жүктелген/`), and «Save» and folders give
+paths under `/жүктеу`, whose files the browser downloads. `KZA_DIALOG_ANSWERS=<file>` answers
+them line by line without opening any (tests).
 
 **Methods of `мәтін`.** Positions count characters, not bytes, and start at 0.
 
@@ -428,6 +489,11 @@ text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қы�
 | `терезе_ашық_па(): логикалық` | Whether it is still open (`жалған` before `терезе`) |
 | `кадр()` / `оқиға_күт()` | Shows the picture, then reads the input of the next frame (waiting for the next frame / for an event) |
 | `терезе_жап()`, `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | Closes it; its size |
+| `терезе_атауы(мәтін)`, `терезе_кішірейт()`, `терезе_үлкейт()` | Its title; minimize; maximize or restore (0.8) |
+| `терезе_сүйре()` | While the left button is down: the system moves the window (a title bar of the program's own) |
+| `терезе_қараңғы(логикалық)` | A dark frame and title bar (the system's part) |
+| `терезе_жақтаусыз()` | Before `терезе`: no title bar of the system's — the program draws its own (on macOS the traffic lights stay); an error after |
+| `жүйе(): мәтін` | `"macos"`, `"windows"`, `"linux"`, `"unix"` or `"веб"` (the playground); needs no window |
 | `фон(түс)` | Fills the window |
 | `тіктөртбұрыш(х, у, ені, биіктігі, түс, радиус?)` | A filled rectangle, rounded with `радиус` |
 | `жиек(х, у, ені, биіктігі, қалыңдық, түс, радиус?)` | A rectangle's outline |
@@ -436,18 +502,53 @@ text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қы�
 | `мәтін_сал(мәтін, х, у, өлшем, түс, қалың?)` | Text from its top left corner; `\n` starts a line |
 | `мәтін_ені(мәтін, өлшем, қалың?): бөлшек` | The text's width (needs no window) |
 | `түс(қызыл, жасыл, көк, мөлдірлік?): мәтін` | `"#rrggbb"` / `"#rrggbbaa"` from 0–255 (needs no window) |
+| `сурет_сал(жол, х, у, ені?, биіктігі?)` | A PNG picture (0.8): its own size (a pixel a point) or scaled; one size given keeps the proportions; transparency blends |
+| `сурет_ені(жол)`, `сурет_биіктігі(жол)`: бүтін | A PNG picture's size in pixels (needs no window) |
+| `қию(х, у, ені, биіктігі)` / `қиюды_тоқтат()` | Clipping (0.8): drawing only inside the rectangle (and the clip before it) / back to the clip before; each frame starts without one |
 | `тінтуір_х()`, `тінтуір_у()`: бөлшек | The mouse |
 | `тінтуір_басулы()`, `тінтуір_басылды()`, `тінтуір_жіберілді()`: логикалық | The left button: held, pressed / released during the last frame |
+| `тінтуір_оң_басылды(): логикалық` | The right button was pressed during the last frame (0.8; a context menu) |
 | `айналдыру(): бөлшек` | How far the wheel turned during the last frame |
-| `перне_басулы(перне)`, `перне_басылды(перне)`: логикалық | A key held / pressed during the last frame (`"сол"`, `"оң"`, `"жоғары"`, `"төмен"`, `"бос орын"`, `"енгізу"`, `"шығу"`, `"өшіру"`, `"жою"`, `"tab"`, `"shift"`, `"ctrl"`, `"a"`–`"z"`, `"0"`–`"9"`, or the English names) |
+| `перне_басулы(перне)`, `перне_басылды(перне)`: логикалық | A key held / pressed during the last frame (`"сол"`, `"оң"`, `"жоғары"`, `"төмен"`, `"бос орын"`, `"енгізу"`, `"шығу"`, `"өшіру"`, `"жою"`, `"басы"`, `"соңы"`, `"бет жоғары"`, `"бет төмен"`, `"tab"`, `"shift"`, `"ctrl"`, `"a"`–`"z"`, `"0"`–`"9"`, or the English names) |
 | `енгізілген_мәтін(): мәтін` | Text typed during the last frame, in any keyboard layout |
 
 Drawing or reading input before `терезе`, an unknown colour or key, a second window and a
-size outside 1–8192 are run-time errors. Windows open on macOS, Windows and Linux (X11, also
+size outside 1–8192 are run-time errors; so is a picture file that cannot be read or is not
+a PNG (`сурет: '<жол>' — PNG бүлінген`). A picture is read once and kept. Windows open on macOS, Windows and Linux (X11, also
 through XWayland; it needs `DISPLAY`); elsewhere, or with no X server, `терезе` is an error. On Windows a program that draws is a window
 program: no console window behind it. A window still open when the program ends stays
 until the user closes it. `KZA_UI_HEADLESS=<file>` runs a program with an invisible window
 whose input comes from a script (`docs/UI.md`, Testing).
+
+### Network (0.8, in progress)
+
+A program makes HTTP and HTTPS requests through the system's `curl` (part of macOS, Windows
+10/11 and most Linux systems); see `docs/NET.md`.
+
+| Function | Meaning |
+|---|---|
+| `желі_сұрау(әдіс, адрес, тақырыптар, дене, күту_мс?): сөздік<мәтін, мәтін>` | Makes one request and waits for the answer: `{"мәртебе": "200", "тақырыптар": "Name: value\n…", "дене": "…"}` |
+| `желі_бастау(әдіс, адрес, тақырыптар, дене, күту_мс?): бүтін` | Starts the same request in the background; its number |
+| `желі_дайын_ба(нөмір): логикалық` | Whether it has finished |
+| `желі_нәтиже(нөмір): сөздік<мәтін, мәтін>` | Its answer, waiting for it if need be; a number is used once (then, or if it never was, an error) |
+
+- `әдіс`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, in any case. `адрес`: `http://…` or
+  `https://…`, without spaces. `тақырыптар`: header names (ASCII letters, digits and
+  `!#$%&'*+-.^_`|~`) and values without line breaks; `{}` for none. `дене`: POST, PUT and
+  PATCH always send it, GET and DELETE when it is not empty; without a `Content-Type` header
+  it is `text/plain; charset=utf-8`. `күту_мс`: 1–600000, 30000 when left out.
+- Redirects are followed (at most 10; a POST answered with 301, 302 or 303 goes on as a GET).
+  A 4xx or 5xx answer is not an error. A header line that is not UTF-8 has its bytes above
+  127 shown as `?`.
+- In the playground requests are made by the browser: only servers that allow it (CORS)
+  answer; otherwise `желі: сұрау орындалмады — сервер жоқ немесе ол браузерге рұқсат бермейді
+  (CORS)`. A background request is made at once there.
+- While requests run in the background, `оқиға_күт()` does not sleep until input comes:
+  frames go on, so a program with a window sees the answers.
+- Run-time errors (they can be caught): a wrong method, address, header or timeout; no
+  `curl`; an unknown host, a refused connection, a timeout, a TLS failure, too many
+  redirects, a body over 100 MB or one that is not UTF-8 text — each with its own message
+  starting `желі:`.
 
 ## 8. Errors
 

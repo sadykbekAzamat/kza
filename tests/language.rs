@@ -521,9 +521,10 @@ fn library_runtime_errors() {
             "[1, 2].кірістір(3, 0);",
             "3 индексі шектен тыс (ұзындығы 2)",
         ),
+        ("файл_оқы(\"жоқ-файл.txt\");", "\"жоқ-файл.txt\" жоқ"),
         (
-            "файл_оқы(\"жоқ-файл.txt\");",
-            "\"жоқ-файл.txt\" файлын оқу мүмкін болмады",
+            "файл_жаз(\"жоқ-бума/а.txt\", \"а\");",
+            "\"жоқ-бума/а.txt\" — оның бумасы жоқ",
         ),
     ];
     for (src, message) in cases {
@@ -1113,7 +1114,7 @@ fn tutorial_examples_and_code_blocks() {
             blocks[0], example,
             "{name}: the lesson shows another program"
         );
-        // Lessons that draw run without a window in tests/native.rs.
+        // Lessons that draw or go to the internet run in tests/native.rs.
         if draws(&example) {
             continue;
         }
@@ -1139,7 +1140,7 @@ fn all_examples_run() {
             if let Err(errors) = compiled {
                 panic!("{}", sources.render(&errors[0], false));
             }
-            // Programs that draw run without a window in tests/native.rs.
+            // Programs that draw or go to the internet run in tests/native.rs.
             if !draws(&source) {
                 let (_, result) = execute(&source);
                 if let Err(e) = result {
@@ -1152,9 +1153,15 @@ fn all_examples_run() {
     assert!(count >= 5, "expected example programs in {dir}");
 }
 
-/// Whether a program opens a window: here, in-process, it would open a real one.
+/// Whether a program opens a window (here, in-process, it would open a real one) or goes to
+/// the internet (tests never do): such programs run in tests/native.rs, without a window and
+/// with `KZA_CURL` pointing at nothing.
 fn draws(source: &str) -> bool {
-    source.contains("терезе(") || source.contains("\"@терезе\"")
+    source.contains("терезе(")
+        || source.contains("\"@терезе\"")
+        || source.contains("\"@желі\"")
+        || source.contains("желі_сұрау(")
+        || source.contains("желі_бастау(")
 }
 
 /// Drawing built-ins: argument counts and types are checked before running; `түс` and
@@ -1170,9 +1177,22 @@ fn drawing_built_ins() {
         "ақиқат ақиқат\n"
     );
     assert_eq!(run("жаз(терезе_ашық_па()); терезе_жап();"), "жалған\n");
-    let e = run_err("фон(\"ақ\");");
-    assert_eq!(e.kind, ErrorKind::Runtime);
-    assert!(e.message.contains("алдымен терезе ашыңыз"), "{}", e.message);
+    // `терезе_жақтаусыз()` before a window: nothing to see yet; `жүйе()` needs no window.
+    assert_eq!(run("терезе_жақтаусыз(); жаз(жүйе() != \"\");"), "ақиқат\n");
+    for source in [
+        "фон(\"ақ\");",
+        "қию(0, 0, 10, 10);",
+        "қиюды_тоқтат();",
+        "жаз(тінтуір_оң_басылды());",
+        "терезе_атауы(\"а\");",
+        "терезе_үлкейт();",
+        "терезе_сүйре();",
+        "терезе_қараңғы(ақиқат);",
+    ] {
+        let e = run_err(source);
+        assert_eq!(e.kind, ErrorKind::Runtime);
+        assert!(e.message.contains("алдымен терезе ашыңыз"), "{}", e.message);
+    }
     // A program may still use these names for its own things.
     assert_eq!(
         run("функция шеңбер(р: бүтін): бүтін { қайтар р * 2; } айнымалы түс = \"көк\"; жаз(шеңбер(3), түс);"),
@@ -1204,6 +1224,180 @@ fn drawing_built_ins() {
             "айнымалы т: мәтін = перне_басылды(\"a\");",
             "мәтін күтілді, бірақ логикалық берілді",
         ),
+        ("қию(1, 2, 3);", "'қию' 4 аргумент күтеді, бірақ 3 берілді"),
+        ("терезе_атауы(1);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "терезе_қараңғы(\"иә\");",
+            "логикалық күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "терезе_кішірейт(1);",
+            "'терезе_кішірейт' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        ("жүйе(1);", "'жүйе' 0 аргумент күтеді, бірақ 1 берілді"),
+        (
+            "айнымалы ж: бүтін = жүйе();",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "тінтуір_оң_басылды(1);",
+            "'тінтуір_оң_басылды' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "айнымалы с: бүтін = тінтуір_оң_басылды();",
+            "бүтін күтілді, бірақ логикалық берілді",
+        ),
+        (
+            "қиюды_тоқтат(1);",
+            "'қиюды_тоқтат' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "қию(\"а\", 1, 2, 3);",
+            "бөлшек күтілді, бірақ мәтін берілді",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Files and folders in the interpreter: making, listing (in order), sizes, renaming,
+/// deleting; every error names the path and says why; paths join with the system's
+/// separator; a data folder's name is checked.
+#[test]
+fn files_and_folders() {
+    let dir = std::env::temp_dir().join(format!("kza-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = dir.to_str().unwrap().replace('\\', "/");
+    let out = run(&format!(
+        r#"тұрақты т = "{d}";
+бума_жаса(т + "/а/б");
+файл_жаз(т + "/а/2.txt", "екі");
+файл_жаз(т + "/а/1.txt", "бір");
+жаз(бума_тізімі(т + "/а"), файл_өлшемі(т + "/а/2.txt"), бума_ма(т + "/а/б"), файл_бар_ма(т + "/а/3.txt"));
+файл_атын_өзгерт(т + "/а/1.txt", т + "/а/б/1.txt");
+жаз(бума_тізімі(т + "/а/б"), файл_оқы(т + "/а/б/1.txt"));
+файл_жой(т + "/а/б/1.txt");
+файл_жой(т + "/а/б");
+жаз(бума_тізімі(т + "/а"));
+"#
+    ));
+    assert_eq!(
+        out,
+        "[\"1.txt\", \"2.txt\", \"б\"] 6 ақиқат жалған\n[\"1.txt\"] бір\n[\"2.txt\"]\n"
+    );
+    for (source, message) in [
+        (
+            format!("файл_жой(\"{d}/а\");"),
+            format!("\"{d}/а\" бумасы бос емес"),
+        ),
+        (
+            format!("файл_жой(\"{d}/жоқ\");"),
+            format!("\"{d}/жоқ\" жоқ"),
+        ),
+        (
+            format!("бума_тізімі(\"{d}/а/2.txt\");"),
+            format!("\"{d}/а/2.txt\" бума емес"),
+        ),
+        (
+            format!("файл_өлшемі(\"{d}/а\");"),
+            format!("\"{d}/а\" файл емес"),
+        ),
+        (
+            format!("файл_атын_өзгерт(\"{d}/а/2.txt\", \"{d}/жоқ/2.txt\");"),
+            format!("\"{d}/жоқ/2.txt\" — оның бумасы жоқ"),
+        ),
+        (
+            "деректер_бумасы(\"..\");".to_string(),
+            "\"..\" — бағдарламаның атауы емес".to_string(),
+        ),
+    ] {
+        let e = run_err(&source);
+        assert_eq!(e.kind, ErrorKind::Runtime, "{source}");
+        assert!(e.message.contains(&message), "{source}: {}", e.message);
+    }
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    assert_eq!(
+        run("жаз(жол_біріктір(\"а\", \"б\"), жол_біріктір(\"а/\", \"б\"), жол_біріктір(\"\", \"б\"));"),
+        format!("а{sep}б а/б б\n")
+    );
+    for (source, words) in [
+        ("бума_жаса(1);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "айнымалы т: мәтін = бума_тізімі(\"а\");",
+            "мәтін күтілді, бірақ тізім<мәтін> берілді",
+        ),
+        (
+            "файл_атын_өзгерт(\"а\");",
+            "'файл_атын_өзгерт' 2 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "айнымалы с: мәтін = файл_өлшемі(\"а\");",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "бағдарлама_бумасы(1);",
+            "'бағдарлама_бумасы' 0 аргумент күтеді, бірақ 1 берілді",
+        ),
+        (
+            "файл_ашу_терезесі();",
+            "'файл_ашу_терезесі' 1 аргумент күтеді, бірақ 0 берілді",
+        ),
+        (
+            "файл_сақтау_терезесі(1);",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        (
+            "айнымалы б: бүтін = бума_таңдау_терезесі();",
+            "бүтін күтілді, бірақ мәтін берілді",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors.iter().any(|e| e.message.contains(words)),
+            "{source}: {:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pictures: `сурет_ені`/`сурет_биіктігі` need no window, `сурет_сал` does; a file that is
+/// missing or not a PNG is a run-time error naming it; arguments are checked before running.
+#[test]
+fn picture_built_ins() {
+    let images = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/");
+    assert_eq!(
+        run(&format!(
+            "тұрақты ж = \"{images}rgb8-big.png\"; жаз(сурет_ені(ж), сурет_биіктігі(ж), сурет_ені(\"{images}one.png\"));"
+        )),
+        "64 48 1\n"
+    );
+    let e = run_err(&format!("сурет_сал(\"{images}kza64.png\", 0, 0);"));
+    assert!(e.message.contains("алдымен терезе ашыңыз"), "{}", e.message);
+    let e = run_err("жаз(сурет_ені(\"жоқ.png\"));");
+    assert_eq!(e.kind, ErrorKind::Runtime);
+    assert_eq!(e.message, "сурет: 'жоқ.png' файлы оқылмады");
+    let this = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/language.rs");
+    let e = run_err(&format!("жаз(сурет_биіктігі(\"{this}\"));"));
+    assert_eq!(e.message, format!("сурет: '{this}' — PNG емес"));
+    for (source, words) in [
+        ("сурет_сал(\"а.png\", 1);", "'сурет_сал'"),
+        ("сурет_сал(\"а.png\", 1, 2, 3, 4, 5);", "'сурет_сал'"),
+        ("сурет_сал(1, 2, 3);", "мәтін күтілді, бірақ бүтін берілді"),
+        (
+            "сурет_сал(\"а.png\", 1, 2, \"кең\");",
+            "бөлшек күтілді, бірақ мәтін берілді",
+        ),
+        (
+            "айнымалы м: мәтін = сурет_ені(\"а.png\");",
+            "мәтін күтілді, бірақ бүтін берілді",
+        ),
+        ("сурет_биіктігі();", "'сурет_биіктігі' 1 аргумент күтеді"),
     ] {
         let errors = compile_errors(source);
         assert!(
@@ -1317,8 +1511,136 @@ fn the_widget_library() {
     assert!(
         error
             .message
-            .contains("'@жоқ' кітапханасы жоқ; бары: @терезе"),
+            .contains("'@жоқ' кітапханасы жоқ; бары: @терезе, @json, @желі, @кадр, @баптаулар"),
         "{}",
         error.message
     );
+}
+
+/// `желі_сұрау`: argument types and counts are checked before running (an empty `{}` is a
+/// сөздік<мәтін, мәтін>); a wrong address is a run-time error that can be caught, before any
+/// curl is started. Real requests: tests/net.rs.
+#[test]
+fn network_requests_are_checked() {
+    assert!(kza::compile(
+        "тұрақты ж: сөздік<мәтін, мәтін> = желі_сұрау(\"GET\", \"http://a.kz\", {}, \"\");"
+    )
+    .is_ok());
+    assert!(kza::compile(
+        "жаз(желі_сұрау(\"GET\", \"http://a.kz\", {\"X-A\": \"1\"}, \"\", 5000)[\"дене\"]);"
+    )
+    .is_ok());
+    for (source, part) in [
+        ("желі_сұрау(\"GET\", \"http://a.kz\");", "аргумент"),
+        ("желі_сұрау(1, \"http://a.kz\", {}, \"\");", "мәтін"),
+        (
+            "желі_сұрау(\"GET\", \"http://a.kz\", {\"a\": 1}, \"\");",
+            "сөздік",
+        ),
+        (
+            "желі_сұрау(\"GET\", \"http://a.kz\", {}, \"\", \"5\");",
+            "бүтін",
+        ),
+    ] {
+        let errors = compile_errors(source);
+        assert!(
+            errors[0].message.contains(part),
+            "{source}: {}",
+            errors[0].message
+        );
+    }
+    assert_eq!(
+        run("байқа {\n    желі_сұрау(\"GET\", \"ftp://a.kz\", {}, \"\");\n} ұста (е) {\n    жаз(е);\n}"),
+        format!("{}\n", kza::net::BAD_URL)
+    );
+    let e = run_err("желі_сұрау(\"TRACE\", \"http://a.kz\", {}, \"\");");
+    assert_eq!(e.kind, ErrorKind::Runtime);
+    assert_eq!(e.message, kza::net::BAD_METHOD);
+}
+
+/// The `@json` library: reading (exact integers, escapes, Kazakh keys), writing (compact and
+/// indented), building, and errors with their line and column. Compiled: tests/native.rs.
+#[test]
+fn the_json_library() {
+    let source = include_str!("json_program.kza");
+    let (sources, compiled) = kza::compile_program("main.kza", source);
+    let compiled = match compiled {
+        Ok(compiled) => compiled,
+        Err(errors) => panic!("{}", sources.render(&errors[0], false)),
+    };
+    let mut out = Vec::new();
+    let mut input: &[u8] = b"";
+    let result =
+        kza::interpreter::Interpreter::with_input(&mut out, &mut input).run(&compiled.program);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        include_str!("json_program.txt")
+    );
+}
+
+/// The `@желі` library without a network: answers made by hand (headers by any case, a
+/// repeated header, `тексер`), addresses with parameters, `адрес_кодта`. Requests:
+/// tests/net.rs.
+#[test]
+fn the_network_library_offline() {
+    let source = r##"жүкте "@желі";
+жүкте "@json";
+жаз(параметрлермен("https://a.kz/іздеу", {"с": "алма", "q": "a b&c=d"}));
+жаз(параметрлермен("https://a.kz/x?a=1", {"b": "2"}), параметрлермен("https://a.kz/x", {}));
+жаз(адрес_кодта("Қазақстан 2026"));
+тұрақты ж = жаңа Жауап({"мәртебе": "201", "тақырыптар": "Content-Type: application/json\nSet-Cookie: a=1\nset-cookie: b=2\nX-Бос:\n", "дене": "{\"курс\": 470.5}"});
+жаз(ж.мәртебе, ж.сәтті_ме(), ж.тақырып("CONTENT-TYPE"), ж.тақырып("set-cookie"), "[" + ж.тақырып("жоқ") + "]");
+жаз(ж.json().ал("курс").саны());
+тұрақты қате = жаңа Жауап({"мәртебе": "404", "тақырыптар": "", "дене": "табылмады"});
+байқа { қате.тексер(); } ұста (е) { жаз(е); }
+жаз(желі_күту_мс);
+"##;
+    let (sources, compiled) = kza::compile_program("main.kza", source);
+    let compiled = match compiled {
+        Ok(compiled) => compiled,
+        Err(errors) => panic!("{}", sources.render(&errors[0], false)),
+    };
+    let mut out = Vec::new();
+    let mut input: &[u8] = b"";
+    let result =
+        kza::interpreter::Interpreter::with_input(&mut out, &mut input).run(&compiled.program);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        r##"https://a.kz/іздеу?%D1%81=%D0%B0%D0%BB%D0%BC%D0%B0&q=a%20b%26c%3Dd
+https://a.kz/x?a=1&b=2 https://a.kz/x
+%D2%9A%D0%B0%D0%B7%D0%B0%D2%9B%D1%81%D1%82%D0%B0%D0%BD%202026
+201 ақиқат application/json a=1, b=2 []
+470.5
+желі: сервер 404 қайтарды: табылмады
+30000
+"##
+    );
+}
+
+/// Background requests without a network: the checks come at the start, an unknown number is
+/// an error, `@кадр` calls what was registered.
+#[test]
+fn background_requests_are_checked() {
+    assert!(kza::compile("тұрақты н: бүтін = желі_бастау(\"GET\", \"http://a.kz\", {}, \"\");\nжаз(желі_дайын_ба(н), желі_нәтиже(н)[\"дене\"]);").is_ok());
+    assert_eq!(
+        run("байқа {\n    желі_бастау(\"GET\", \"ftp://a.kz\", {}, \"\");\n} ұста (е) {\n    жаз(е);\n}"),
+        format!("{}\n", kza::net::BAD_URL)
+    );
+    for call in ["желі_дайын_ба(7)", "желі_нәтиже(7)"] {
+        let e = run_err(&format!("{call};"));
+        assert_eq!(e.message, kza::net::no_such(7), "{call}");
+    }
+    let (sources, compiled) = kza::compile_program(
+        "main.kza",
+        "жүкте \"@кадр\";\nайнымалы н = 0;\nкадр_сайын(функция() { н += 1; });\nкадр_сайынғыларды_шақыр();\nкадр_сайынғыларды_шақыр();\nжаз(н);\n",
+    );
+    let compiled = compiled.unwrap_or_else(|e| panic!("{}", sources.render(&e[0], false)));
+    let mut out = Vec::new();
+    let mut input: &[u8] = b"";
+    kza::interpreter::Interpreter::with_input(&mut out, &mut input)
+        .run(&compiled.program)
+        .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "2\n");
 }

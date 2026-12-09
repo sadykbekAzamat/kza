@@ -25,12 +25,47 @@ pub const BAD_COLOR: &str = "\" — түс емес: #rrggbb, #rrggbbaa неме
 қызғылт сары, сары, жасыл, көгілдір, көк, күлгін, қызғылт, қоңыр, мөлдір";
 /// After `"<name>`.
 pub const BAD_KEY: &str = "\" — белгісіз перне: сол, оң, жоғары, төмен, бос орын, енгізу, шығу, \
-өшіру, жою, tab, shift, ctrl, a–z, 0–9";
+өшіру, жою, басы, соңы, бет жоғары, бет төмен, tab, shift, ctrl, a–z, 0–9";
 pub const NO_BACKEND: &str =
     "бұл жүйеде терезе әлі ашылмайды (сынақ үшін: KZA_UI_HEADLESS=<сценарий файлы>)";
 /// After `KZA_UI_HEADLESS <file>:<line>: `.
 pub const BAD_SCRIPT: &str = "сценарийдің бұл жолы түсініксіз";
 pub const NO_SCRIPT: &str = "KZA_UI_HEADLESS: сценарий файлы оқылмады";
+pub const FRAMELESS_LATE: &str =
+    "терезе_жақтаусыз() терезе ашылмай тұрып шақырылады: терезе(...) алдында";
+
+/// What a program asks of its window besides pictures (`терезе_атауы`, `терезе_кішірейт`, …).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Title(String),
+    Minimize,
+    /// Maximize, or restore a maximized window.
+    Maximize,
+    /// Move the window with the mouse (its left button is down): the system takes it.
+    Drag,
+    /// A dark frame and title bar (the system's part of the window).
+    Dark(bool),
+}
+
+impl Action {
+    /// How `KZA_UI_TRACE` prints it after `терезе ` (and how the page gets it).
+    pub fn words(&self) -> String {
+        match self {
+            Action::Title(title) => format!("атауы {title}"),
+            Action::Minimize => "кішірейт".into(),
+            Action::Maximize => "үлкейт".into(),
+            Action::Drag => "сүйре".into(),
+            Action::Dark(dark) => format!(
+                "қараңғы {}",
+                if *dark {
+                    "ақиқат"
+                } else {
+                    "жалған"
+                }
+            ),
+        }
+    }
+}
 
 pub const MAX_SIZE: f64 = 8192.0;
 
@@ -50,6 +85,10 @@ pub const KEY_DELETE: Key = 264;
 pub const KEY_TAB: Key = 265;
 pub const KEY_SHIFT: Key = 266;
 pub const KEY_CTRL: Key = 267;
+pub const KEY_HOME: Key = 268;
+pub const KEY_END: Key = 269;
+pub const KEY_PAGE_UP: Key = 270;
+pub const KEY_PAGE_DOWN: Key = 271;
 
 /// A key's name, in Kazakh or English.
 pub fn key(name: &str) -> Option<Key> {
@@ -66,6 +105,10 @@ pub fn key(name: &str) -> Option<Key> {
         "tab" => KEY_TAB,
         "shift" => KEY_SHIFT,
         "ctrl" => KEY_CTRL,
+        "басы" | "home" => KEY_HOME,
+        "соңы" | "end" => KEY_END,
+        "бет жоғары" | "pageup" => KEY_PAGE_UP,
+        "бет төмен" | "pagedown" => KEY_PAGE_DOWN,
         _ => {
             let mut chars = name.chars();
             let c = chars.next()?;
@@ -85,6 +128,8 @@ pub struct Input {
     pub mouse_down: bool,
     pub mouse_pressed: bool,
     pub mouse_released: bool,
+    /// The right button went down during the last frame (a context menu).
+    pub right_pressed: bool,
     pub scroll: f64,
     pub keys_down: HashSet<Key>,
     pub keys_pressed: HashSet<Key>,
@@ -98,6 +143,7 @@ impl Input {
     fn next_frame(&mut self) {
         self.mouse_pressed = false;
         self.mouse_released = false;
+        self.right_pressed = false;
         self.scroll = 0.0;
         self.keys_pressed.clear();
         for k in self.keys_tapped.drain() {
@@ -113,6 +159,8 @@ pub enum Event {
     Mouse(f64, f64),
     Press,
     Release,
+    /// The right button goes down.
+    RightPress,
     Scroll(f64),
     Text(String),
     /// Pressed and let go within the frame.
@@ -130,6 +178,7 @@ pub enum Event {
 /// ```text
 /// 3 тінтуір 120 40        the mouse moves to (120, 40)
 /// 3 басу / 4 жіберу       the left button goes down / up
+/// 3 оң_басу               the right button goes down
 /// 5 айналдыру -2.5        the wheel turns
 /// 6 мәтін Сәлем әлем      text is typed (the rest of the line)
 /// 6 таңба 32              a character is typed, by its code (here a space)
@@ -171,6 +220,7 @@ impl Script {
                 }
                 "басу" if arg.is_empty() => Event::Press,
                 "жіберу" if arg.is_empty() => Event::Release,
+                "оң_басу" if arg.is_empty() => Event::RightPress,
                 "айналдыру" => Event::Scroll(number(arg).ok_or_else(bad)?),
                 "мәтін" => Event::Text(arg.to_string()),
                 // A character by its code (a space, `#`): what a page types.
@@ -211,6 +261,8 @@ pub struct WindowHost {
     pub frame: fn(pixels: &[u32], width: usize, height: usize, wait: bool) -> String,
     /// The program closed its window.
     pub close: fn(),
+    /// The program asks something of its window ([`Action::words`]).
+    pub act: fn(&str),
 }
 
 static WINDOW_HOST: std::sync::OnceLock<WindowHost> = std::sync::OnceLock::new();
@@ -252,6 +304,8 @@ pub struct Session {
     trace: bool,
     dump: Option<std::path::PathBuf>,
     frame_limit: Option<u64>,
+    /// `терезе_сүйре()`: the system's move took the mouse's release; the next frame has it.
+    release_after_drag: bool,
 }
 
 /// Run-time errors of the drawing built-ins: the message; the caller adds the place.
@@ -281,9 +335,14 @@ fn env(name: &str) -> Option<String> {
 
 impl Session {
     /// `терезе(ені, биіктігі, атауы)`
-    pub fn open(width: f64, height: f64, _title: &str) -> UiResult<Session> {
+    /// `терезе(ені, биіктігі, атауы)`; `frameless` after `терезе_жақтаусыз()`.
+    pub fn open(width: f64, height: f64, title: &str, frameless: bool) -> UiResult<Session> {
         if !(1.0..=MAX_SIZE).contains(&width) || !(1.0..=MAX_SIZE).contains(&height) {
             return Err(BAD_SIZE.into());
+        }
+        let trace = env("KZA_UI_TRACE").is_some();
+        if trace && frameless {
+            eprintln!("терезе жақтаусыз");
         }
         let frame_limit: Option<u64> = env("KZA_UI_FRAMES").and_then(|n| n.parse().ok());
         let (width, height, scale, backend) = match env("KZA_UI_HEADLESS") {
@@ -297,7 +356,7 @@ impl Session {
                     .unwrap_or(1.0);
                 (width, height, scale, Backend::Headless(script))
             }
-            None => real_window(width, height, _title, frame_limit.is_none())?,
+            None => real_window(width, height, title, frame_limit.is_none(), frameless)?,
         };
         Ok(Session {
             canvas: Canvas::new(width, height, scale),
@@ -307,10 +366,32 @@ impl Session {
             frame: 0,
             input: Input::default(),
             backend,
-            trace: env("KZA_UI_TRACE").is_some(),
+            trace,
             dump: env("KZA_UI_DUMP").map(Into::into),
             frame_limit,
+            release_after_drag: false,
         })
+    }
+
+    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`:
+    /// nothing once the window is closed.
+    pub fn act(&mut self, action: Action) {
+        if !self.open {
+            return;
+        }
+        if self.trace {
+            eprintln!("терезе {}", action.words());
+        }
+        if action == Action::Drag {
+            self.release_after_drag = true;
+        }
+        match &self.backend {
+            Backend::Headless(_) => {}
+            Backend::Page(host) => (host.act)(&action.words()),
+            Backend::Window(host) => {
+                let _ = host.send(super::host::Request::Act(action));
+            }
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -345,10 +426,11 @@ impl Session {
 
     /// `кадр()` (`wait` false) and `оқиға_күт()` (`wait` true): shows the picture, then reads
     /// the input of the next frame. Nothing happens once the window is closed.
-    pub fn frame(&mut self, _wait: bool) {
+    pub fn frame(&mut self, wait: bool) {
         if !self.open {
             return;
         }
+        self.canvas.reset_clip();
         self.frame += 1;
         let n = self.frame;
         if self.trace {
@@ -359,6 +441,9 @@ impl Session {
             let _ = std::fs::write(dir.join(format!("frame-{n:04}.ppm")), self.canvas.ppm());
         }
         self.input.next_frame();
+        // A test window (`KZA_UI_FRAMES`) gets no input to wait for; while requests run in the
+        // background, frames go on so the program sees their answers.
+        let wait = wait && self.frame_limit.is_none() && !crate::net::busy();
         let events = match &self.backend {
             Backend::Headless(script) => {
                 for (_, event) in script.events.iter().filter(|e| e.0 == n) {
@@ -370,8 +455,6 @@ impl Session {
                 Vec::new()
             }
             Backend::Page(host) => {
-                // A test window (`KZA_UI_FRAMES`) gets no input to wait for.
-                let wait = _wait && self.frame_limit.is_none();
                 let text = (host.frame)(
                     &self.canvas.pixels,
                     self.canvas.width,
@@ -386,8 +469,7 @@ impl Session {
                     pixels: super::host::Pixels(self.canvas.pixels.as_ptr()),
                     width: self.canvas.width,
                     height: self.canvas.height,
-                    // A test window (`KZA_UI_FRAMES`) gets no input to wait for.
-                    wait: _wait && self.frame_limit.is_none(),
+                    wait,
                     reply,
                 };
                 if host.send(request).is_ok() {
@@ -397,6 +479,9 @@ impl Session {
                 }
             }
         };
+        if std::mem::take(&mut self.release_after_drag) {
+            apply(&mut self.input, &mut self.open, &Event::Release);
+        }
         for event in events {
             match event {
                 Event::Resize(width, height, scale) => {
@@ -419,6 +504,7 @@ fn real_window(
     height: f64,
     title: &str,
     focus: bool,
+    frameless: bool,
 ) -> UiResult<(f64, f64, f64, Backend)> {
     if let Some(host) = WINDOW_HOST.get().copied() {
         return match (host.open)(width, height, title) {
@@ -434,6 +520,7 @@ fn real_window(
             height,
             title: title.to_string(),
             focus,
+            frameless,
             reply,
         };
         if host.send(request).is_ok() {
@@ -442,7 +529,7 @@ fn real_window(
             }
         }
     }
-    let _ = (width, height, title, focus);
+    let _ = (width, height, title, focus, frameless);
     Err(NO_BACKEND.into())
 }
 
@@ -464,6 +551,7 @@ fn apply(input: &mut Input, open: &mut bool, event: &Event) {
             }
             input.mouse_down = false;
         }
+        Event::RightPress => input.right_pressed = true,
         Event::Scroll(d) => input.scroll += d,
         Event::Text(t) => input.text.push_str(t),
         Event::Tap(k) => {

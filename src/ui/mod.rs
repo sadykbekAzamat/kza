@@ -9,11 +9,27 @@
 
 pub mod font;
 pub mod host;
+pub mod image;
+
+/// `жүйе()`: the system the program runs on.
+pub fn system_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else if cfg!(target_family = "wasm") {
+        "веб"
+    } else {
+        "unix"
+    }
+}
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 pub mod render;
 pub mod session;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(unix)]
 mod x11;

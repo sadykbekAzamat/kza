@@ -185,6 +185,18 @@ pub enum Builtin {
     WriteFile,
     AppendFile,
     FileExists,
+    DataDir,
+    MakeDir,
+    ListDir,
+    IsDir,
+    RemoveFile,
+    RenameFile,
+    FileSize,
+    JoinPath,
+    ProgramDir,
+    OpenDialog,
+    SaveDialog,
+    FolderDialog,
     // Drawing and windows (docs/UI.md).
     UiOpen,
     UiIsOpen,
@@ -210,10 +222,32 @@ pub enum Builtin {
     UiKeyDown,
     UiKeyPressed,
     UiTypedText,
+    UiImage,
+    UiImageWidth,
+    UiImageHeight,
+    UiClip,
+    UiUnclip,
+    UiRightPressed,
+    UiTitle,
+    UiMinimize,
+    UiMaximize,
+    UiDrag,
+    UiDark,
+    UiFrameless,
+    // Networking (docs/NET.md).
+    NetRequest,
+    NetStart,
+    NetDone,
+    NetResult,
+    UrlEncode,
+    // For the @json library.
+    JsonTokens,
+    JsonQuote,
+    System,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 46] = [
+    pub const ALL: [Builtin; 78] = [
         Builtin::Print,
         Builtin::Read,
         Builtin::Len,
@@ -236,6 +270,18 @@ impl Builtin {
         Builtin::WriteFile,
         Builtin::AppendFile,
         Builtin::FileExists,
+        Builtin::DataDir,
+        Builtin::MakeDir,
+        Builtin::ListDir,
+        Builtin::IsDir,
+        Builtin::RemoveFile,
+        Builtin::RenameFile,
+        Builtin::FileSize,
+        Builtin::JoinPath,
+        Builtin::ProgramDir,
+        Builtin::OpenDialog,
+        Builtin::SaveDialog,
+        Builtin::FolderDialog,
         Builtin::UiOpen,
         Builtin::UiIsOpen,
         Builtin::UiFrame,
@@ -260,6 +306,26 @@ impl Builtin {
         Builtin::UiKeyDown,
         Builtin::UiKeyPressed,
         Builtin::UiTypedText,
+        Builtin::UiImage,
+        Builtin::UiImageWidth,
+        Builtin::UiImageHeight,
+        Builtin::UiClip,
+        Builtin::UiUnclip,
+        Builtin::UiRightPressed,
+        Builtin::UiTitle,
+        Builtin::UiMinimize,
+        Builtin::UiMaximize,
+        Builtin::UiDrag,
+        Builtin::UiDark,
+        Builtin::UiFrameless,
+        Builtin::NetRequest,
+        Builtin::NetStart,
+        Builtin::NetDone,
+        Builtin::NetResult,
+        Builtin::UrlEncode,
+        Builtin::JsonTokens,
+        Builtin::JsonQuote,
+        Builtin::System,
     ];
 
     pub fn name(self) -> &'static str {
@@ -286,6 +352,18 @@ impl Builtin {
             Builtin::WriteFile => "файл_жаз",
             Builtin::AppendFile => "файл_қос",
             Builtin::FileExists => "файл_бар_ма",
+            Builtin::DataDir => "деректер_бумасы",
+            Builtin::MakeDir => "бума_жаса",
+            Builtin::ListDir => "бума_тізімі",
+            Builtin::IsDir => "бума_ма",
+            Builtin::RemoveFile => "файл_жой",
+            Builtin::RenameFile => "файл_атын_өзгерт",
+            Builtin::FileSize => "файл_өлшемі",
+            Builtin::JoinPath => "жол_біріктір",
+            Builtin::ProgramDir => "бағдарлама_бумасы",
+            Builtin::OpenDialog => "файл_ашу_терезесі",
+            Builtin::SaveDialog => "файл_сақтау_терезесі",
+            Builtin::FolderDialog => "бума_таңдау_терезесі",
             Builtin::UiOpen => "терезе",
             Builtin::UiIsOpen => "терезе_ашық_па",
             Builtin::UiFrame => "кадр",
@@ -310,12 +388,32 @@ impl Builtin {
             Builtin::UiKeyDown => "перне_басулы",
             Builtin::UiKeyPressed => "перне_басылды",
             Builtin::UiTypedText => "енгізілген_мәтін",
+            Builtin::UiImage => "сурет_сал",
+            Builtin::UiImageWidth => "сурет_ені",
+            Builtin::UiImageHeight => "сурет_биіктігі",
+            Builtin::UiClip => "қию",
+            Builtin::UiUnclip => "қиюды_тоқтат",
+            Builtin::UiRightPressed => "тінтуір_оң_басылды",
+            Builtin::UiTitle => "терезе_атауы",
+            Builtin::UiMinimize => "терезе_кішірейт",
+            Builtin::UiMaximize => "терезе_үлкейт",
+            Builtin::UiDrag => "терезе_сүйре",
+            Builtin::UiDark => "терезе_қараңғы",
+            Builtin::UiFrameless => "терезе_жақтаусыз",
+            Builtin::NetRequest => "желі_сұрау",
+            Builtin::NetStart => "желі_бастау",
+            Builtin::NetDone => "желі_дайын_ба",
+            Builtin::NetResult => "желі_нәтиже",
+            Builtin::UrlEncode => "адрес_кодта",
+            Builtin::JsonTokens => "json_бөлшектер",
+            Builtin::JsonQuote => "json_тырнақта",
+            Builtin::System => "жүйе",
         }
     }
 
     /// Whether it draws or reads the window (and needs the UI runtime in a native program).
     pub fn is_ui(self) -> bool {
-        Builtin::ALL[22..].contains(&self)
+        (Builtin::UiOpen as usize..=Builtin::UiFrameless as usize).contains(&(self as usize))
     }
 
     /// The least and the most arguments it takes; `None` for `жаз` (any number) and `оқы`
@@ -345,6 +443,27 @@ impl Builtin {
             | Builtin::UiTypedText => Some((0, 0)),
             Builtin::UiTextWidth => Some((2, 3)),
             Builtin::UiOpen => Some((3, 3)),
+            Builtin::UiImage => Some((3, 5)),
+            Builtin::UiImageWidth | Builtin::UiImageHeight => Some((1, 1)),
+            Builtin::UiClip => Some((4, 4)),
+            Builtin::UiUnclip
+            | Builtin::UiRightPressed
+            | Builtin::UiMinimize
+            | Builtin::UiMaximize
+            | Builtin::UiDrag
+            | Builtin::UiFrameless
+            | Builtin::System => Some((0, 0)),
+            Builtin::UiTitle | Builtin::UiDark => Some((1, 1)),
+            Builtin::DataDir
+            | Builtin::MakeDir
+            | Builtin::ListDir
+            | Builtin::IsDir
+            | Builtin::RemoveFile
+            | Builtin::FileSize => Some((1, 1)),
+            Builtin::RenameFile | Builtin::JoinPath => Some((2, 2)),
+            Builtin::ProgramDir | Builtin::FolderDialog => Some((0, 0)),
+            Builtin::OpenDialog | Builtin::SaveDialog => Some((1, 1)),
+            Builtin::NetRequest | Builtin::NetStart => Some((4, 5)),
             Builtin::UiColor => Some((3, 4)),
             Builtin::UiCircle => Some((4, 4)),
             Builtin::UiRect | Builtin::UiText => Some((5, 6)),

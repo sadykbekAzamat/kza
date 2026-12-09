@@ -32,8 +32,8 @@ open-source programming language with Kazakh syntax.
   - hover: what a keyword means, a function's parameters;
   - formatting (Shift+Alt+F): indentation and spaces, as `kzrunb fmt`.
 - Syntax highlighting for `.kza` files: keywords, types, classes, functions, methods,
-  anonymous functions, built-in functions (drawing and windows too), strings, numbers,
-  comments and operators
+  anonymous functions, built-in functions (drawing, windows and networking too), strings,
+  numbers, comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
 - Snippets in Kazakh and English (type `сынып` or `class`, `функция` or `fn`, …)
 - Comment toggling (`Cmd+/` / `Ctrl+/`), bracket matching, auto-closing quotes and brackets,
@@ -65,6 +65,15 @@ open-source programming language with Kazakh syntax.
 | `терезе`        | `window`       | a window and its frame loop  |
 | `қосымша`       | `app`          | an app with widgets (`@терезе`) |
 | `батырма`       | `button`       | a button (`@терезе`)         |
+| `желі`          | `http`         | fetch JSON, catching errors (`@желі`) |
+| `фонда`         | `background`   | a request in the background (`@желі`) |
+| `json`          | `json`         | parse JSON (`@json`)         |
+| `мәзір`         | `menu`         | a menu (`@терезе`)           |
+| `сұрақ`         | `confirm`      | ask «Иә / Жоқ» (`@терезе`)   |
+| `өз_тақырыбы`   | `titlebar`     | the window's own title bar (`@терезе`) |
+| `айналма`       | `scroll`       | a scroll area (`@терезе`)    |
+| `баптаулар`     | `settings`     | settings kept between runs (`@баптаулар`) |
+| `ашу`           | `open`         | the «Open» dialog            |
 
 ## Running KZA programs
 

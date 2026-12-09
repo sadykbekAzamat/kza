@@ -6,6 +6,7 @@
 
 import { run, version, busySleep } from './kza.js';
 import { Events } from './events.js';
+import { waitForDialog } from './dialog.js';
 
 const modulePromise = (async () => {
   const response = await fetch('kza.wasm');
@@ -46,10 +47,38 @@ function pageWindow(events, scale) {
     close() {
       postMessage({ type: 'window-close' });
     },
+    act(words) {
+      postMessage({ type: 'window-act', words });
+    },
   };
 }
 
-onmessage = async ({ data: { source, input, window: canDraw, events, scale } }) => {
+/**
+ * An HTTP request for the program, made at once: a synchronous XMLHttpRequest, which a
+ * worker may make. Only servers that allow it (CORS) answer; when the browser refuses or
+ * the server is down, it does not say which.
+ */
+function pageHttp({ method, url, headers, body, timeout }) {
+  const x = new XMLHttpRequest();
+  const sends = method === 'POST' || method === 'PUT' || method === 'PATCH' || body !== '';
+  try {
+    x.open(method, url, false);
+    x.timeout = timeout;
+    let typed = false;
+    for (const [name, value] of headers) {
+      typed ||= name.toLowerCase() === 'content-type';
+      x.setRequestHeader(name, value);
+    }
+    if (sends && !typed) x.setRequestHeader('Content-Type', 'text/plain; charset=utf-8');
+    x.send(sends ? body : null);
+  } catch (e) {
+    return e.name === 'TimeoutError' ? { timeout: true } : { failed: true };
+  }
+  const lines = x.getAllResponseHeaders().split(/\r?\n/).filter((l) => l.trim() !== '');
+  return { status: x.status, headers: lines.map((l) => l + '\n').join(''), body: x.responseText };
+}
+
+onmessage = async ({ data: { source, input, window: canDraw, events, scale, files, dialogs } }) => {
   const module = await modulePromise;
   const queue = events ? new Events(events) : null;
   const write = (stream, text) => postMessage({ type: 'write', stream, text });
@@ -59,6 +88,18 @@ onmessage = async ({ data: { source, input, window: canDraw, events, scale } }) 
       write,
       sleep: queue ? (ms) => queue.sleep(ms) : busySleep,
       ui: canDraw ? pageWindow(queue, scale || 1) : null,
+      http: pageHttp,
+      // The data folders (деректер_бумасы): the page keeps them in localStorage.
+      files: {
+        load: () => files || {},
+        save: (path, data) => postMessage({ type: 'file', path, data }),
+      },
+      // файл_ашу_терезесі: the page asks the user; the program waits for the answer.
+      dialog: (kind, argument) => {
+        if (!dialogs) return { unavailable: true };
+        postMessage({ type: 'dialog', kind, argument });
+        return waitForDialog(dialogs);
+      },
     });
   } catch (error) {
     // The interpreter itself stopped: too deep a recursion for the browser, or a bug.

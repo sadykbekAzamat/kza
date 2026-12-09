@@ -30,8 +30,12 @@ jobs:
       - name: Run examples
         shell: bash
         env:
-          # Programs that draw get an invisible window that closes after the first frame.
+          # Programs that draw get an invisible window that closes after the first frame;
+          # programs that go to the internet get their "no curl" error instead.
           KZA_UI_HEADLESS: no-window.txt
+          KZA_CURL: no-curl
+          # Programs keep their files (деректер_бумасы) here, not in the runner's home.
+          KZA_DATA_HOME: kza-data
         run: |
           printf '' > no-window.txt
           for f in examples/*.kza; do cargo run --quiet -- run "$f"; done
@@ -79,6 +83,9 @@ jobs:
         shell: bash
         env:
           KZA_UI_HEADLESS: no-window.txt
+          KZA_CURL: no-curl
+          # Programs keep their files (деректер_бумасы) here, not in the runner's home.
+          KZA_DATA_HOME: kza-data
         run: |
           printf '' > no-window.txt
           mkdir -p cross
@@ -111,8 +118,11 @@ jobs:
         env:
           # Collect garbage before every allocation, so that the collector is exercised here.
           KZA_GC_STRESS: "1"
-          # Programs that draw: an invisible window, closed after the first frame.
+          # Programs that draw: an invisible window, closed after the first frame; no curl.
           KZA_UI_HEADLESS: no-window.txt
+          KZA_CURL: no-curl
+          # Programs keep their files (деректер_бумасы) here, not in the runner's home.
+          KZA_DATA_HOME: kza-data
         run: |
           cd cross
           printf '' > no-window.txt

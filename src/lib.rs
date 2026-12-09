@@ -9,14 +9,18 @@
 pub mod ast;
 pub mod checker;
 pub mod codegen_c;
+pub mod dialogs;
 pub mod error;
+pub mod files;
 pub mod format;
+pub mod icon;
 pub mod interpreter;
 pub mod ir;
 pub mod json;
 pub mod lexer;
 pub mod lsp;
 pub mod native;
+pub mod net;
 pub mod parser;
 pub mod repl;
 pub mod sha256;
@@ -143,7 +147,13 @@ pub fn load(path: &str, text: &str) -> (Sources, Result<ast::Program, Vec<KzaErr
 }
 
 /// Libraries built into `kzrunb`, by the name `жүкте` gives them: `жүкте "@терезе";`.
-pub const LIBRARIES: [(&str, &str); 1] = [("@терезе", include_str!("../lib/tereze.kza"))];
+pub const LIBRARIES: [(&str, &str); 5] = [
+    ("@терезе", include_str!("../lib/tereze.kza")),
+    ("@json", include_str!("../lib/json.kza")),
+    ("@желі", include_str!("../lib/zheli.kza")),
+    ("@кадр", include_str!("../lib/kadr.kza")),
+    ("@баптаулар", include_str!("../lib/baptaular.kza")),
+];
 
 /// A built-in library's source.
 pub fn library(name: &str) -> Option<&'static str> {

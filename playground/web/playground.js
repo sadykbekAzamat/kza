@@ -3,6 +3,7 @@
 
 import { EXAMPLES } from './examples.js';
 import { Events, newEventBuffer } from './events.js';
+import { answerDialog, newDialogBuffer } from './dialog.js';
 
 // Cross-origin isolation, for the input of programs that draw (sw.js). The first visit
 // registers the service worker and loads the page once more, now through it.
@@ -49,7 +50,14 @@ const BUILTINS = new Set(
     'терезе терезе_ашық_па кадр оқиға_күт терезе_жап терезе_ені терезе_биіктігі фон ' +
     'тіктөртбұрыш жиек шеңбер сызық мәтін_сал мәтін_ені түс тінтуір_х тінтуір_у ' +
     'тінтуір_басулы тінтуір_басылды тінтуір_жіберілді айналдыру перне_басулы перне_басылды ' +
-    'енгізілген_мәтін')
+    'енгізілген_мәтін ' +
+    // Networking and JSON (0.8)
+    'желі_сұрау желі_бастау желі_дайын_ба желі_нәтиже адрес_кодта json_бөлшектер json_тырнақта ' +
+    // Desktop applications (0.8): pictures, clipping, the window, files and dialogs
+    'сурет_сал сурет_ені сурет_биіктігі қию қиюды_тоқтат тінтуір_оң_басылды терезе_атауы ' +
+    'терезе_кішірейт терезе_үлкейт терезе_сүйре терезе_қараңғы терезе_жақтаусыз жүйе ' +
+    'деректер_бумасы бума_жаса бума_тізімі бума_ма файл_жой файл_атын_өзгерт файл_өлшемі ' +
+    'жол_біріктір бағдарлама_бумасы файл_ашу_терезесі файл_сақтау_терезесі бума_таңдау_терезесі')
     .split(' '),
 );
 const TOKEN =
@@ -178,8 +186,89 @@ function newWorker() {
       showWindow(data);
     } else if (data.type === 'window-close') {
       windowPanel.hidden = true;
+    } else if (data.type === 'file') {
+      keepFile(data.path, data.data);
+    } else if (data.type === 'dialog') {
+      chooseFile(data.argument);
+    } else if (data.type === 'window-act' && data.words.startsWith('атауы ')) {
+      windowTitle.textContent = data.words.slice('атауы '.length) || 'Терезе'; // терезе_атауы
     }
   };
+}
+
+let dialogs = null;
+
+/** A file from the program (base64), downloaded by the browser. */
+function download(name, data) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([bytes]));
+  link.download = name || 'файл';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+/** файл_ашу_терезесі: the page asks for a file; the waiting program gets it, or a cancel. */
+function chooseFile(extensions) {
+  const buffer = dialogs;
+  const box = document.createElement('div');
+  box.className = 'file-dialog';
+  box.innerHTML =
+    '<div class="file-dialog-box" role="dialog" aria-modal="true">' +
+    '<div class="file-dialog-title">Файлды таңдаңыз</div>' +
+    '<input type="file">' +
+    '<div class="file-dialog-buttons"><button type="button">Бас тарту</button></div></div>';
+  const input = box.querySelector('input');
+  const accept = extensions.split(' ').filter((e) => e !== '');
+  if (accept.length) input.accept = accept.map((e) => '.' + e).join(',');
+  let answered = false;
+  const answer = (file) => {
+    if (answered) return;
+    answered = true;
+    box.remove();
+    if (buffer) answerDialog(buffer, file);
+  };
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    answer(file ? { name: file.name, data: new Uint8Array(await file.arrayBuffer()) } : null);
+  });
+  box.querySelector('button').addEventListener('click', () => answer(null));
+  document.body.append(box);
+  input.focus();
+}
+
+/** The programs' data folders (деректер_бумасы), kept in this browser: {path: base64}. */
+const FILE_PREFIX = 'kza-file:';
+
+function keptFiles() {
+  const files = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key.startsWith(FILE_PREFIX)) files[key.slice(FILE_PREFIX.length)] = localStorage.getItem(key);
+    }
+  } catch {
+    // no storage (a private window): the files last one run
+  }
+  return files;
+}
+
+function keepFile(path, data) {
+  // What the program writes under /жүктеу (файл_сақтау_терезесі) the browser downloads.
+  if (path.startsWith('/жүктеу/')) {
+    if (data !== null) download(path.slice(path.lastIndexOf('/') + 1), data);
+    return;
+  }
+  try {
+    if (data === null) localStorage.removeItem(FILE_PREFIX + path);
+    else localStorage.setItem(FILE_PREFIX + path, data);
+  } catch {
+    // full, or no storage
+  }
 }
 
 function show(text, kind) {
@@ -240,6 +329,10 @@ const KEYS = {
   Escape: 'escape',
   Backspace: 'backspace',
   Delete: 'delete',
+  Home: 'home',
+  End: 'end',
+  PageUp: 'pageup',
+  PageDown: 'pagedown',
   Tab: 'tab',
   ShiftLeft: 'shift',
   ShiftRight: 'shift',
@@ -273,18 +366,24 @@ function newCanvas() {
   };
   canvas.addEventListener('pointermove', (event) => send(at(event)));
   canvas.addEventListener('pointerdown', (event) => {
-    canvas.setPointerCapture(event.pointerId);
     canvas.focus();
     event.preventDefault();
     send(at(event));
+    if (event.button === 2) {
+      send('оң_басу'); // a context menu
+      return;
+    }
+    canvas.setPointerCapture(event.pointerId);
     send('басу');
   });
   for (const type of ['pointerup', 'pointercancel']) {
     canvas.addEventListener(type, (event) => {
+      if (event.button === 2) return;
       send(at(event));
       send('жіберу');
     });
   }
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   canvas.addEventListener(
     'wheel',
     (event) => {
@@ -358,12 +457,15 @@ function start() {
   latest = null;
   const buffer = newEventBuffer();
   events = buffer ? new Events(buffer) : null;
+  dialogs = newDialogBuffer();
   worker.postMessage({
     source: source.value,
     input: text,
     window: true,
     events: buffer,
     scale: window.devicePixelRatio || 1,
+    files: keptFiles(),
+    dialogs,
   });
 }
 

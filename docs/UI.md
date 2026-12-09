@@ -1,7 +1,7 @@
 # KZA graphics and UI — design (KZA 0.7)
 
-Status: implemented in 0.7.0 (December 2026); this document describes how. The Kazakh names
-may still change before 1.0.
+Status: implemented in 0.7.0 and extended for desktop applications in 0.8.0 (December 2026);
+this document describes how. The Kazakh names may still change before 1.0.
 
 KZA programs today write text to a console. 0.7 lets them open a window, draw, read the mouse
 and the keyboard, and build real applications from buttons, labels and text fields: a
@@ -41,6 +41,16 @@ in `kzrunb run`, as a native executable on Windows and macOS, and in the playgro
 | `оқиға_күт()` | Shows what was drawn and sleeps until something happens (a click, a key, a resize). For applications: no CPU while idle. |
 | `терезе_жап()` | Closes the window. |
 | `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | The current size in points; the user may resize the window. |
+| `терезе_атауы(мәтін)` | A new title (0.8). |
+| `терезе_кішірейт()`, `терезе_үлкейт()` | Minimizes the window; maximizes it, or restores a maximized one. |
+| `терезе_сүйре()` | Called while the left button is down (on a title bar of the program's own): the system moves the window — on Windows with Aero Snap — and the press ends; the program sees the release in the next frame. |
+| `терезе_қараңғы(логикалық)` | The system's part of the window (frame, title bar) dark or light: Windows `DWMWA_USE_IMMERSIVE_DARK_MODE`, macOS `NSAppearance`, X11 `_GTK_THEME_VARIANT`. `@терезе` follows its theme with it. |
+| `терезе_жақтаусыз()` | Before `терезе(...)`: a window without the system's title bar; the program draws its own. The system still resizes it by its edges. Windows: `WM_NCCALCSIZE`/`WM_NCHITTEST` (edges, a maximized window on the work area), DWM's shadow and rounded corners; macOS: the content goes under a transparent title bar, the traffic lights stay and the top 28 points still move the window; X11: Motif hints without decorations, `_NET_WM_MOVERESIZE` from the edges. |
+| `жүйе(): мәтін` | `"macos"`, `"windows"`, `"linux"`, `"unix"`, or `"веб"` in the playground. |
+
+With `KZA_UI_TRACE` these requests are printed (`терезе атауы …`, `терезе сүйре`, …), so
+scripted tests see them; the playground shows only the title. A minimized window is still
+open (`терезе_ашық_па()`).
 
 A program draws a frame, then calls `кадр()` or `оқиға_күт()`:
 
@@ -74,6 +84,10 @@ Coordinates and sizes are numbers in **points** (`бөлшек`; integers are wi
 | `сызық(х1, у1, х2, у2, қалыңдық, түс)` | A line with round ends. |
 | `мәтін_сал(мәтін, х, у, өлшем, түс)` | Text, its top left corner at (х, у), `өлшем` points high; a 6th argument `ақиқат` makes it bold. |
 | `мәтін_ені(мәтін, өлшем): бөлшек` | The width the text would take (bold: a 3rd argument `ақиқат`). |
+| `сурет_сал(жол, х, у, ені?, биіктігі?)` | A PNG picture from a file, its top left corner at (х, у): its own size (a pixel a point), `ені` and `биіктігі`, or one of them with the proportions kept (`-1` for the other). |
+| `сурет_ені(жол): бүтін`, `сурет_биіктігі(жол): бүтін` | A picture's size in pixels; no window needed. |
+| `қию(х, у, ені, биіктігі)` | From now on, draw only inside this rectangle (edges rounded to pixels) — and inside the clip before it: clips nest. |
+| `қиюды_тоқтат()` | Back to the clip before the last `қию` (nothing if there is none). Each frame starts without a clip. |
 
 Edges are anti-aliased. Colours (`түс`) are text:
 - `"#rrggbb"`, or `"#rrggbbaa"` with transparency;
@@ -83,6 +97,17 @@ Edges are anti-aliased. Colours (`түс`) are text:
   are clamped) → `"#rrggbb"` / `"#rrggbbaa"`.
 
 An invalid colour is a run-time error.
+
+**Pictures (0.8).** `сурет_сал` reads every kind of PNG — grey, grey with alpha, RGB, RGBA,
+a palette; 1–16 bits; interlaced (Adam7); `tRNS` transparency — with a decoder of its own,
+in Rust and in C (`src/ui/image.rs`, `runtime/kza_image.c`, an inflate like zlib's `puff`),
+so programs link nothing new and a picture is the same pixel for pixel in `kzrunb run` and
+an executable. Up to 8192 pixels a side and 16 million pixels; checksums are not checked.
+Scaling is bilinear on premultiplied colour, in integers; the edges are rounded to pixels
+like a rectangle's. A file is read once (by its path) and kept for the frames after. A file
+that cannot be read or is not a PNG is a run-time error: `сурет: 'а.png' файлы оқылмады`,
+`сурет: 'а.png' — PNG емес` / `PNG бүлінген` / `сурет тым үлкен (…)`. The playground has no files
+yet (26.6).
 
 ### Input
 
@@ -95,6 +120,7 @@ not change.
 | `тінтуір_басулы(): логикалық` | The left button is held down. |
 | `тінтуір_басылды(): логикалық` | It was pressed during the last frame. |
 | `тінтуір_жіберілді(): логикалық` | It was released during the last frame (a click ends here). |
+| `тінтуір_оң_басылды(): логикалық` | The right button was pressed during the last frame (0.8: context menus; in the playground too). |
 | `айналдыру(): бөлшек` | How far the wheel or the touchpad scrolled during the last frame. |
 | `перне_басулы(перне: мәтін): логикалық` | The key is held down. |
 | `перне_басылды(перне: мәтін): логикалық` | It was pressed during the last frame. |
@@ -102,7 +128,8 @@ not change.
 
 Keys are named in Kazakh or English: `"сол"`/`"left"`, `"оң"`/`"right"`, `"жоғары"`/`"up"`,
 `"төмен"`/`"down"`, `"бос орын"`/`"space"`, `"енгізу"`/`"enter"`, `"шығу"`/`"escape"`,
-`"өшіру"`/`"backspace"`, `"жою"`/`"delete"`, `"tab"`, `"shift"`, `"ctrl"`, letters `"a"`–`"z"`
+`"өшіру"`/`"backspace"`, `"жою"`/`"delete"`, `"басы"`/`"home"`, `"соңы"`/`"end"`,
+`"бет жоғары"`/`"pageup"`, `"бет төмен"`/`"pagedown"` (0.8), `"tab"`, `"shift"`, `"ctrl"`, letters `"a"`–`"z"`
 (the key's place on a Latin keyboard) and digits `"0"`–`"9"`. An unknown name is an error.
 
 On a touch screen (the playground on a phone) a finger is the mouse.
@@ -120,7 +147,25 @@ library built into `kzrunb` and the playground). It builds on level 1:
 | `Өріс(кеңес)` | A one-line text field: typing in any layout, a cursor (click, ←/→), Backspace, Delete; `өзгергенде(мәтін)`, `енгізгенде(мәтін)` (Enter), `.орнат(мәтін)`. |
 | `Құсбелгі(мәтіні, мәні)` | A check box; `өзгергенде(логикалық)`. |
 | `Жүгірткі(ең_кіші, ең_үлкен, мәні)` | A slider (drag, ←/→); `қадам`, `өзгергенде(бөлшек)`. |
-| `ТаңдауТізімі(тізім)` | A list to choose from (click, ↑/↓, the wheel); `таңдалғаны`, `таңдалғанда(бүтін)`, `көрінетін` rows. |
+| `ТаңдауТізімі(тізім)` | A list to choose from (click, ↑/↓, Page Up/Down, Home/End, the wheel, its scroll bar when the rows do not fit); `таңдалғаны`, `таңдалғанда(бүтін)`, `көрінетін` rows. |
+| `АйналмаАймақ(ішкі)` | A scroll area: the element inside (a `Баған`, say) keeps its own size, the area shows part of it (`көрінетін_биіктігі`, 200) with a scroll bar. The wheel, the bar, and — when the area has the focus — ↑/↓, Page Up/Down, Space, Home/End scroll it; `көлденең = ақиқат` scrolls sideways too (Shift + wheel, ←/→, `көрінетін_ені`); Tab to an element inside brings it into view; `жиегі`; its bars are `тік` and `жатық`. |
+| `АйналдыруЖолағы(көлденең)` | A scroll bar: `мәні` (0 … `толығы` − `көрінетіні`), drag the thumb, click the track for a page, the wheel (`қадам`); `өзгергенде(бөлшек)`. It does not take the focus. |
+| `Ауыстырғыш(мәтіні, тобы)`, `АуыстырғышТобы()` | Radio buttons: one of a group (`тобы.таңдалғаны`, `тобы.таңда(і)`, `тобы.өзгергенде(бүтін)`); a click or Space chooses, ↑/↓ (←/→) choose the neighbour and move the focus to it. |
+| `МәтінАлаңы()` | Several lines of text: `.мәтіні()`, `.орнат(мәтін)`, `.белгіленгені()`, `өзгергенде(мәтін)`, `бос_мәтіні`, `көрінетін` lines. A cursor by the mouse and the arrows, Home/End (Ctrl: the whole text), Page Up/Down; a selection by dragging or Shift, Ctrl+A; Enter, Backspace and Delete join and split lines; typing replaces the selection; the wheel scrolls; the cursor stays in view. No clipboard yet. |
+| `ТүсетінТізім(тізім)` | A drop-down list: the chosen item, a click (or Enter/Space) opens the list over everything (eight rows, a scroll bar beyond), ↑/↓ change it while closed; `таңдалғаны`, `таңдалғанда(бүтін)`, `бос_мәтіні`. |
+| `Қойындылар()` | Tabs: `.қос(атауы, элемент)`, a click or ←/→ on the focused titles; `таңдалғаны`, `ауысқанда(бүтін)`. Only the open page takes part (focus, the mouse). |
+| `Үдеріс()` | A progress bar: `мәні` 0 … 1; `мәтіні_бар` adds the percentage. |
+| `ТерезеТақырыбы` | `қ.өз_тақырыбы()` (before `іске_қос`): the window's own title bar — the title, the program's buttons (`.қос(э)`, right to left), and minimize, maximize, close as on Windows (on macOS the system's traffic lights instead, the title centred). Dragging it moves the window, a double click maximizes. `қ.атауын_өзгерт(мәтін)` changes the title everywhere; the menu bar goes under it. |
+| `Мәзір()` | A menu: `.қос(мәтіні, функция)`, `.бөлгіш()`. Opened as a pop-up — `элемент.мәзірі = м` opens it on a right click on the element, `МәзірЖолағы().қос("Файл", м)` with `қ.мәзір_жолағын_қой(ж)` on a menu bar at the top. Chosen by a click or ↑/↓ and Enter; Esc or a click elsewhere closes it. |
+
+Every element also has `кеңесі` — a tooltip shown when the mouse rests on it (`қ.кеңес_кешігуі`
+frames, 30 = half a second; the application ticks frames only while it waits for one) —
+and `мәзірі`. `қ.хабар_көрсет(атауы, мәтіні)` shows a message with «Жақсы»,
+`қ.сұрақ_қой(атауы, мәтіні): логикалық` asks «Иә / Жоқ», `қ.диалог_көрсет(атауы, мәтіні,
+батырмалар): бүтін` any buttons (−1: Esc or the window closed): a window over the application
+that runs its own loop and returns the answer, so a button's function can simply ask. While a
+pop-up or a message is open, only it gets the input. `examples/forma.kza` uses them all.
+| `Сурет(жол)` | A PNG picture: its own size times `масштабы` (1.0); where there is less room, smaller with the proportions kept, centred. |
 | `Баған()`, `Қатар()`, `Тор(бағандар)` | Layout: a column, a row, a grid of equal cells; `.қос(э)` returns the container, so calls chain; `аралық`, `шегініс`. |
 
 Every element (`Элемент`) has `х`, `у`, `ені`, `биіктігі`, `созылу` (its share of free space in
@@ -201,6 +246,19 @@ same scenes with both and compares the picture after every command.
 | Playground | **Done (21.7).** The interpreter (WebAssembly) draws with the same renderer; `kza::ui::session::set_window_host` gives it the page's window. The worker sends each frame to the page as a message (an `OffscreenCanvas` would show nothing while the program keeps the worker busy) and the page draws the newest one at each screen refresh. Input — pointer events (mouse and touch), the wheel, keys by `event.code`, typed characters (as `таңба <code>`) — goes through a `SharedArrayBuffer` ring (`web/events.js`), read at each frame; `оқиға_күт()` waits on it with `Atomics.wait`, `кадр()` sleeps 1/60 s, `күт` no longer keeps the processor busy. Cross-origin isolation: `web/sw.js` adds COOP/COEP (GitHub Pages cannot); without it programs draw without input and the page says so. **✕** closes the window like a user. | Node: a drawing program through `kza.wasm` with scripted input gives the same output and frame hashes as `kzrunb run` (`test.mjs`). Headless Chrome, desktop and phone: the service worker gives isolation, the window opens, two clicks (taps), typed `ә`, a space and `#` reach the program, ✕ ends it. |
 | Linux (and other Unix) | **Done (21.10).** X11 spoken over the X server's socket directly, no Xlib (the Linux `kzrunb` is a static musl program and cannot load `libX11`; programs link nothing new): `src/ui/x11.rs` and the X11 part of `kza_ui.c`. Wayland desktops show the window through XWayland. `DISPLAY` as `:0`, `host:0` (TCP) or a socket's path; MIT-MAGIC-COOKIE-1 from `XAUTHORITY`/`~/.Xauthority`. Needs a TrueColor screen of 24 bits in 32-bit pixels (every desktop); otherwise, or with no X server, `терезе` is the usual error. The picture goes with `PutImage` in pieces under the server's request limit; `Expose` puts it again; the scale is `Xft.dpi` / 96 from the X resources. Keys by keysym (letters and digits by their place when the first layout is not Latin); typed text from the keyboard map, with the layout group, Shift, Caps Lock and Num Lock: Latin-1, Cyrillic and Kazakh (Unicode keysyms); a held key's repeats are not releases. Closing through `WM_DELETE_WINDOW`; a test window sets `_NET_WM_USER_TIME` 0, so it does not take the focus. On macOS `KZA_UI_X11=1` uses X11 instead of Cocoa (XQuartz). | `tests/x11.rs`: a stand-in X server (here, on macOS too) checks the cookie, the window's properties and every picture pixel for pixel against `KZA_UI_TRACE`, and sends the mouse, the wheel, Latin/Cyrillic/Kazakh keys, a held key, an Expose, a resize and the close button — interpreter and executable, at scale 1 and 2. CI: real windows under Xvfb on Ubuntu. |
 
+### Icons (0.8)
+
+- **Windows:** the window class takes the program's own icon (resource 1 of the `.exe`: the
+  KZA icon, or `--icon`), so the title bar, Alt+Tab and the taskbar show it. `--icon` takes an
+  `.ico` or a PNG (`src/icon.rs` wraps a PNG into an `.ico`; Windows reads PNG icons).
+- **macOS:** a program that draws sets its Dock icon from a PNG built into it
+  (`kza_icon_png`, the KZA icon or the `--icon` PNG; `kzrunb run` shows the KZA icon).
+  `kzrunb build --app` makes `<name>.app`: `Info.plist`, the program in `Contents/MacOS`,
+  `Contents/Resources/icon.icns` (PNG images inside, 16–1024 points), an ad-hoc signature.
+- **Linux (X11):** the window's `_NET_WM_ICON` (64, 32 and 16 pixels, each the average of
+  the pixels it covers) from the program's PNG (`kza_icon_png`: the KZA icon or the `--icon`
+  PNG; `kzrunb run` shows the KZA icon), sent in pieces under the server's request limit.
+
 ### The interpreter's threads
 
 `kzrunb run` already runs the program on its own thread with a large stack. With a window,
@@ -224,6 +282,7 @@ events into the same events. The REPL and other users of the library get no wind
   3 тінтуір 120 40        # the mouse moves
   3 басу                  # the left button goes down…
   4 жіберу                # …and up
+  4 оң_басу               # the right button (a context menu)
   5 айналдыру -2.5        # the wheel
   6 мәтін Сәлем әлем      # typed text (the rest of the line)
   6 таңба 32              # a character by its code (a space, `#`)
@@ -237,6 +296,11 @@ events into the same events. The REPL and other users of the library get no wind
   each frame; `KZA_UI_DUMP=<dir>` writes frames as `.ppm`.
 - **Interpreter = executable:** `tests/native.rs` runs UI programs both ways headless and
   compares the output, the frame hashes and the exit code, as for console programs.
+- **File dialogs (0.8):** `файл_ашу_терезесі`, `файл_сақтау_терезесі`, `бума_таңдау_терезесі`
+  (see SPEC) open no dialog with `KZA_DIALOG_ANSWERS=<file>`: each line answers the next one
+  (an empty line cancels), and `KZA_UI_TRACE` prints them (`диалог ашу txt md`). On Unix
+  `KZA_DIALOG_PROGRAM` picks `zenity`/`kdialog` (the tests give stand-ins); on macOS
+  `KZA_DIALOG_CLOSE_AFTER=<ms>` closes a real panel by itself without taking the focus.
 - **Real windows:** `KZA_UI_FRAMES=<n>` closes the window after `n` frames; checks with real
   windows on a developer's Mac or in CI use it, and test windows do not take the focus.
 - **Idle:** a program waiting in `оқиға_күт()` sleeps — `tests/x11.rs` keeps one waiting
@@ -244,7 +308,9 @@ events into the same events. The REPL and other users of the library get no wind
   compiled (measured: under 10 ms).
 - **Fuzzing:** `tests/fuzz.rs` draws random shapes and text with odd numbers (negative, huge,
   `NaN`, infinite), sizes and colours at scales 1, 1.5 and 2: interpreter and executable
-  give the same pixels.
+  give the same pixels. Damaged PNG files (bytes changed, cut, repeated; odd sizes, depths
+  and colour types in the header) never make the decoder panic, and are read, refused and
+  drawn the same both ways.
 - **Sanitizers:** `KZA_CFLAGS="-fsanitize=address,undefined …"` builds every test program
   with them (CI does on Linux): the renderer, the font, the headless and X11 windows.
 

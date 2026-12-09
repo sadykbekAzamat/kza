@@ -379,6 +379,18 @@ pub enum LibOp {
     WriteFile,
     AppendFile,
     FileExists,
+    DataDir,
+    MakeDir,
+    ListDir,
+    IsDir,
+    RemoveFile,
+    RenameFile,
+    FileSize,
+    JoinPath,
+    ProgramDir,
+    OpenDialog,
+    SaveDialog,
+    FolderDialog,
     /// `м.бөл(бөлгіш)`
     StrSplit,
     /// `м.бөл()`: the words between whitespace.
@@ -413,6 +425,22 @@ pub enum LibOp {
     /// A drawing or window built-in (docs/UI.md), with every argument: the checker fills in
     /// the optional ones (radius 0.0, bold `жалған`), except `түс`'s transparency (3 or 4).
     Ui(Builtin),
+    /// `желі_сұрау(әдіс, адрес, тақырыптар, дене, күту_мс)`: the checker fills in the timeout.
+    NetRequest,
+    /// `желі_бастау(...)`: like `NetRequest`, in the background; the request's number.
+    NetStart,
+    /// `желі_дайын_ба(нөмір)`
+    NetDone,
+    /// `желі_нәтиже(нөмір)`
+    NetResult,
+    /// `адрес_кодта(мәтін)`: percent-encoding of the UTF-8 bytes (net::encode).
+    UrlEncode,
+    /// `json_бөлшектер(мәтін)`: tokens and their places (json::tokens).
+    JsonTokens,
+    /// `json_тырнақта(мәтін)`: the text as a JSON string (json::quote).
+    JsonQuote,
+    /// `жүйе()`: the system the program runs on.
+    System,
 }
 
 impl LibOp {
@@ -432,9 +460,29 @@ impl LibOp {
             LibOp::MaxInt | LibOp::MaxFloat => "ең_үлкен",
             LibOp::Round => "дөңгелекте",
             LibOp::ReadFile => "файл_оқы",
+            LibOp::NetRequest => "желі_сұрау",
+            LibOp::NetStart => "желі_бастау",
+            LibOp::NetDone => "желі_дайын_ба",
+            LibOp::NetResult => "желі_нәтиже",
+            LibOp::UrlEncode => "адрес_кодта",
+            LibOp::JsonTokens => "json_бөлшектер",
+            LibOp::JsonQuote => "json_тырнақта",
+            LibOp::System => "жүйе",
             LibOp::WriteFile => "файл_жаз",
             LibOp::AppendFile => "файл_қос",
             LibOp::FileExists => "файл_бар_ма",
+            LibOp::DataDir => "деректер_бумасы",
+            LibOp::MakeDir => "бума_жаса",
+            LibOp::ListDir => "бума_тізімі",
+            LibOp::IsDir => "бума_ма",
+            LibOp::RemoveFile => "файл_жой",
+            LibOp::RenameFile => "файл_атын_өзгерт",
+            LibOp::FileSize => "файл_өлшемі",
+            LibOp::JoinPath => "жол_біріктір",
+            LibOp::ProgramDir => "бағдарлама_бумасы",
+            LibOp::OpenDialog => "файл_ашу_терезесі",
+            LibOp::SaveDialog => "файл_сақтау_терезесі",
+            LibOp::FolderDialog => "бума_таңдау_терезесі",
             LibOp::StrSplit | LibOp::StrSplitWhitespace => "бөл",
             LibOp::StrReplace => "ауыстыр",
             LibOp::StrContains | LibOp::ListContains => "бар_ма",

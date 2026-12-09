@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+- KZA 0.8, networking: highlighting for `желі_сұрау`, `желі_бастау`, `желі_дайын_ба`,
+  `желі_нәтиже`, `адрес_кодта`, `json_бөлшектер`, `json_тырнақта`
+- New snippets: `желі` / `http` (fetch JSON with `json_ал`, catching errors), `фонда` /
+  `background` (a request in the background with its handlers), `json` (parse JSON)
+- KZA 0.8, desktop applications: highlighting for pictures (`сурет_сал`, `сурет_ені`,
+  `сурет_биіктігі`), clipping (`қию`, `қиюды_тоқтат`), the right button
+  (`тінтуір_оң_басылды`), the window (`терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`,
+  `терезе_сүйре`, `терезе_қараңғы`, `терезе_жақтаусыз`), `жүйе`, files and folders
+  (`деректер_бумасы`, `бума_жаса`, `бума_тізімі`, `бума_ма`, `файл_жой`, `файл_атын_өзгерт`,
+  `файл_өлшемі`, `жол_біріктір`, `бағдарлама_бумасы`) and dialogs (`файл_ашу_терезесі`,
+  `файл_сақтау_терезесі`, `бума_таңдау_терезесі`)
+- New snippets: `мәзір` / `menu`, `сұрақ` / `confirm`, `өз_тақырыбы` / `titlebar`, `баптаулар`
+  / `settings`, `ашу` / `open` (the «Open» dialog), `айналма` / `scroll` (a scroll area)
+
 ## 0.7.0
 
 - KZA 0.7: highlighting for the drawing and window built-ins (`терезе`, `кадр`, `оқиға_күт`,

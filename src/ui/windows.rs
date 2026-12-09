@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use super::session::{Action, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
 use super::session::{Event, Key, KEY_BACKSPACE, KEY_CTRL, KEY_DELETE, KEY_DOWN, KEY_ENTER};
 use super::session::{KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_UP};
 
@@ -59,6 +60,23 @@ struct RECT {
     left: i32,
     top: i32,
     right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MONITORINFO {
+    cbSize: DWORD,
+    rcMonitor: RECT,
+    rcWork: RECT,
+    dwFlags: DWORD,
+}
+
+#[repr(C)]
+struct MARGINS {
+    left: i32,
+    right: i32,
+    top: i32,
     bottom: i32,
 }
 
@@ -128,6 +146,7 @@ extern "system" {
     fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     fn LoadCursorW(instance: HANDLE, name: *const u16) -> HANDLE;
+    fn LoadIconW(instance: HANDLE, name: *const u16) -> HANDLE;
     fn GetClientRect(hwnd: HWND, r: *mut RECT) -> BOOL;
     fn AdjustWindowRectEx(r: *mut RECT, style: DWORD, menu: BOOL, ex: DWORD) -> BOOL;
     fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT)
@@ -135,6 +154,14 @@ extern "system" {
     fn SetCapture(hwnd: HWND) -> HWND;
     fn ReleaseCapture() -> BOOL;
     fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    fn IsZoomed(hwnd: HWND) -> BOOL;
+    fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
+    fn GetCursorPos(p: *mut POINT) -> BOOL;
+    fn GetWindowRect(hwnd: HWND, r: *mut RECT) -> BOOL;
+    fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
+    fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> HANDLE;
+    fn GetMonitorInfoW(monitor: HANDLE, info: *mut MONITORINFO) -> BOOL;
+    fn GetActiveWindow() -> HWND;
 }
 
 #[link(name = "gdi32")]
@@ -160,9 +187,18 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> HANDLE;
     fn GetProcAddress(module: HANDLE, name: *const u8) -> *mut c_void;
+    fn LoadLibraryW(name: *const u16) -> HANDLE;
 }
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF_0000;
+const WS_POPUP: DWORD = 0x8000_0000;
+const SW_MAXIMIZE: i32 = 3;
+const SW_MINIMIZE: i32 = 6;
+const SW_RESTORE: i32 = 9;
+const SWP_FRAMECHANGED: UINT = 0x0020;
+const WM_NCCALCSIZE: UINT = 0x0083;
+const WM_NCHITTEST: UINT = 0x0084;
+const WM_NCLBUTTONDOWN: UINT = 0x00A1;
 const CW_USEDEFAULT: i32 = i32::MIN;
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
@@ -185,6 +221,7 @@ const WM_SYSKEYUP: UINT = 0x0105;
 const WM_MOUSEMOVE: UINT = 0x0200;
 const WM_LBUTTONDOWN: UINT = 0x0201;
 const WM_LBUTTONUP: UINT = 0x0202;
+const WM_RBUTTONDOWN: UINT = 0x0204;
 const WM_MOUSEWHEEL: UINT = 0x020A;
 const WM_DPICHANGED: UINT = 0x02E0;
 
@@ -200,6 +237,8 @@ struct State {
     high: Cell<u16>,
     shown: Cell<(usize, usize, usize)>,
     events: RefCell<Vec<Event>>,
+    /// `терезе_жақтаусыз()`: the whole window is the client area.
+    frameless: Cell<bool>,
 }
 
 thread_local! {
@@ -223,6 +262,10 @@ fn key(vk: WPARAM) -> Option<Key> {
         0x1B => KEY_ESCAPE,
         0x08 => KEY_BACKSPACE,
         0x2E => KEY_DELETE,
+        0x24 => KEY_HOME,
+        0x23 => KEY_END,
+        0x21 => KEY_PAGE_UP,
+        0x22 => KEY_PAGE_DOWN,
         0x09 => KEY_TAB,
         0x10 => KEY_SHIFT,
         0x11 => KEY_CTRL,
@@ -293,7 +336,81 @@ unsafe fn blit(hwnd: HWND, dc: HANDLE, s: &State) {
     );
 }
 
+/// A frameless window (`терезе_жақтаусыз()`): no title bar or frame of its own, but the system
+/// still resizes it by its edges; maximized, it fills the monitor's work area.
+unsafe fn frameless_message(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let (frameless, scale) = STATE.with(|s| (s.frameless.get(), s.scale.get()));
+    if !frameless {
+        return None;
+    }
+    match msg {
+        WM_NCCALCSIZE if wp != 0 => {
+            if IsZoomed(hwnd) != 0 {
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as DWORD,
+                    ..MONITORINFO::default()
+                };
+                let monitor = MonitorFromWindow(hwnd, 2); // the nearest
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    *(lp as *mut RECT) = info.rcWork; // NCCALCSIZE_PARAMS.rgrc[0]
+                }
+            }
+            Some(0)
+        }
+        WM_NCHITTEST => {
+            let (x, y) = (
+                (lp & 0xFFFF) as u16 as i16 as i32,
+                ((lp >> 16) & 0xFFFF) as u16 as i16 as i32,
+            );
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r);
+            let border = ((6.0 * scale) as i32).max(1);
+            if IsZoomed(hwnd) != 0 {
+                return Some(1); // HTCLIENT
+            }
+            let (left, right) = (x < r.left + border, x >= r.right - border);
+            let (top, bottom) = (y < r.top + border, y >= r.bottom - border);
+            Some(match (top, bottom, left, right) {
+                (true, _, true, _) => 13, // HTTOPLEFT
+                (true, _, _, true) => 14, // HTTOPRIGHT
+                (_, true, true, _) => 16, // HTBOTTOMLEFT
+                (_, true, _, true) => 17, // HTBOTTOMRIGHT
+                (true, _, _, _) => 12,    // HTTOP
+                (_, true, _, _) => 15,    // HTBOTTOM
+                (_, _, true, _) => 10,    // HTLEFT
+                (_, _, _, true) => 11,    // HTRIGHT
+                _ => 1,                   // HTCLIENT
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A function of `dwmapi.dll` (Windows Vista and later), looked up at run time.
+unsafe fn dwm(name: &[u8]) -> *mut c_void {
+    let dll = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+    if dll.is_null() {
+        std::ptr::null_mut()
+    } else {
+        GetProcAddress(dll, name.as_ptr())
+    }
+}
+
+/// `DwmSetWindowAttribute(hwnd, attribute, &value, 4)`: whether it worked.
+unsafe fn dwm_attribute(hwnd: HWND, attribute: DWORD, value: i32) -> bool {
+    let f = dwm(b"DwmSetWindowAttribute\0");
+    if f.is_null() {
+        return false;
+    }
+    let f: unsafe extern "system" fn(HWND, DWORD, *const c_void, DWORD) -> i32 =
+        std::mem::transmute(f);
+    f(hwnd, attribute, &value as *const i32 as *const c_void, 4) == 0
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(result) = frameless_message(hwnd, msg, wp, lp) {
+        return result;
+    }
     let handled = STATE.with(|s| {
         if !s.ready.get() {
             return false;
@@ -305,6 +422,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
             WM_CLOSE => {
                 ShowWindow(hwnd, SW_HIDE);
                 emit(s, Event::Close);
+                true
+            }
+            WM_RBUTTONDOWN => {
+                emit(s, Event::Mouse(x, y));
+                emit(s, Event::RightPress);
                 true
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
@@ -415,7 +537,14 @@ pub struct Window {
 
 impl Window {
     /// Opens the window; `None` when it cannot. `focus`: come to the front (not test windows).
-    pub fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+    /// `frameless`: no title bar or frame of the system's (`терезе_жақтаусыз()`).
+    pub fn open(
+        width: f64,
+        height: f64,
+        title: &str,
+        focus: bool,
+        frameless: bool,
+    ) -> Option<Window> {
         unsafe {
             let user = GetModuleHandleW(wide("user32.dll").as_ptr());
             let lookup = |name: &[u8]| -> *mut c_void {
@@ -440,7 +569,8 @@ impl Window {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: instance,
-                hIcon: std::ptr::null_mut(),
+                // The program's own icon (resource 1), if it has one.
+                hIcon: LoadIconW(instance, 1 as *const u16),
                 hCursor: LoadCursorW(std::ptr::null_mut(), 32512 as *const u16), // IDC_ARROW
                 hbrBackground: std::ptr::null_mut(),
                 lpszMenuName: std::ptr::null(),
@@ -451,11 +581,17 @@ impl Window {
                 return None;
             }
             let title = wide(&title.replace('\0', ""));
+            let style = if frameless {
+                WS_OVERLAPPEDWINDOW | WS_POPUP
+            } else {
+                WS_OVERLAPPEDWINDOW
+            };
+            STATE.with(|s| s.frameless.set(frameless));
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
+                style,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 100,
@@ -483,7 +619,28 @@ impl Window {
                 right: (width * scale + 0.5) as i32,
                 bottom: (height * scale + 0.5) as i32,
             };
-            AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 0, 0);
+            if !frameless {
+                AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 0, 0);
+            }
+            STATE.with(|s| s.scale.set(scale));
+            if frameless {
+                // The system's shadow and rounded corners (Windows 11) without its frame.
+                let extend = dwm(b"DwmExtendFrameIntoClientArea\0");
+                if !extend.is_null() {
+                    let f: unsafe extern "system" fn(HWND, *const MARGINS) -> i32 =
+                        std::mem::transmute(extend);
+                    f(
+                        hwnd,
+                        &MARGINS {
+                            left: 1,
+                            right: 1,
+                            top: 1,
+                            bottom: 1,
+                        },
+                    );
+                }
+                dwm_attribute(hwnd, 33, 2); // DWMWA_WINDOW_CORNER_PREFERENCE: round
+            }
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
@@ -491,10 +648,9 @@ impl Window {
                 0,
                 r.right - r.left,
                 r.bottom - r.top,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
             STATE.with(|s| {
-                s.scale.set(scale);
                 measure(hwnd, s);
                 s.ready.set(true);
             });
@@ -527,6 +683,48 @@ impl Window {
     pub fn close(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`.
+    pub fn act(&mut self, action: Action) {
+        unsafe {
+            match action {
+                Action::Title(title) => {
+                    SetWindowTextW(self.hwnd, wide(&title.replace('\0', "")).as_ptr());
+                }
+                Action::Minimize => {
+                    ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                Action::Maximize => {
+                    let zoomed = IsZoomed(self.hwnd) != 0;
+                    ShowWindow(self.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+                Action::Drag => {
+                    // The system moves the window as if its title bar were held (Aero Snap
+                    // too), until the button goes up.
+                    let mut p = POINT::default();
+                    GetCursorPos(&mut p);
+                    ReleaseCapture();
+                    let at = ((p.y as u16 as LPARAM) << 16) | p.x as u16 as LPARAM;
+                    SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, 2, at); // HTCAPTION
+                }
+                Action::Dark(dark) => {
+                    // DWMWA_USE_IMMERSIVE_DARK_MODE: 20, or 19 before Windows 10 20H1.
+                    if !dwm_attribute(self.hwnd, 20, dark as i32) {
+                        dwm_attribute(self.hwnd, 19, dark as i32);
+                    }
+                    SetWindowPos(
+                        self.hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | 0x0001,
+                    );
+                }
+            }
         }
     }
 
@@ -583,5 +781,146 @@ impl Window {
         self.height = height;
         self.scale = scale;
         events
+    }
+}
+
+#[repr(C)]
+struct OPENFILENAMEW {
+    lStructSize: DWORD,
+    hwndOwner: HWND,
+    hInstance: HANDLE,
+    lpstrFilter: *const u16,
+    lpstrCustomFilter: *mut u16,
+    nMaxCustFilter: DWORD,
+    nFilterIndex: DWORD,
+    lpstrFile: *mut u16,
+    nMaxFile: DWORD,
+    lpstrFileTitle: *mut u16,
+    nMaxFileTitle: DWORD,
+    lpstrInitialDir: *const u16,
+    lpstrTitle: *const u16,
+    Flags: DWORD,
+    nFileOffset: u16,
+    nFileExtension: u16,
+    lpstrDefExt: *const u16,
+    lCustData: LPARAM,
+    lpfnHook: *mut c_void,
+    lpTemplateName: *const u16,
+    pvReserved: *mut c_void,
+    dwReserved: DWORD,
+    FlagsEx: DWORD,
+}
+
+#[repr(C)]
+struct BROWSEINFOW {
+    hwndOwner: HWND,
+    pidlRoot: *mut c_void,
+    pszDisplayName: *mut u16,
+    lpszTitle: *const u16,
+    ulFlags: UINT,
+    lpfn: *mut c_void,
+    lParam: LPARAM,
+    iImage: i32,
+}
+
+/// A function of a system library, looked up at run time.
+unsafe fn system_function(dll: &str, name: &[u8]) -> *mut c_void {
+    let lib = LoadLibraryW(wide(dll).as_ptr());
+    if lib.is_null() {
+        std::ptr::null_mut()
+    } else {
+        GetProcAddress(lib, name.as_ptr())
+    }
+}
+
+/// The text before the first NUL.
+fn from_wide(text: &[u16]) -> String {
+    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    String::from_utf16_lossy(&text[..end])
+}
+
+/// `файл_ашу_терезесі`, `файл_сақтау_терезесі`, `бума_таңдау_терезесі`: the system's dialog,
+/// modal over the active window; the chosen path, `None` when cancelled.
+pub fn dialog(dialog: &crate::dialogs::Dialog) -> Option<String> {
+    use crate::dialogs::Dialog;
+    unsafe {
+        let owner = GetActiveWindow();
+        if *dialog == Dialog::Folder {
+            let browse = system_function("shell32.dll", b"SHBrowseForFolderW\0");
+            let path_of = system_function("shell32.dll", b"SHGetPathFromIDListW\0");
+            let init = system_function("ole32.dll", b"CoInitializeEx\0");
+            let free = system_function("ole32.dll", b"CoTaskMemFree\0");
+            if browse.is_null() || path_of.is_null() || init.is_null() || free.is_null() {
+                return None;
+            }
+            let browse: unsafe extern "system" fn(*const BROWSEINFOW) -> *mut c_void =
+                std::mem::transmute(browse);
+            let path_of: unsafe extern "system" fn(*mut c_void, *mut u16) -> BOOL =
+                std::mem::transmute(path_of);
+            let init: unsafe extern "system" fn(*mut c_void, DWORD) -> i32 =
+                std::mem::transmute(init);
+            let free: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(free);
+            init(std::ptr::null_mut(), 2); // COINIT_APARTMENTTHREADED, for the new dialog style
+            let mut name = [0u16; 260];
+            let title = wide("Буманы таңдаңыз");
+            let info = BROWSEINFOW {
+                hwndOwner: owner,
+                pidlRoot: std::ptr::null_mut(),
+                pszDisplayName: name.as_mut_ptr(),
+                lpszTitle: title.as_ptr(),
+                ulFlags: 0x0001 | 0x0040, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+                lpfn: std::ptr::null_mut(),
+                lParam: 0,
+                iImage: 0,
+            };
+            let list = browse(&info);
+            if list.is_null() {
+                return None;
+            }
+            let mut path = [0u16; 260];
+            let ok = path_of(list, path.as_mut_ptr());
+            free(list);
+            return (ok != 0).then(|| from_wide(&path));
+        }
+        let save = matches!(dialog, Dialog::Save(_));
+        let function = system_function(
+            "comdlg32.dll",
+            if save {
+                b"GetSaveFileNameW\0"
+            } else {
+                b"GetOpenFileNameW\0"
+            },
+        );
+        if function.is_null() {
+            return None;
+        }
+        let function: unsafe extern "system" fn(*mut OPENFILENAMEW) -> BOOL =
+            std::mem::transmute(function);
+        let mut file = vec![0u16; 32768];
+        if let Dialog::Save(name) = dialog {
+            let name: Vec<u16> = name.replace('\0', "").encode_utf16().take(32000).collect();
+            file[..name.len()].copy_from_slice(&name);
+        }
+        let mut filter = String::new();
+        if let Dialog::Open(extensions) = dialog {
+            if !extensions.is_empty() {
+                let patterns: Vec<String> = extensions.iter().map(|e| format!("*.{e}")).collect();
+                let patterns = patterns.join(";");
+                filter.push_str(&format!("Файлдар ({patterns})\0{patterns}\0"));
+            }
+        }
+        filter.push_str("Барлық файлдар (*.*)\0*.*\0\0");
+        let filter: Vec<u16> = filter.encode_utf16().collect();
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as DWORD;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = file.as_mut_ptr();
+        ofn.nMaxFile = file.len() as DWORD;
+        // OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST, and OFN_OVERWRITEPROMPT (saving)
+        // or OFN_FILEMUSTEXIST (opening)
+        ofn.Flags = 0x0008_0000 | 0x0008 | 0x0800 | if save { 0x0002 } else { 0x1000 };
+        (function(&mut ofn) != 0).then(|| from_wide(&file))
     }
 }

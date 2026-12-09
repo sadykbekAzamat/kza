@@ -42,7 +42,13 @@ for (const path of programs) {
   const expected = spawnSync(kzrunb, ['run', path], {
     input,
     encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1', KZA_UI_HEADLESS: noWindow },
+    env: {
+      ...process.env,
+      NO_COLOR: '1',
+      KZA_UI_HEADLESS: noWindow,
+      KZA_CURL: join(scratch, 'no-curl'),
+      KZA_DATA_HOME: join(scratch, 'data'),
+    },
   });
   let out = '';
   let err = '';
@@ -51,8 +57,9 @@ for (const path of programs) {
     sleep: busySleep,
     ui: closeAtOnce,
   });
-  // Random numbers and time differ from run to run: only the outcome must agree.
-  const random = /кездейсоқ|уақыт/.test(source);
+  // Random numbers and time differ from run to run, and the page has no http here while
+  // kzrunb has no curl (different messages): only the outcome must agree.
+  const random = /кездейсоқ|уақыт|@желі|желі_/.test(source);
   const same =
     code === expected.status &&
     (random || (out === expected.stdout && err === expected.stderr.replaceAll(path, 'main.kza')));
@@ -127,5 +134,136 @@ console.log(`${sameDrawing ? 'ok  ' : 'FAIL'} a program that draws: ${shown} fra
 if (!sameDrawing) {
   failed++;
   console.log({ uiCode, uiOut, frames, native: [native.status, native.stdout, native.stderr] });
+}
+// A program that makes requests: the page's http (here a fake) gets each request as the
+// interpreter asks, and the answers come back; without http, a clear error.
+const asked = [];
+const fakeHttp = (request) => {
+  asked.push(request);
+  if (request.url.endsWith('/json')) {
+    return { status: 200, headers: 'content-type: application/json\n', body: '{"курс": 470.5}' };
+  }
+  if (request.url.endsWith('/slow')) return { timeout: true };
+  if (request.url.endsWith('/down')) return { failed: true };
+  return { status: 404, headers: '', body: 'жоқ' };
+};
+const netProgram = `жүкте "@желі";
+жаз(json_ал("https://a.kz/json").ал("курс").саны());
+тұрақты ж = json_жібер("https://a.kz/echo", json_нысан().орнат("а", json_бүтін(1)));
+жаз(ж.мәртебе, ж.денесі, ж.тақырып("content-type") == "");
+үшін адрес ішінде ["https://a.kz/slow", "https://a.kz/down"] {
+    байқа {
+        ал(адрес);
+    } ұста (е) {
+        жаз(е);
+    }
+}
+тұрақты с = фонда_ал("https://a.kz/json");
+жаз(с.дайын_ба(), с.жауап().json().ал("курс").саны());
+`;
+let netOut = '';
+const netCode = run(module, netProgram, '', {
+  write: (_, text) => (netOut += text),
+  sleep: busySleep,
+  http: fakeHttp,
+});
+// Files: an in-memory tree; what is under the data folders (деректер_бумасы) goes to the page,
+// which gives it back to the next run.
+const store = {};
+const files = {
+  load: () => ({ ...store }),
+  save: (path, data) => {
+    if (data === null) delete store[path];
+    else store[path] = data;
+  },
+};
+const filesProgram = `тұрақты д = деректер_бумасы("Сынақ");
+жаз(д, бума_тізімі(д));
+тұрақты ж = жол_біріктір(д, "есеп.txt");
+егер файл_бар_ма(ж) { жаз("бұрын:", файл_оқы(ж)); }
+файл_қос(ж, "ә");
+бума_жаса("уақытша/ішкі");
+файл_жаз("/уақытша/ішкі/x.txt", "x");
+файл_атын_өзгерт("/уақытша/ішкі/x.txt", "/уақытша/y.txt");
+жаз(бума_тізімі("/уақытша"), файл_өлшемі(ж), бағдарлама_бумасы(), жүйе());
+`;
+const filesRuns = [0, 1].map(() => {
+  let out = '';
+  const code = run(module, filesProgram, '', { write: (_, text) => (out += text), sleep: busySleep, files });
+  return [code, out];
+});
+const filesSame =
+  JSON.stringify(filesRuns) ===
+    JSON.stringify([
+      [0, '/деректер/Сынақ []\n["y.txt", "ішкі"] 2 / веб\n'],
+      [0, '/деректер/Сынақ ["есеп.txt"]\nбұрын: ә\n["y.txt", "ішкі"] 4 / веб\n'],
+    ]) && JSON.stringify(Object.keys(store)) === JSON.stringify(['/деректер/Сынақ/есеп.txt']);
+console.log(`${filesSame ? 'ok  ' : 'FAIL'} files: data folders kept by the page between runs`);
+if (!filesSame) {
+  failed++;
+  console.log(filesRuns, store);
+}
+// Dialogs: the page gives the chosen file (in /жүктелген); saving goes to /жүктеу, which
+// the page downloads; without the page's dialogs, a clear error.
+const saved = [];
+const utf8 = (text) => Buffer.from(text, 'utf8').toString('base64');
+const dialogProgram = `тұрақты ж = файл_ашу_терезесі("txt md");
+жаз(ж, файл_оқы(ж));
+жаз(файл_ашу_терезесі("") == "");
+тұрақты с = файл_сақтау_терезесі("есеп.txt");
+файл_жаз(с, "нәтиже");
+жаз(с, бума_таңдау_терезесі());
+`;
+const dialogAsked = [];
+let dialogOut = '';
+const dialogCode = run(module, dialogProgram, '', {
+  write: (_, text) => (dialogOut += text),
+  sleep: busySleep,
+  files: { load: () => ({}), save: (path, data) => saved.push([path, data]) },
+  dialog: (kind, argument) => {
+    dialogAsked.push([kind, argument]);
+    return dialogAsked.length === 1 ? { name: 'хат.txt', data: utf8('сәлем') } : { cancel: true };
+  },
+});
+let noDialogOut = '';
+run(module, 'жаз(файл_ашу_терезесі(""));', '', { write: (_, text) => (noDialogOut += text), sleep: busySleep });
+const dialogSame =
+  dialogCode === 0 &&
+  dialogOut === '/жүктелген/хат.txt сәлем\nақиқат\n/жүктеу/есеп.txt /жүктеу\n' &&
+  JSON.stringify(dialogAsked) === JSON.stringify([['ашу', 'txt md'], ['ашу', '']]) &&
+  JSON.stringify(saved) === JSON.stringify([['/жүктеу/есеп.txt', utf8('нәтиже')]]) &&
+  noDialogOut.includes('файл терезесі ашылмады');
+console.log(`${dialogSame ? 'ok  ' : 'FAIL'} dialogs: a chosen file, a download, and none without the page`);
+if (!dialogSame) {
+  failed++;
+  console.log({ dialogCode, dialogOut, dialogAsked, saved, noDialogOut });
+}
+const netExpected =
+  '470.5\n404 жоқ ақиқат\nжелі: күту уақыты бітті\n' +
+  'желі: сұрау орындалмады — сервер жоқ немесе ол браузерге рұқсат бермейді (CORS)\nақиқат 470.5\n';
+const sent = asked[1] || {};
+const netSame =
+  netCode === 0 &&
+  netOut === netExpected &&
+  asked[0].method === 'GET' &&
+  asked[0].timeout === 30000 &&
+  sent.method === 'POST' &&
+  sent.body === '{"а":1}' &&
+  sent.headers.some(([n, v]) => n === 'Content-Type' && v.startsWith('application/json'));
+console.log(`${netSame ? 'ok  ' : 'FAIL'} a program that makes requests: ${asked.length} through the page`);
+if (!netSame) {
+  failed++;
+  console.log({ netCode, netOut, asked });
+}
+let noNet = '';
+run(module, 'байқа {\n    желі_сұрау("GET", "https://a.kz", {}, "");\n} ұста (е) {\n    жаз(е);\n}\n', '', {
+  write: (_, text) => (noNet += text),
+  sleep: busySleep,
+});
+const noNetOk = noNet === 'желі: бұл жерде сұрау жіберуге болмайды\n';
+console.log(`${noNetOk ? 'ok  ' : 'FAIL'} no http on the page: a clear error`);
+if (!noNetOk) {
+  failed++;
+  console.log({ noNet });
 }
 process.exit(failed ? 1 : 0);

@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use super::session::Event;
+use super::session::{Action, Event};
 
 /// A window of this system: Cocoa on macOS, Win32 on Windows, X11 on Linux and other Unix
 /// systems (on macOS too with `KZA_UI_X11=1`).
@@ -39,15 +39,17 @@ macro_rules! each {
 
 #[cfg(any(unix, windows))]
 impl Window {
-    fn open(width: f64, height: f64, title: &str, focus: bool) -> Option<Window> {
+    fn open(width: f64, height: f64, title: &str, focus: bool, frameless: bool) -> Option<Window> {
         #[cfg(unix)]
         if super::x11::wanted() {
-            return super::x11::Window::open(width, height, title, focus).map(Window::X11);
+            return super::x11::Window::open(width, height, title, focus, frameless)
+                .map(Window::X11);
         }
         #[cfg(target_os = "macos")]
-        return super::macos::Window::open(width, height, title, focus).map(Window::Mac);
+        return super::macos::Window::open(width, height, title, focus, frameless).map(Window::Mac);
         #[cfg(windows)]
-        return super::windows::Window::open(width, height, title, focus).map(Window::Win);
+        return super::windows::Window::open(width, height, title, focus, frameless)
+            .map(Window::Win);
         #[allow(unreachable_code)]
         None
     }
@@ -68,6 +70,10 @@ impl Window {
         each!(self, w => w.close())
     }
 
+    fn act(&mut self, action: Action) {
+        each!(self, w => w.act(action))
+    }
+
     fn is_visible(&self) -> bool {
         each!(self, w => w.is_visible())
     }
@@ -86,8 +92,14 @@ pub enum Request {
         height: f64,
         title: String,
         focus: bool,
+        /// `терезе_жақтаусыз()`: no title bar of the system's.
+        frameless: bool,
         reply: Sender<Option<(f64, f64, f64)>>,
     },
+    /// `терезе_атауы`, `терезе_кішірейт`, … (no answer).
+    Act(Action),
+    /// A file dialog (`dialogs::ask`), shown on this thread; its answer.
+    Dialog(crate::dialogs::Dialog, Sender<Result<String, String>>),
     /// Show the picture, then the input of the next frame (`wait`: until there is some).
     Frame {
         pixels: Pixels,
@@ -147,9 +159,10 @@ pub fn serve<T>(
                     height,
                     title,
                     focus,
+                    frameless,
                     reply,
                 } => {
-                    window = Window::open(width, height, &title, focus);
+                    window = Window::open(width, height, &title, focus, frameless);
                     open = window.is_some();
                     let _ = reply.send(window.as_ref().map(Window::size));
                 }
@@ -176,6 +189,14 @@ pub fn serve<T>(
                         w.close();
                     }
                     open = false;
+                }
+                Request::Act(action) => {
+                    if let Some(w) = window.as_mut().filter(|_| open) {
+                        w.act(action);
+                    }
+                }
+                Request::Dialog(dialog, reply) => {
+                    let _ = reply.send(crate::dialogs::show(&dialog));
                 }
                 Request::Done => break,
             }
