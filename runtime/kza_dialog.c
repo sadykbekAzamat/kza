@@ -1,7 +1,6 @@
-/* File dialogs: the same as src/dialogs.rs. файл_ашу_терезесі(сүзгі), файл_сақтау_терезесі(атауы),
- * бума_таңдау_терезесі() give the chosen path, or "" when the user cancels.
- *
- * KZA_DIALOG_ANSWERS=<file>: no dialog opens, each line of the file answers the next one (an
+/* File dialogs, the same as src/dialogs.rs: the chosen path, or "" when the user cancels. */
+/* `файл_ашу_терезесі(сүзгі)`, `файл_сақтау_терезесі(атауы)`, `бума_таңдау_терезесі()` */
+/* KZA_DIALOG_ANSWERS=<file>: no dialog opens, each line of the file answers the next one (an
  * empty line: cancelled); with KZA_UI_TRACE each dialog is printed. macOS: NSOpenPanel /
  * NSSavePanel (KZA_DIALOG_CLOSE_AFTER=<ms> closes it by itself, for tests); Windows:
  * GetOpenFileNameW / GetSaveFileNameW / SHBrowseForFolderW; other systems: zenity, else
@@ -332,7 +331,10 @@ static const char *kza_dialog_utf8(const wchar_t *wide) {
 
 /* ui::windows::dialog: NULL when cancelled. */
 static const char *kza_dialog_win(int kind, kza_list *ext, kza_str name) {
-    HWND owner = GetActiveWindow();
+    /* user32 looked up, as everywhere in the runtime: a program that does not draw links
+     * only kernel32 and the C library. */
+    HWND(WINAPI * active)(void) = (HWND(WINAPI *)(void))kza_dialog_function(L"user32.dll", "GetActiveWindow");
+    HWND owner = active ? active() : NULL;
     if (kind == KZA_DIALOG_FOLDER) {
         void *(WINAPI * browse)(const kza_browse_info *) =
             (void *(WINAPI *)(const kza_browse_info *))kza_dialog_function(L"shell32.dll", "SHBrowseForFolderW");

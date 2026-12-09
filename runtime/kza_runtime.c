@@ -105,6 +105,25 @@ static void kza_mark_globals(void) {}
  * not sleep until input comes. Set by the parts that start such work. */
 static int (*kza_busy_hook)(void) = NULL;
 
+/* Built with AddressSanitizer (KZA_CFLAGS): the collector looks for pointers on the real stack,
+ * so ASan's fake stack frames (detect_stack_use_after_return, on by default with newer Clang
+ * on Linux) would hide live objects from it. The program asks ASan not to make them; an
+ * ASAN_OPTIONS that says otherwise still wins. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define KZA_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define KZA_ASAN 1
+#endif
+#ifdef KZA_ASAN
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) {
+    return "detect_stack_use_after_return=0";
+}
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define KZA_NORETURN __attribute__((noreturn))
 #define KZA_NOINLINE __attribute__((noinline))

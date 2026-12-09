@@ -26,7 +26,8 @@ jobs:
         shell: bash
         run: clang --version || gcc --version || cc --version
       - run: cargo build --locked
-      - run: cargo test --locked
+      # Every test binary runs, even after one fails: a failure does not hide the others.
+      - run: cargo test --locked --no-fail-fast
       - name: Run examples
         shell: bash
         env:
@@ -51,7 +52,7 @@ jobs:
         env:
           KZA_CFLAGS: -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
           ASAN_OPTIONS: detect_leaks=0
-        run: cargo test --locked --test native --test x11 --test fuzz -- --skip cross
+        run: cargo test --locked --no-fail-fast --test native --test x11 --test fuzz -- --skip cross
       # A real X11 window (src/ui/x11.rs, the X11 part of kza_ui.c) on a virtual screen.
       - name: Real windows under Xvfb
         if: runner.os == 'Linux'

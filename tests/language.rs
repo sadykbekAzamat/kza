@@ -1370,7 +1370,8 @@ fn files_and_folders() {
 /// missing or not a PNG is a run-time error naming it; arguments are checked before running.
 #[test]
 fn picture_built_ins() {
-    let images = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/");
+    // Forward slashes: a Windows path's backslashes would be escapes in KZA text.
+    let images = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/images/").replace('\\', "/");
     assert_eq!(
         run(&format!(
             "тұрақты ж = \"{images}rgb8-big.png\"; жаз(сурет_ені(ж), сурет_биіктігі(ж), сурет_ені(\"{images}one.png\"));"
@@ -1382,7 +1383,7 @@ fn picture_built_ins() {
     let e = run_err("жаз(сурет_ені(\"жоқ.png\"));");
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.message, "сурет: 'жоқ.png' файлы оқылмады");
-    let this = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/language.rs");
+    let this = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/language.rs").replace('\\', "/");
     let e = run_err(&format!("жаз(сурет_биіктігі(\"{this}\"));"));
     assert_eq!(e.message, format!("сурет: '{this}' — PNG емес"));
     for (source, words) in [

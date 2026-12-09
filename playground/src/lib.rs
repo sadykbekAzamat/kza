@@ -58,18 +58,31 @@ extern "C" {
     fn kza_host_http_take(out: *mut u8);
     fn kza_host_files() -> usize;
     fn kza_host_files_take(out: *mut u8);
-    fn kza_host_file_save(path: *const u8, path_len: usize, data: *const u8, len: usize, present: u32);
-    fn kza_host_dialog(kind: *const u8, kind_len: usize, argument: *const u8, argument_len: usize)
-        -> usize;
+    fn kza_host_file_save(
+        path: *const u8,
+        path_len: usize,
+        data: *const u8,
+        len: usize,
+        present: u32,
+    );
+    fn kza_host_dialog(
+        kind: *const u8,
+        kind_len: usize,
+        argument: *const u8,
+        argument_len: usize,
+    ) -> usize;
     fn kza_host_dialog_take(out: *mut u8);
 }
 
 fn dialog(kind: &str, argument: &str) -> String {
     // SAFETY: the page reads both before returning, then writes exactly as many bytes as it
     // said.
-    let mut answer = vec![0u8; unsafe {
-        kza_host_dialog(kind.as_ptr(), kind.len(), argument.as_ptr(), argument.len())
-    }];
+    let mut answer = vec![
+        0u8;
+        unsafe {
+            kza_host_dialog(kind.as_ptr(), kind.len(), argument.as_ptr(), argument.len())
+        }
+    ];
     unsafe { kza_host_dialog_take(answer.as_mut_ptr()) };
     String::from_utf8_lossy(&answer).into_owned()
 }
