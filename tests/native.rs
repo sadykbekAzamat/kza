@@ -317,7 +317,7 @@ fn drawing_examples_behave_the_same_without_a_window() {
             // The system's answers come from KZA_SYSTEM below: the same frames everywhere.
             "examples/zhuie.kza",
             "3 жабу\n",
-            "Жүйе туралы: Ubuntu 24.04.1 LTS · 4 ядро\n",
+            "Жүйе туралы: терезе жабылды\n",
         ),
     ] {
         let path = root.join(file);

@@ -607,7 +607,8 @@ static void kza_sys_power(int64_t *level, bool *mains) {
         strcpy(names[count++], path);
     }
     closedir(d);
-    qsort(names, count, sizeof *names, kza_sys_by_name);
+    /* No supplies (a server, CI): names is NULL, which glibc's qsort must not get. */
+    if (count > 1) qsort(names, count, sizeof *names, kza_sys_by_name);
     for (i = 0; i < count; i++) {
         char *type = kza_sys_read(names[i], "type"), *capacity = kza_sys_read(names[i], "capacity");
         char *status = kza_sys_read(names[i], "status"), *online = kza_sys_read(names[i], "online");
