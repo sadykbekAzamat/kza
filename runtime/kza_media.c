@@ -1540,8 +1540,9 @@ static void kza_cmd_snd_close(void *device) {
      * moment): what aplay still has plays. */
     if (kza_time_ms() + 100 < d->ends) kill(d->pid, SIGKILL);
     pthread_join(d->thread, NULL);
-    for (waited = 0; waited < 2000 && waitpid(d->pid, NULL, WNOHANG) == 0; waited += 10) kza_cmd_nap(10);
-    if (waited >= 2000) {
+    /* Up to five seconds (aplay ends in a moment; a slow start under load takes longer). */
+    for (waited = 0; waited < 5000 && waitpid(d->pid, NULL, WNOHANG) == 0; waited += 10) kza_cmd_nap(10);
+    if (waited >= 5000) {
         kill(d->pid, SIGKILL);
         waitpid(d->pid, NULL, 0);
     }

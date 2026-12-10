@@ -225,7 +225,8 @@ impl Drop for Player {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        for _ in 0..200 {
+        // Up to five seconds (aplay ends in a moment; a slow start under load takes longer).
+        for _ in 0..500 {
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return;
             }
