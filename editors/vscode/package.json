@@ -1,8 +1,8 @@
 {
   "name": "kza-language",
   "displayName": "KZA Language",
-  "description": "KZA — an open-source programming language with Kazakh syntax: highlighting, snippets, errors while typing, completion, go to definition and formatting",
-  "version": "0.10.1",
+  "description": "KZA — an open-source programming language with Kazakh syntax: a ▷ button that runs programs, highlighting, snippets, errors while typing, completion, go to definition and formatting",
+  "version": "0.10.2",
   "publisher": "kz-beta",
   "author": "KZ Beta",
   "license": "MIT",
@@ -95,6 +95,70 @@
           "default": "kzrunb",
           "description": "The kzrunb program (a full path if it is not on the PATH)."
         }
+      }
+    },
+    "commands": [
+      {
+        "command": "kza.run",
+        "title": "Іске қосу / Run",
+        "category": "KZA",
+        "icon": "$(play)"
+      },
+      {
+        "command": "kza.build",
+        "title": "Құрастыру / Build",
+        "category": "KZA",
+        "icon": "$(package)"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "kza.run",
+          "when": "resourceLangId == kza",
+          "group": "navigation@0"
+        },
+        {
+          "command": "kza.build",
+          "when": "resourceLangId == kza",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "kza.run",
+          "when": "resourceLangId == kza",
+          "group": "navigation@0"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "kza.run",
+          "when": "resourceLangId == kza",
+          "group": "navigation@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "kza.run",
+          "when": "editorLangId == kza"
+        },
+        {
+          "command": "kza.build",
+          "when": "editorLangId == kza"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "kza.run",
+        "key": "f5",
+        "when": "editorLangId == kza && !inDebugMode"
+      }
+    ],
+    "configurationDefaults": {
+      "code-runner.executorMapByFileExtension": {
+        ".kza": "kzrunb run"
       }
     }
   }

@@ -24,6 +24,9 @@ open-source programming language with Kazakh syntax.
 
 ## Features
 
+- A **▷ button** that runs the program (`kzrunb run`) in a terminal, saving it first; in its
+  menu, **Build** makes an executable (`kzrunb build`). Also **F5**, the right-click menu and
+  the command palette (`KZA: Іске қосу / Run`). Nothing to set up.
 - With [`kzrunb`](https://github.com/sadykbekAzamat/kza#install) installed (the extension
   runs `kzrunb lsp`):
   - errors while you type, in Kazakh, with "did you mean" hints for misspelled names;
@@ -92,8 +95,10 @@ open-source programming language with Kazakh syntax.
 
 ## Running KZA programs
 
-This extension provides editor support only. To run programs, install the `kzrunb` command
-from the [KZA repository](https://github.com/sadykbekAzamat/kza#quick-start):
+Press **▷** (top right of a `.kza` file) or **F5**: the program runs in the **KZA** terminal,
+in its own folder, and a program that reads input (`оқы()`) reads it there. **Build** in the
+▷ menu makes an executable. Both need the `kzrunb` command from the
+[KZA repository](https://github.com/sadykbekAzamat/kza#quick-start); the same in a terminal:
 
 ```bash
 kzrunb run main.kza

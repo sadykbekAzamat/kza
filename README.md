@@ -354,15 +354,15 @@ second, is [`zhuie.kza`](examples/zhuie.kza); the reference is
 ## Editor support
 
 **VS Code:** the [KZA Language](https://marketplace.visualstudio.com/items?itemName=kz-beta.kza-language)
-extension ([`editors/vscode`](editors/vscode)) highlights `.kza` files and has snippets;
-with `kzrunb` installed it also shows errors while you type (with "did you mean"
+extension ([`editors/vscode`](editors/vscode)) highlights `.kza` files, has snippets and a ▷
+button (or F5) that runs the program; with `kzrunb` installed it also shows errors while you type (with "did you mean"
 hints), completes names, goes to definitions, explains keywords on hover and formats the
 file. To install from source:
 
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.10.1.vsix
+code --install-extension kza-language-0.10.2.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over

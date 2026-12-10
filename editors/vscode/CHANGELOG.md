@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.2
+
+- A ▷ button for `.kza` files: «Іске қосу / Run» runs the program (`kzrunb run`) in the KZA
+  terminal, in the program's folder, after saving it; «Құрастыру / Build» builds it
+  (`kzrunb build`). Also F5, the editor's and the explorer's menus and the command palette
+  (`KZA: Іске қосу`). Nothing to set up; the command line suits bash, zsh, PowerShell and cmd.
+  Without `kzrunb`, the button says where to get it.
+- With the Code Runner extension, its ▷ runs `.kza` files too (`kzrunb run`).
+
 ## 0.10.1
 
 - KZA 0.10.1: `класс` is highlighted as the word for a class (`класс Ит: Жануар`), and so is the

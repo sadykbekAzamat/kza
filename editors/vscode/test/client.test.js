@@ -11,6 +11,8 @@ const handlers = {};
 const providers = {};
 const published = new Map();
 const messages = [];
+const commands = {};
+const terminals = [];
 
 class Range {
   constructor(a, b, c, d) {
@@ -18,6 +20,7 @@ class Range {
   }
 }
 const Uri = { parse: (value) => ({ value, toString: () => value }) };
+const fileUri = (fsPath) => ({ fsPath, toString: () => `file://${fsPath}` });
 const vscode = {
   Range,
   Uri,
@@ -45,12 +48,28 @@ const vscode = {
       get: (key, fallback) => (key === 'server.path' ? vscode.workspace.serverPath : fallback),
     }),
     textDocuments: [],
+    openTextDocument: async (uri) => vscode.workspace.textDocuments.find((d) => d.uri === uri),
     onDidOpenTextDocument: (h) => ((handlers.open = h), { dispose() {} }),
     onDidChangeTextDocument: (h) => ((handlers.change = h), { dispose() {} }),
     onDidCloseTextDocument: (h) => ((handlers.close = h), { dispose() {} }),
   },
-  window: { showInformationMessage: (m) => (messages.push(m), Promise.resolve(undefined)) },
-  env: { openExternal() {} },
+  window: {
+    showInformationMessage: (m) => (messages.push(m), Promise.resolve(undefined)),
+    activeTextEditor: undefined,
+    createTerminal: (options) => {
+      const terminal = { options, sent: [], shown: false, disposed: false };
+      terminal.sendText = (text) => terminal.sent.push(text);
+      terminal.show = () => (terminal.shown = true);
+      terminal.dispose = () => (terminal.disposed = true);
+      terminals.push(terminal);
+      return terminal;
+    },
+    onDidCloseTerminal: () => ({ dispose() {} }),
+  },
+  commands: {
+    registerCommand: (name, run) => ((commands[name] = run), { dispose() {} }),
+  },
+  env: { openExternal() {}, shell: '/bin/zsh' },
 };
 
 const load = Module._load;
@@ -102,6 +121,55 @@ async function main() {
   const edits = await providers.format.provideDocumentFormattingEdits(document, { tabSize: 4, insertSpaces: true });
   assert.strictEqual(edits[0].newText, 'егер ақиқат {\n    жаз(1);\n}\n');
 
+  // ▷ runs the program in the KZA terminal, in its folder, after saving the KZA files.
+  const saved = [];
+  const program = {
+    uri: fileUri('/tmp/менің жобам/сәлем.kza'),
+    languageId: 'kza',
+    isDirty: true,
+    isUntitled: false,
+    save: async () => (saved.push('сәлем.kza'), true),
+  };
+  const notes = { uri: fileUri('/tmp/a.txt'), languageId: 'plaintext', isDirty: true, save: async () => saved.push('a.txt') };
+  vscode.workspace.textDocuments = [program, notes];
+  vscode.window.activeTextEditor = { document: program };
+  await commands['kza.run']();
+  assert.deepStrictEqual(saved, ['сәлем.kza']);
+  assert.strictEqual(terminals.length, 1);
+  assert.deepStrictEqual(terminals[0].options, { name: 'KZA', cwd: '/tmp/менің жобам' });
+  assert.ok(terminals[0].shown);
+  assert.deepStrictEqual(terminals[0].sent, [`${vscode.workspace.serverPath} run сәлем.kza`]);
+  // Again, from the explorer's menu, as a build: the last terminal goes, a new one is used.
+  vscode.window.activeTextEditor = undefined;
+  await commands['kza.build'](program.uri);
+  assert.ok(terminals[0].disposed);
+  assert.deepStrictEqual(terminals[1].sent, [`${vscode.workspace.serverPath} build сәлем.kza`]);
+  // Not a KZA file: a message, no terminal.
+  vscode.window.activeTextEditor = { document: notes };
+  await commands['kza.run']();
+  assert.strictEqual(terminals.length, 2);
+  assert.match(messages.pop(), /\.kza файлын ашыңыз/);
+  // Every shell gets a line it understands.
+  assert.strictEqual(extension.shellKind('C:\\Windows\\System32\\cmd.exe', 'win32'), 'cmd');
+  assert.strictEqual(extension.shellKind('C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'win32'), 'powershell');
+  assert.strictEqual(extension.shellKind('', 'win32'), 'powershell');
+  assert.strictEqual(extension.shellKind('/bin/bash', 'linux'), 'posix');
+  assert.strictEqual(
+    extension.commandLine('/Users/a b/kzrunb', 'run', "it's мен.kza", 'posix'),
+    "'/Users/a b/kzrunb' run 'it'\\''s мен.kza'",
+  );
+  assert.strictEqual(
+    extension.commandLine('C:\\Program Files\\kza\\kzrunb.exe', 'run', "it's.kza", 'powershell'),
+    "& 'C:\\Program Files\\kza\\kzrunb.exe' run 'it''s.kza'",
+  );
+  assert.strictEqual(
+    extension.commandLine('C:\\Program Files\\kza\\kzrunb.exe', 'build', 'a b.kza', 'cmd'),
+    '"C:\\Program Files\\kza\\kzrunb.exe" build "a b.kza"',
+  );
+  assert.strictEqual(extension.commandLine('kzrunb', 'run', 'сәлем.kza', 'powershell'), 'kzrunb run сәлем.kza');
+  assert.strictEqual(extension.commandLine('C:\\kza\\kzrunb.exe', 'run', 'а.kza', 'cmd'), 'C:\\kza\\kzrunb.exe run а.kza');
+  assert.strictEqual(extension.commandLine('kzrunb', 'run', 'a\\b.kza', 'posix'), "kzrunb run 'a\\b.kza'");
+
   await extension.deactivate();
 
   // Without kzrunb: a message, and no failure.
@@ -110,6 +178,11 @@ async function main() {
   await require('../extension.js').activate({ subscriptions: [] });
   await wait(() => messages.length === 1);
   assert.match(messages[0], /табылмады/);
+  // ▷ then says the same instead of typing a command that cannot run.
+  vscode.window.activeTextEditor = { document: program };
+  await commands['kza.run']();
+  assert.strictEqual(terminals.length, 2);
+  assert.match(messages[1], /табылмады/);
   console.log('extension client: ok');
 }
 
