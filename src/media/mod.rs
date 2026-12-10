@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::ui::image::Image;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod commands;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -29,6 +31,55 @@ use linux as platform;
 use macos as platform;
 #[cfg(windows)]
 use windows as platform;
+
+/// The microphone and speakers: the system's, or (Linux without `libasound`,
+/// `KZA_SOUND_COMMANDS`) `arecord` and `aplay` (`commands.rs`).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod audio {
+    use super::sound::{Recorded, Sound};
+    use super::{commands, platform};
+    use std::sync::Arc;
+
+    pub enum Recorder {
+        System(platform::Recorder),
+        Commands(commands::Recorder),
+    }
+
+    impl Recorder {
+        pub fn pull(&self) {
+            match self {
+                Recorder::System(recorder) => recorder.pull(),
+                Recorder::Commands(recorder) => recorder.pull(),
+            }
+        }
+    }
+
+    pub fn record(recorded: Arc<Recorded>) -> Result<Recorder, String> {
+        if commands::wanted() {
+            commands::record(recorded).map(Recorder::Commands)
+        } else {
+            platform::record(recorded).map(Recorder::System)
+        }
+    }
+
+    // Kept only to be dropped: that stops the sound.
+    #[allow(dead_code)]
+    pub enum Player {
+        System(platform::Player),
+        Commands(commands::Player),
+    }
+
+    pub fn play(sound: Sound) -> Result<Player, String> {
+        if commands::wanted() {
+            commands::play(sound).map(Player::Commands)
+        } else {
+            platform::play(sound).map(Player::System)
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use platform as audio;
 
 /// The playground's page (31.6): its cameras, microphone and speakers, which the worker
 /// reaches ([`set_media_host`]); elsewhere none.

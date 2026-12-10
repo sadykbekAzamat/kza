@@ -3,7 +3,7 @@
 //! RGB (BT.601). The same as the Linux part of `runtime/kza_media.c`. The structures are
 //! byte arrays with the kernel's offsets for 64-bit systems (x86_64, aarch64).
 
-use std::ffi::{c_int, c_ulong, c_void, CString};
+use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use super::{Frame, Shared, FAILED, NO_PERMISSION};
 
 extern "C" {
     #[link_name = "open"]
-    fn open_file(path: *const i8, flags: c_int, ...) -> c_int;
+    fn open_file(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn mmap(
@@ -325,13 +325,13 @@ impl Drop for Device {
 // ------------------------------------------------------------------ sound: ALSA
 
 extern "C" {
-    fn dlopen(path: *const i8, mode: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, name: *const i8) -> *mut c_void;
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
 /// ALSA's functions (`libasound.so.2`, through `dlopen`: nothing to link).
 struct Alsa {
-    open: unsafe extern "C" fn(*mut *mut c_void, *const i8, c_int, c_int) -> c_int,
+    open: unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int,
     set_params: unsafe extern "C" fn(*mut c_void, c_int, c_int, u32, u32, c_int, u32) -> c_int,
     readi: unsafe extern "C" fn(*mut c_void, *mut c_void, c_ulong) -> isize,
     writei: unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> isize,
@@ -377,6 +377,11 @@ fn alsa() -> Option<&'static Alsa> {
         })
     })
     .as_ref()
+}
+
+/// `libasound` can be loaded (not in a static musl `kzrunb`): else `commands.rs`.
+pub fn has_alsa() -> bool {
+    alsa().is_some()
 }
 
 struct Pcm(*mut c_void);

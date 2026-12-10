@@ -3997,6 +3997,178 @@ fn camera_example_behaves_the_same_compiled() {
     }
 }
 
+/// Runs a command, killed (and the test failed) if it is not done in 20 seconds: a sound
+/// that does not stop must not hang the tests.
+#[cfg(unix)]
+fn outcome_in_time(command: &mut Command) -> Outcome {
+    use std::process::Stdio;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("still running after 20 s: {command:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    Outcome {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
+}
+
+/// Sound through `arecord` and `aplay` (`media/commands.rs`; Linux without `libasound`: the
+/// static `kzrunb`, `--target linux`), taken with `KZA_SOUND_COMMANDS=1` — on macOS too —
+/// and stand-ins first on `PATH`: no real microphone or speaker, the stand-ins only print and
+/// copy bytes. A recording (the stand-in's samples, its arguments), playing it (the bytes
+/// `aplay` got), the errors `arecord` tells, no alsa-utils at all, and stopping a sound whose
+/// player does not read — the same in `kzrunb run` and the compiled program.
+#[cfg(unix)]
+#[test]
+fn sound_through_commands_behaves_the_same_compiled() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = work_dir().join("sound-commands");
+    let _ = fs::remove_dir_all(&dir);
+    let script = |folder: &str, name: &str, text: &str| {
+        let bin = dir.join(folder);
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // 4410 samples, ±12000 by turns of 21: the same level in any piece read.
+    let raw: Vec<u8> = (0..4410)
+        .flat_map(|i: i32| (if i / 21 % 2 == 0 { 12000i16 } else { -12000 }).to_le_bytes())
+        .collect();
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("bin/samples.raw"), &raw).unwrap();
+    script(
+        "bin",
+        "arecord",
+        "#!/bin/sh\necho \"arecord $*\" >> \"$KZA_TEST_LOG\"\ncat \"$(dirname \"$0\")/samples.raw\"\nexec sleep 30\n",
+    );
+    script(
+        "bin",
+        "aplay",
+        "#!/bin/sh\necho \"aplay $*\" >> \"$KZA_TEST_LOG\"\nexec cat >> \"$KZA_TEST_PLAYED\"\n",
+    );
+    script(
+        "denied",
+        "arecord",
+        "#!/bin/sh\necho 'arecord: main:831: audio open error: Permission denied' >&2\nexit 1\n",
+    );
+    script(
+        "none",
+        "arecord",
+        "#!/bin/sh\necho 'arecord: main:831: audio open error: No such file or directory' >&2\nexit 1\n",
+    );
+    script("slow", "aplay", "#!/bin/sh\nexec sleep 30\n");
+    fs::create_dir_all(dir.join("empty")).unwrap();
+    // Two seconds of silence: a sound that is still playing when it is stopped.
+    let mut long = Vec::new();
+    let data = 2 * 44_100 * 2u32;
+    for part in [&b"RIFF"[..], &(36 + data).to_le_bytes(), b"WAVEfmt "] {
+        long.extend_from_slice(part);
+    }
+    for value in [16u32, 1 | 1 << 16, 44_100, 88_200, 2 | 16 << 16] {
+        long.extend_from_slice(&value.to_le_bytes());
+    }
+    long.extend_from_slice(b"data");
+    long.extend_from_slice(&data.to_le_bytes());
+    long.resize(44 + data as usize, 0);
+    fs::write(dir.join("long.wav"), &long).unwrap();
+
+    let d = dir.display().to_string();
+    let programs = [
+        (
+            "record",
+            "bin",
+            format!(
+                "микрофон_жазу(\"{d}/дауыс.wav\");\nайнымалы н = 0;\nәзірге дыбыс_деңгейі() == 0 және н < 300 {{\n    күт(50);\n    н = н + 1;\n}}\nжаз(жазып_жатыр_ма(), дыбыс_деңгейі());\nжазуды_тоқтат();\nжаз(файл_өлшемі(\"{d}/дауыс.wav\"));\nдыбыс_ойнат(\"{d}/дауыс.wav\");\n"
+            ),
+        ),
+        (
+            "denied",
+            "denied",
+            format!("байқа {{ микрофон_жазу(\"{d}/а.wav\"); }} ұста (қ) {{ жаз(қ); }}\n"),
+        ),
+        (
+            "none",
+            "none",
+            format!("байқа {{ микрофон_жазу(\"{d}/а.wav\"); }} ұста (қ) {{ жаз(қ); }}\n"),
+        ),
+        (
+            "missing",
+            "empty",
+            format!("байқа {{ микрофон_жазу(\"{d}/а.wav\"); }} ұста (қ) {{ жаз(қ); }}\nбайқа {{ дыбыс_ойнат(\"{d}/long.wav\"); }} ұста (қ) {{ жаз(қ); }}\n"),
+        ),
+        (
+            "stop",
+            "slow",
+            format!("дыбыс_ойнат(\"{d}/long.wav\");\nкүт(100);\nдыбысты_тоқтат();\nжаз(\"тоқтады\");\n"),
+        ),
+    ];
+    let system_path = env::var("PATH").unwrap_or_default();
+    for (name, bin, program) in programs {
+        let path = dir.join(format!("{name}.kza"));
+        fs::write(&path, program).unwrap();
+        // Only the stand-ins (and sh, cat, sleep): no folder of the system's sound programs.
+        let search = if bin == "empty" {
+            dir.join(bin).display().to_string()
+        } else {
+            format!("{}:/bin:/usr/bin", dir.join(bin).display())
+        };
+        let _ = &system_path;
+        let run = |command: &mut Command, way: &str| {
+            let log = dir.join(format!("{name}-{way}.log"));
+            let played = dir.join(format!("{name}-{way}.played"));
+            let out = outcome_in_time(
+                command
+                    .env("KZA_SOUND_COMMANDS", "1")
+                    .env("PATH", &search)
+                    .env("KZA_TEST_LOG", &log)
+                    .env("KZA_TEST_PLAYED", &played)
+                    .env_remove("KZA_MIC_FAKE")
+                    .env_remove("KZA_UI_HEADLESS"),
+            );
+            let log = fs::read_to_string(&log).unwrap_or_default();
+            let played = fs::read(&played).unwrap_or_default();
+            (out, log, played)
+        };
+        let interpreted = run(kzrunb().arg("run").arg(&path), "run");
+        let expected = match name {
+            "record" => "ақиқат 36\n8864\n",
+            "denied" => "микрофонға рұқсат берілмеді\n",
+            "none" => "микрофон жоқ\n",
+            "missing" => "дыбыс үшін alsa-utils (arecord, aplay) орнату керек\nдыбыс үшін alsa-utils (arecord, aplay) орнату керек\n",
+            _ => "тоқтады\n",
+        };
+        assert_eq!(
+            interpreted.0.stdout, expected,
+            "{name}: {}",
+            interpreted.0.stderr
+        );
+        if name == "record" {
+            assert_eq!(
+                interpreted.1,
+                "arecord -q -t raw -f S16_LE -c 1 -r 44100\naplay -q -t raw -f S16_LE -c 1 -r 44100\n"
+            );
+            assert_eq!(interpreted.2, raw, "aplay got the recording");
+            assert_eq!(fs::read(dir.join("дауыс.wav")).unwrap()[44..], raw[..]);
+        }
+        if let Some(exe) = build(&path, &format!("sound-commands-{name}")) {
+            let compiled = run(&mut native(&exe), "exe");
+            assert_eq!(compiled, interpreted, "{name}");
+        }
+    }
+}
+
 /// A real microphone and speakers, by hand only (`KZA_MIC_REAL=1 cargo test --test native
 /// real_microphone`): records two seconds (say something), shows the level, plays the
 /// recording back — `kzrunb run` and the compiled program.

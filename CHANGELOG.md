@@ -31,6 +31,10 @@ sound back — on macOS, Windows, Linux and in the playground.
   `жазуды_тоқтат()`, `жазып_жатыр_ма()`, `дыбыс_деңгейі()` (0–100), `дыбыс_ойнат(жол)`,
   `дыбысты_тоқтат()` — AudioQueue, winmm, ALSA, an `AudioWorklet` in the playground. A program
   that ends while recording still writes its file; a sound plays to its end.
+- **Linux without `libasound`:** the static `kzrunb` of the release archives and programs built
+  with `--target linux` (musl cannot `dlopen`) record and play sound through `arecord` and
+  `aplay` (alsa-utils); neither installed is `дыбыс үшін alsa-utils (arecord, aplay) орнату
+  керек`. `KZA_SOUND_COMMANDS=1` takes this way anywhere.
 - **Video:** `бейне_жазу(камера, жол)` records the camera, with the microphone's sound, into a
   QuickTime `.mov` (Motion JPEG 4:2:0 + PCM) — KZA's own encoder, the same bytes everywhere;
   QuickTime and VLC open it.

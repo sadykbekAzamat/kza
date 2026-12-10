@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::platform;
+use super::audio;
 
 pub const NO_MICROPHONE: &str = "микрофон жоқ";
 pub const MIC_NO_PERMISSION: &str = "микрофонға рұқсат берілмеді";
@@ -28,6 +28,8 @@ pub const NOT_WAV: &str = "\" — WAV емес";
 /// After `"<path>`.
 pub const WAV_KIND: &str = "\" — бұл WAV ойнатылмайды: тек PCM, 8 не 16 бит, 1 не 2 арна";
 pub const PLAY_FAILED: &str = "дыбыс ойнатылмады";
+/// Linux without `libasound` (`media/commands.rs`): neither `arecord` nor `aplay` is there.
+pub const NO_SOUND_TOOLS: &str = "дыбыс үшін alsa-utils (arecord, aplay) орнату керек";
 pub const FAKE_BAD: &str = "KZA_MIC_FAKE: 16 биттік бір арналы WAV файлы керек";
 /// Samples a second.
 pub const RATE: u32 = 44_100;
@@ -160,7 +162,7 @@ enum Source {
         sound: Rc<Vec<i16>>,
         from: u64,
     },
-    Real(platform::Recorder, Arc<Recorded>),
+    Real(audio::Recorder, Arc<Recorded>),
 }
 
 /// A recording: sound (none: a video without a microphone), and a video.
@@ -239,7 +241,7 @@ impl Video {
 
 /// A sound that plays, and when it ends.
 struct Playing {
-    _player: Option<platform::Player>,
+    _player: Option<audio::Player>,
     /// When it ends (ms, as `уақыт()`).
     ends: i64,
 }
@@ -291,7 +293,7 @@ fn microphone() -> Result<Source, String> {
             None if env_set("KZA_UI_HEADLESS") => return Err(NO_MICROPHONE.into()),
             None => {
                 let recorded = Arc::new(Recorded::default());
-                Source::Real(platform::record(recorded.clone())?, recorded)
+                Source::Real(audio::record(recorded.clone())?, recorded)
             }
         },
     )
@@ -475,7 +477,7 @@ pub fn play(path: &str) -> Result<(), String> {
     let player = if silent() {
         None
     } else {
-        Some(platform::play(sound)?)
+        Some(audio::play(sound)?)
     };
     PLAYING.with(|p| {
         *p.borrow_mut() = Some(Playing {

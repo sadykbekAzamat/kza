@@ -71,6 +71,15 @@ Names are preliminary (`PLAN.md`).
 - Linux: ALSA through `dlopen("libasound.so.2")` — `default`, `snd_pcm_set_params` (resampling
   allowed, 100 ms latency), `snd_pcm_readi` 50 ms at a time on a thread / `snd_pcm_writei` on
   another; `-ENOENT`/`-ENODEV` is `микрофон жоқ`, `-EACCES`/`-EPERM` the permission error;
+- Linux without `libasound` — and the static `kzrunb` of the release archives and programs
+  built with `--target linux` (musl, where `dlopen` loads nothing): alsa-utils' programs
+  (`media/commands.rs`, the same in C). `arecord -q -t raw -f S16_LE -c 1 -r 44100` writes the
+  samples to a pipe read on a thread; the start waits up to five seconds for the first ones,
+  and an `arecord` that ends at once tells why (`Permission denied`, `No such file` …).
+  `aplay -q -t raw` in the sound's own format reads it from a pipe; stopped early it is ended
+  at once, at its end it plays what it still has. Neither installed:
+  `дыбыс үшін alsa-utils (arecord, aplay) орнату керек`. They go through the default device,
+  so PipeWire and PulseAudio too;
 - the stand-in hears its file from the start for each recording; sound plays silently with it
   or without a window, `KZA_UI_TRACE` prints `дыбыс <жол> <мс>`;
 - `kzrunb build --app` adds `NSMicrophoneUsageDescription` to a recording program's
@@ -153,7 +162,7 @@ never touches a camera loads nothing.
 |---|---|---|
 | macOS | AVFoundation through the Objective-C runtime: `AVCaptureSession`, `AVCaptureDeviceInput`, `AVCaptureVideoDataOutput` (BGRA) with a delegate class made at run time; `AVCaptureDeviceDiscoverySession` for the names | AudioToolbox: `AudioQueueNewInput` / `AudioQueueNewOutput` |
 | Windows | Media Foundation by COM vtables: `MFEnumDeviceSources`, `IMFSourceReader` giving RGB32 (`MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING`) on a thread of its own | winmm: `waveIn*` / `waveOut*` |
-| Linux | V4L2: `ioctl` on `/dev/video*`, no library; YUYV 640×480 by `mmap` buffers, turned into BGRA | ALSA through `dlopen("libasound.so.2")`: `snd_pcm_open`, `snd_pcm_set_params`, `snd_pcm_readi` / `snd_pcm_writei` on a thread (ALSA reaches PipeWire and PulseAudio too; `arecord` is not always installed) |
+| Linux | V4L2: `ioctl` on `/dev/video*`, no library; YUYV 640×480 by `mmap` buffers, turned into BGRA | ALSA through `dlopen("libasound.so.2")`: `snd_pcm_open`, `snd_pcm_set_params`, `snd_pcm_readi` / `snd_pcm_writei` on a thread (ALSA reaches PipeWire and PulseAudio too); without it (static musl `kzrunb`, `--target linux`) `arecord` / `aplay` |
 | Playground (**done in 31.6**) | `getUserMedia` in the page; the newest frame goes to the worker through a `SharedArrayBuffer` | an `AudioWorklet` sends samples the same way; the page plays sound with an `AudioContext` |
 
 **Checked in 31.1 with short prototypes** (nothing turned on): on this Mac, AVFoundation's
@@ -184,6 +193,9 @@ user's own devices.
   when it ends): 735 samples (1/60 s) at each of the program's frames and 44.1 a millisecond of
   `күт(мс)` — so a recording is the same bytes both ways. With it, or without a window
   (`KZA_UI_HEADLESS`), `дыбыс_ойнат` plays nothing and only `KZA_UI_TRACE` tells.
+- `KZA_SOUND_COMMANDS=1`: sound through `arecord` / `aplay` even where the system's library is
+  there, on macOS too. The tests put stand-ins first on `PATH` (samples from a file, the bytes
+  `aplay` gets kept, the errors `arecord` writes, none at all, a player that does not read).
 - The files are compared byte for byte (interpreter = `.exe`); the PNG encoder is checked by
   reading back with KZA's own decoder, the JPEG and MOV writers by their structure, both
   fuzzed.

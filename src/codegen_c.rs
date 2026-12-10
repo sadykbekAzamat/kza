@@ -440,6 +440,7 @@ fn media_runtime() -> String {
         ("KZA_MSG_SND_NOT_WAV", media::sound::NOT_WAV),
         ("KZA_MSG_SND_WAV_KIND", media::sound::WAV_KIND),
         ("KZA_MSG_SND_FAILED", media::sound::PLAY_FAILED),
+        ("KZA_MSG_SND_TOOLS", media::sound::NO_SOUND_TOOLS),
         ("KZA_MSG_SND_FAKE_BAD", media::sound::FAKE_BAD),
     ] {
         writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();

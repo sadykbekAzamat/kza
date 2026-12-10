@@ -836,7 +836,7 @@ static void kza_aq_played(void *user, void *queue, kza_aq_buffer *buffer) {
     (void)user, (void)queue, (void)buffer;
 }
 
-static const char *kza_mic_open(kza_recorded *r, void **out) {
+static const char *kza_sys_mic_open(kza_recorded *r, void **out) {
     void *pool;
     long status;
     size_t count;
@@ -875,7 +875,7 @@ static const char *kza_mic_open(kza_recorded *r, void **out) {
     return NULL;
 }
 
-static void kza_mic_close(void *device) {
+static void kza_sys_mic_close(void *device) {
     kza_mic_device *d = (kza_mic_device *)device;
     d->running = 0;
     kza_aq.stop(d->queue, 1); /* the buffers come back: the last samples are in */
@@ -883,7 +883,7 @@ static void kza_mic_close(void *device) {
     free(d);
 }
 
-static const char *kza_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+static const char *kza_sys_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
     void *queue = NULL;
     kza_aq_buffer *b = NULL;
     kza_asbd desc;
@@ -906,7 +906,7 @@ static const char *kza_snd_open(int channels, int rate, int bits, const unsigned
     return NULL;
 }
 
-static void kza_snd_close(void *device) {
+static void kza_sys_snd_close(void *device) {
     kza_aq.stop(device, 1);
     kza_aq.dispose(device, 1);
 }
@@ -1020,7 +1020,7 @@ static DWORD WINAPI kza_wm_listen(void *arg) {
     return 0;
 }
 
-static const char *kza_mic_open(kza_recorded *r, void **out) {
+static const char *kza_sys_mic_open(kza_recorded *r, void **out) {
     kza_mic_device *d;
     kza_wave_format f;
     int i;
@@ -1053,7 +1053,7 @@ static const char *kza_mic_open(kza_recorded *r, void **out) {
     return NULL;
 }
 
-static void kza_mic_close(void *device) {
+static void kza_sys_mic_close(void *device) {
     kza_mic_device *d = (kza_mic_device *)device;
     d->stop = 1;
     WaitForSingleObject(d->thread, INFINITE);
@@ -1067,7 +1067,7 @@ typedef struct {
     unsigned char *data;
 } kza_snd_device;
 
-static const char *kza_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+static const char *kza_sys_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
     kza_snd_device *d;
     kza_wave_format f;
     if (!kza_wm_load()) return KZA_MSG_SND_FAILED;
@@ -1095,7 +1095,7 @@ static const char *kza_snd_open(int channels, int rate, int bits, const unsigned
     return NULL;
 }
 
-static void kza_snd_close(void *device) {
+static void kza_sys_snd_close(void *device) {
     kza_snd_device *d = (kza_snd_device *)device;
     kza_wm.out_reset(d->h);
     kza_wm.out_unprepare(d->h, &d->header, sizeof(kza_wave_header));
@@ -1157,7 +1157,7 @@ static void *kza_alsa_listen(void *arg) {
     return NULL;
 }
 
-static const char *kza_mic_open(kza_recorded *r, void **out) {
+static const char *kza_sys_mic_open(kza_recorded *r, void **out) {
     kza_mic_device *d;
     int opened;
     if (!kza_alsa_load()) return KZA_MSG_MIC_NONE;
@@ -1181,7 +1181,7 @@ static const char *kza_mic_open(kza_recorded *r, void **out) {
     return NULL;
 }
 
-static void kza_mic_close(void *device) {
+static void kza_sys_mic_close(void *device) {
     kza_mic_device *d = (kza_mic_device *)device;
     d->stop = 1;
     pthread_join(d->thread, NULL);
@@ -1211,7 +1211,7 @@ static void *kza_alsa_play(void *arg) {
     return NULL;
 }
 
-static const char *kza_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+static const char *kza_sys_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
     kza_snd_device *d;
     if (!kza_alsa_load()) return KZA_MSG_SND_FAILED;
     d = (kza_snd_device *)calloc(1, sizeof *d);
@@ -1240,7 +1240,7 @@ static const char *kza_snd_open(int channels, int rate, int bits, const unsigned
     return NULL;
 }
 
-static void kza_snd_close(void *device) {
+static void kza_sys_snd_close(void *device) {
     kza_snd_device *d = (kza_snd_device *)device;
     d->stop = 1;
     pthread_join(d->thread, NULL);
@@ -1249,24 +1249,369 @@ static void kza_snd_close(void *device) {
 }
 
 #else
-static const char *kza_mic_open(kza_recorded *r, void **out) {
+static const char *kza_sys_mic_open(kza_recorded *r, void **out) {
     (void)r, (void)out;
     return KZA_MSG_MIC_NONE;
 }
 
-static void kza_mic_close(void *device) {
+static void kza_sys_mic_close(void *device) {
     (void)device;
 }
 
-static const char *kza_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+static const char *kza_sys_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
     (void)channels, (void)rate, (void)bits, (void)data, (void)len, (void)out;
     return KZA_MSG_SND_FAILED;
 }
 
-static void kza_snd_close(void *device) {
+static void kza_sys_snd_close(void *device) {
     (void)device;
 }
 #endif
+
+/* ------------------------------------------------------------ sound: arecord and aplay */
+/* media::commands: when the system's library cannot be reached (Linux without libasound: a
+ * static musl program, `--target linux`), or KZA_SOUND_COMMANDS asks for it (tests, with
+ * stand-in arecord and aplay first on PATH), sound goes through alsa-utils' programs. */
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static int kza_snd_commands(void) {
+    const char *v = getenv("KZA_SOUND_COMMANDS");
+    if (v && *v) return 1;
+#if defined(__linux__)
+    return !kza_alsa_load();
+#else
+    return 0;
+#endif
+}
+
+/* A pause that is not the program's (kza_sleep_ms counts into its clock). */
+static void kza_cmd_nap(long ms) {
+    struct timespec t;
+    t.tv_sec = ms / 1000;
+    t.tv_nsec = ms % 1000 * 1000000L;
+    nanosleep(&t, NULL);
+}
+
+/* A pipe whose ends other programs do not get. */
+static int kza_cmd_pipe(int ends[2]) {
+    if (pipe(ends) != 0) return -1;
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+}
+
+/* Starts a program found on PATH with its input, output and errors on these descriptors (-1:
+ * /dev/null): its process, or -1 with errno (ENOENT: there is no such program). */
+static pid_t kza_cmd_spawn(char *const argv[], int in, int out, int err) {
+    posix_spawn_file_actions_t actions;
+    pid_t pid;
+    int failed;
+    posix_spawn_file_actions_init(&actions);
+    if (in >= 0) posix_spawn_file_actions_adddup2(&actions, in, 0);
+    else posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    if (out >= 0) posix_spawn_file_actions_adddup2(&actions, out, 1);
+    else posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    if (err >= 0) posix_spawn_file_actions_adddup2(&actions, err, 2);
+    else posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    failed = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (failed) {
+        errno = failed;
+        return -1;
+    }
+    return pid;
+}
+
+typedef struct {
+    pid_t pid;
+    int out, err;
+    kza_recorded *recorded;
+    volatile int began; /* 1 samples came, 2 it ended without */
+    char said[512];     /* what it wrote as errors: the first bytes */
+    size_t said_len;
+    pthread_t thread, errors;
+} kza_cmd_mic;
+
+static void *kza_cmd_listen(void *arg) {
+    kza_cmd_mic *d = (kza_cmd_mic *)arg;
+    unsigned char bytes[4410];
+    int16_t samples[2206];
+    int odd = -1;
+    for (;;) {
+        ssize_t got = read(d->out, bytes, sizeof bytes);
+        size_t i = 0, n = 0;
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        d->began = 1;
+        if (odd >= 0) {
+            samples[n++] = (int16_t)(uint16_t)(odd | bytes[0] << 8);
+            odd = -1;
+            i = 1;
+        }
+        for (; i + 1 < (size_t)got; i += 2) samples[n++] = (int16_t)(uint16_t)(bytes[i] | bytes[i + 1] << 8);
+        if (i < (size_t)got) odd = bytes[i];
+        if (n) kza_recorded_push(d->recorded, samples, n);
+    }
+    if (!d->began) d->began = 2;
+    return NULL;
+}
+
+/* Its errors are read as they come, so that the pipe never fills. */
+static void *kza_cmd_errors(void *arg) {
+    kza_cmd_mic *d = (kza_cmd_mic *)arg;
+    char buffer[256];
+    for (;;) {
+        ssize_t got = read(d->err, buffer, sizeof buffer);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        if (d->said_len + (size_t)got < sizeof d->said) {
+            memcpy(d->said + d->said_len, buffer, (size_t)got);
+            d->said_len += (size_t)got;
+        }
+    }
+    return NULL;
+}
+
+/* commands::record: arecord on the default capture device, 16-bit mono at 44 100 Hz. */
+static const char *kza_cmd_mic_open(kza_recorded *r, void **out) {
+    char *argv[] = {"arecord", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "44100", NULL};
+    kza_cmd_mic *d;
+    int o[2], e[2], waited, status = 0, missing;
+    if (kza_cmd_pipe(o) != 0) return KZA_MSG_MIC_FAILED;
+    if (kza_cmd_pipe(e) != 0) {
+        close(o[0]);
+        close(o[1]);
+        return KZA_MSG_MIC_FAILED;
+    }
+    d = (kza_cmd_mic *)calloc(1, sizeof *d);
+    if (!d) abort();
+    d->recorded = r;
+    d->out = o[0];
+    d->err = e[0];
+    d->pid = kza_cmd_spawn(argv, -1, o[1], e[1]);
+    missing = d->pid < 0 && errno == ENOENT;
+    close(o[1]);
+    close(e[1]);
+    if (d->pid < 0) {
+        close(d->out);
+        close(d->err);
+        free(d);
+        return missing ? KZA_MSG_SND_TOOLS : KZA_MSG_MIC_FAILED;
+    }
+    if (pthread_create(&d->thread, NULL, kza_cmd_listen, d) != 0) {
+        kill(d->pid, SIGKILL);
+        waitpid(d->pid, NULL, 0);
+        close(d->out);
+        close(d->err);
+        free(d);
+        return KZA_MSG_MIC_FAILED;
+    }
+    if (pthread_create(&d->errors, NULL, kza_cmd_errors, d) != 0) {
+        kill(d->pid, SIGKILL);
+        waitpid(d->pid, NULL, 0);
+        pthread_join(d->thread, NULL);
+        close(d->out);
+        close(d->err);
+        free(d);
+        return KZA_MSG_MIC_FAILED;
+    }
+    /* Up to five seconds for the first samples (arecord gives them in a moment), or for the
+     * program to end: an error. */
+    for (waited = 0; waited < 5000 && !d->began; waited += 10) kza_cmd_nap(10);
+    if (d->began == 2) {
+        const char *why;
+        waitpid(d->pid, &status, 0);
+        pthread_join(d->thread, NULL);
+        pthread_join(d->errors, NULL);
+        d->said[d->said_len] = '\0';
+        why = WIFEXITED(status) && WEXITSTATUS(status) == 127 ? KZA_MSG_SND_TOOLS
+              : strstr(d->said, "Permission denied") || strstr(d->said, "Operation not permitted")
+                  ? KZA_MSG_MIC_NO_PERMISSION
+              : strstr(d->said, "No such file") || strstr(d->said, "No such device") || strstr(d->said, "no soundcards") ||
+                      strstr(d->said, "Unknown PCM")
+                  ? KZA_MSG_MIC_NONE
+                  : KZA_MSG_MIC_FAILED;
+        close(d->out);
+        close(d->err);
+        free(d);
+        return why;
+    }
+    *out = d;
+    return NULL;
+}
+
+static void kza_cmd_mic_close(void *device) {
+    kza_cmd_mic *d = (kza_cmd_mic *)device;
+    kill(d->pid, SIGKILL);
+    waitpid(d->pid, NULL, 0);
+    /* The pipes end: the threads read what is left (the last samples are in) and stop. */
+    pthread_join(d->thread, NULL);
+    pthread_join(d->errors, NULL);
+    close(d->out);
+    close(d->err);
+    free(d);
+}
+
+typedef struct {
+    pid_t pid;
+    int in;
+    unsigned char *data;
+    size_t len;
+    int64_t ends; /* when it ends (ms, as kza_time_ms) */
+    volatile int stop;
+    pthread_t thread;
+} kza_cmd_snd;
+
+static void *kza_cmd_feed(void *arg) {
+    kza_cmd_snd *d = (kza_cmd_snd *)arg;
+    size_t at = 0;
+    sigset_t pipe_signal;
+    /* aplay ended early: write fails (EPIPE) instead of SIGPIPE ending the program. */
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_signal, NULL);
+    while (at < d->len && !d->stop) {
+        size_t n = d->len - at < 4410 ? d->len - at : 4410;
+        ssize_t wrote = write(d->in, d->data + at, n);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) break;
+        at += (size_t)wrote;
+    }
+    close(d->in); /* aplay plays what it still has and ends */
+    return NULL;
+}
+
+/* commands::play: aplay in the sound's own format. */
+static const char *kza_cmd_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+    char c[16], r[16];
+    char *argv[] = {"aplay", "-q", "-t", "raw", "-f", bits == 16 ? "S16_LE" : "U8", "-c", c, "-r", r, NULL};
+    kza_cmd_snd *d;
+    int p[2], missing;
+    uint64_t frame = (uint64_t)(channels * bits / 8);
+    /* Before aplay starts (that can take a while): no later than the program's own end. */
+    int64_t ends = kza_time_ms() + (int64_t)((uint64_t)len / (frame ? frame : 1) * 1000 / (uint64_t)rate);
+    snprintf(c, sizeof c, "%d", channels);
+    snprintf(r, sizeof r, "%d", rate);
+    if (kza_cmd_pipe(p) != 0) return KZA_MSG_SND_FAILED;
+#ifdef F_SETNOSIGPIPE
+    fcntl(p[1], F_SETNOSIGPIPE, 1);
+#endif
+    d = (kza_cmd_snd *)calloc(1, sizeof *d);
+    if (!d) abort();
+    d->pid = kza_cmd_spawn(argv, p[0], -1, -1);
+    missing = d->pid < 0 && errno == ENOENT;
+    close(p[0]);
+    if (d->pid < 0) {
+        close(p[1]);
+        free(d);
+        return missing ? KZA_MSG_SND_TOOLS : KZA_MSG_SND_FAILED;
+    }
+    d->in = p[1];
+    d->data = (unsigned char *)malloc(len ? len : 1);
+    if (!d->data) abort();
+    if (len) memcpy(d->data, data, len);
+    d->len = len;
+    d->ends = ends;
+    if (pthread_create(&d->thread, NULL, kza_cmd_feed, d) != 0) {
+        kill(d->pid, SIGKILL);
+        waitpid(d->pid, NULL, 0);
+        close(d->in);
+        free(d->data);
+        free(d);
+        return KZA_MSG_SND_FAILED;
+    }
+    *out = d;
+    return NULL;
+}
+
+static void kza_cmd_snd_close(void *device) {
+    kza_cmd_snd *d = (kza_cmd_snd *)device;
+    int waited;
+    d->stop = 1;
+    /* Stopped early: at once. At its end (the program waited for it, give or take a
+     * moment): what aplay still has plays. */
+    if (kza_time_ms() + 100 < d->ends) kill(d->pid, SIGKILL);
+    pthread_join(d->thread, NULL);
+    for (waited = 0; waited < 2000 && waitpid(d->pid, NULL, WNOHANG) == 0; waited += 10) kza_cmd_nap(10);
+    if (waited >= 2000) {
+        kill(d->pid, SIGKILL);
+        waitpid(d->pid, NULL, 0);
+    }
+    free(d->data);
+    free(d);
+}
+#endif
+
+/* The microphone and speakers: the system's, or arecord and aplay. */
+typedef struct {
+    int commands;
+    void *device;
+} kza_snd_handle;
+
+static const char *kza_mic_open(kza_recorded *r, void **out) {
+    kza_snd_handle *h = (kza_snd_handle *)calloc(1, sizeof *h);
+    const char *error;
+    if (!h) abort();
+#if !defined(_WIN32)
+    h->commands = kza_snd_commands();
+    error = h->commands ? kza_cmd_mic_open(r, &h->device) : kza_sys_mic_open(r, &h->device);
+#else
+    error = kza_sys_mic_open(r, &h->device);
+#endif
+    if (error) {
+        free(h);
+        return error;
+    }
+    *out = h;
+    return NULL;
+}
+
+static void kza_mic_close(void *device) {
+    kza_snd_handle *h = (kza_snd_handle *)device;
+#if !defined(_WIN32)
+    if (h->commands) kza_cmd_mic_close(h->device);
+    else
+#endif
+        kza_sys_mic_close(h->device);
+    free(h);
+}
+
+static const char *kza_snd_open(int channels, int rate, int bits, const unsigned char *data, size_t len, void **out) {
+    kza_snd_handle *h = (kza_snd_handle *)calloc(1, sizeof *h);
+    const char *error;
+    if (!h) abort();
+#if !defined(_WIN32)
+    h->commands = kza_snd_commands();
+    error = h->commands ? kza_cmd_snd_open(channels, rate, bits, data, len, &h->device)
+                        : kza_sys_snd_open(channels, rate, bits, data, len, &h->device);
+#else
+    error = kza_sys_snd_open(channels, rate, bits, data, len, &h->device);
+#endif
+    if (error) {
+        free(h);
+        return error;
+    }
+    *out = h;
+    return NULL;
+}
+
+static void kza_snd_close(void *device) {
+    kza_snd_handle *h = (kza_snd_handle *)device;
+#if !defined(_WIN32)
+    if (h->commands) kza_cmd_snd_close(h->device);
+    else
+#endif
+        kza_sys_snd_close(h->device);
+    free(h);
+}
 
 /* ------------------------------------------------------------ the cameras */
 
