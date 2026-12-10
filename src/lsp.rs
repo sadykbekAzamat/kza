@@ -854,19 +854,35 @@ fn builtin_doc(builtin: Builtin) -> &'static str {
         Builtin::UiMaximize => "терезе_үлкейт() — терезені бүкіл экранға жаяды не қайтарады / maximize or restore",
         Builtin::UiDrag => "терезе_сүйре() — басулы тінтуірмен терезені жылжыта бастайды (өз тақырыбы үшін) / start moving the window",
         Builtin::UiDark => "терезе_қараңғы(логикалық) — жүйе салатын жақтау мен тақырыпты қараңғы етеді / dark window frame",
+        Builtin::Cameras => "камералар(): тізім<мәтін> — камералардың атаулары / the cameras' names",
+        Builtin::CameraOn => "камера_қос(нөмір = 0): мәтін — камераны қосады, оның суретінің атауы \"камера:0\" (сурет_сал) / turns a camera on",
+        Builtin::CameraOff => "камера_тоқтат(камера) — камераны өшіреді / turns a camera off",
+        Builtin::Record => "микрофон_жазу(жол) — микрофонды WAV файлына жаза бастайды / records the microphone into a WAV file",
+        Builtin::StopRecording => "жазуды_тоқтат() — жазуды тоқтатып, файлын аяқтайды / stops the recording",
+        Builtin::IsRecording => "жазып_жатыр_ма(): логикалық — жазу жүріп жатыр ма / whether a recording runs",
+        Builtin::SoundLevel => "дыбыс_деңгейі(): бүтін — жазу кезіндегі дыбыстың қаттылығы, 0–100 / the microphone's level",
+        Builtin::PlaySound => "дыбыс_ойнат(жол) — WAV файлын ойнатады (бағдарлама күтпейді) / plays a WAV file",
+        Builtin::StopSound => "дыбысты_тоқтат() — ойнап тұрған дыбысты тоқтатады / stops the sound playing",
+        Builtin::RecordVideo => "бейне_жазу(камера, жол) — камераны (микрофон болса — дыбысымен) .mov файлына жаза бастайды; жазуды_тоқтат() аяқтайды / records a camera into a .mov",
+        Builtin::CameraSnapshot => "суретке_түсір(камера, жол) — камераның соңғы кадрын PNG етіп сақтайды / saves a camera's frame as PNG",
+        Builtin::UiSavePicture => "терезе_суретін_сақта(жол) — таңдалған терезенің суретін PNG файлына сақтайды / saves the window's picture as PNG",
+        Builtin::UiNewWindow => "терезе_аш(ені, биіктігі, атауы, иесі?): бүтін — тағы бір терезе ашады, нөмірін береді; иесі жабылса, бұл да жабылады / open another window",
+        Builtin::UiSelect => "терезені_таңда(нөмір) — сурет пен оқиғалар осы терезеге / draw into and read that window",
+        Builtin::UiCurrent => "таңдалған_терезе(): бүтін — таңдалған терезенің нөмірі / the selected window",
+        Builtin::UiFocused => "белсенді_терезе(): бүтін — пернетақта кімде (0 — ешқайсы) / the window with the keyboard",
         Builtin::UiFrameless => "терезе_жақтаусыз() — терезе() алдында: жүйенің тақырып жолағы жоқ, қосымша өзі салады / no system title bar",
         Builtin::JsonQuote => "json_тырнақта(мәтін): мәтін — мәтінді JSON жолы етеді / the text as a JSON string",
         Builtin::NetRequest => "желі_сұрау(әдіс, адрес, тақырыптар, дене, күту_мс?): сөздік<мәтін, мәтін> — HTTP сұрау: мәртебе, тақырыптар, дене / an HTTP request",
         Builtin::UiIsOpen => {
-            "терезе_ашық_па(): логикалық — терезе әлі ашық па / is the window open"
+            "терезе_ашық_па(нөмір?): логикалық — терезе әлі ашық па (нөмірсіз — таңдалғаны) / is the window open"
         }
         Builtin::UiFrame => {
             "кадр() — суретті көрсетіп, келесі кадрды күтеді (60/с) / show the frame"
         }
         Builtin::UiWait => {
-            "оқиға_күт() — суретті көрсетіп, оқиғаны күтеді / show and wait for input"
+            "оқиға_күт(мс?) — суретті көрсетіп, оқиғаны күтеді; мс берілсе — ең көбі мс миллисекунд / show and wait for input, at most мс ms"
         }
-        Builtin::UiClose => "терезе_жап() — терезені жабады / close the window",
+        Builtin::UiClose => "терезе_жап(нөмір?) — терезені жабады (нөмірсіз — таңдалғаны) / close the window",
         Builtin::UiWidth => "терезе_ені(): бүтін / window width in points",
         Builtin::UiHeight => "терезе_биіктігі(): бүтін / window height in points",
         Builtin::UiClear => "фон(түс) — бүкіл терезені бояйды / fill the window",

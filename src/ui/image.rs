@@ -507,6 +507,254 @@ pub fn decode(png: &[u8]) -> Result<Image, &'static str> {
     })
 }
 
+// ------------------------------------------------------------------ writing PNG (0.10)
+
+/// A PNG file of a picture (`терезе_суретін_сақта`, `суретке_түсір`): 8-bit RGB — the pictures
+/// written (windows, cameras) are opaque, so alpha is left out. The same bytes as
+/// `kza_png_encode` in runtime/kza_image.c: each row's filter is the one whose bytes have the
+/// smallest sum of absolute values (as signed bytes; the first on a tie), then one deflate
+/// block with the fixed Huffman codes and a greedy LZ77 ([`deflate_fixed`]).
+pub fn encode_png(width: usize, height: usize, pixels: &[Color]) -> Vec<u8> {
+    let row = width * 3;
+    let mut raw = Vec::with_capacity((row + 1) * height);
+    let mut prev = vec![0u8; row];
+    let mut cur = vec![0u8; row];
+    let mut best = vec![0u8; row];
+    let mut trial = vec![0u8; row];
+    for y in 0..height {
+        for x in 0..width {
+            let p = pixels[y * width + x];
+            cur[x * 3] = (p >> 16) as u8;
+            cur[x * 3 + 1] = (p >> 8) as u8;
+            cur[x * 3 + 2] = p as u8;
+        }
+        let mut best_kind = 0u8;
+        let mut best_sum = u64::MAX;
+        for kind in 0..5u8 {
+            let mut sum = 0u64;
+            for i in 0..row {
+                let a = if i >= 3 { cur[i - 3] } else { 0 };
+                let b = prev[i];
+                let c = if i >= 3 { prev[i - 3] } else { 0 };
+                let predicted = match kind {
+                    0 => 0,
+                    1 => a,
+                    2 => b,
+                    3 => ((a as u16 + b as u16) / 2) as u8,
+                    _ => paeth(a, b, c),
+                };
+                let v = cur[i].wrapping_sub(predicted);
+                trial[i] = v;
+                sum += if v < 128 { v as u64 } else { 256 - v as u64 };
+            }
+            if sum < best_sum {
+                best_sum = sum;
+                best_kind = kind;
+                best.copy_from_slice(&trial);
+            }
+        }
+        raw.push(best_kind);
+        raw.extend_from_slice(&best);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let mut zlib = vec![0x78, 0x01];
+    zlib.extend(deflate_fixed(&raw));
+    zlib.extend(adler32(&raw).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend((width as u32).to_be_bytes());
+    header.extend((height as u32).to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &header);
+    png_chunk(&mut out, b"IDAT", &zlib);
+    png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// The Paeth predictor of PNG's filter 4.
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let (ia, ib, ic) = (a as i32, b as i32, c as i32);
+    let p = ia + ib - ic;
+    let (pa, pb, pc) = ((p - ia).abs(), (p - ib).abs(), (p - ic).abs());
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(kind);
+    out.extend(data);
+    let mut crc = !0u32;
+    for &byte in kind.iter().chain(data) {
+        crc = CRC_TABLE[((crc ^ byte as u32) & 255) as usize] ^ (crc >> 8);
+    }
+    out.extend((!crc).to_be_bytes());
+}
+
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut n = 0;
+    while n < 256 {
+        let mut c = n as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        table[n] = c;
+        n += 1;
+    }
+    table
+};
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in data.chunks(5552) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    (b << 16) | a
+}
+
+/// Bits into bytes, the first bit the lowest (deflate's order).
+struct BitWriter {
+    out: Vec<u8>,
+    bits: u64,
+    count: u32,
+}
+
+impl BitWriter {
+    fn put(&mut self, value: u32, count: u32) {
+        self.bits |= (value as u64) << self.count;
+        self.count += count;
+        while self.count >= 8 {
+            self.out.push(self.bits as u8);
+            self.bits >>= 8;
+            self.count -= 8;
+        }
+    }
+
+    /// A Huffman code: its bits go first the highest.
+    fn code(&mut self, code: u32, length: u32) {
+        let mut reversed = 0;
+        for i in 0..length {
+            reversed |= ((code >> i) & 1) << (length - 1 - i);
+        }
+        self.put(reversed, length);
+    }
+
+    /// A literal or length symbol (0–287) with the fixed codes.
+    fn symbol(&mut self, s: u32) {
+        match s {
+            0..=143 => self.code(0x30 + s, 8),
+            144..=255 => self.code(0x190 + s - 144, 9),
+            256..=279 => self.code(s - 256, 7),
+            _ => self.code(0xc0 + s - 280, 8),
+        }
+    }
+}
+
+const LENGTH_BASE: [u32; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LENGTH_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DISTANCE_BASE: [u32; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DISTANCE_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
+
+/// Where a 3-byte string was last seen: 15 bits of its Fibonacci hash.
+fn lz_hash(data: &[u8], at: usize) -> usize {
+    let v = ((data[at] as u32) << 16) | ((data[at + 1] as u32) << 8) | data[at + 2] as u32;
+    (v.wrapping_mul(2_654_435_761) >> 17) as usize
+}
+
+/// One final deflate block with the fixed Huffman codes. Greedy LZ77: at each place the only
+/// candidate is where the same three bytes were last seen (within 32 KB); a match of 3 or more
+/// bytes (at most 258) is taken, and every place it covers is remembered.
+pub fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    let n = data.len();
+    let mut head = vec![0u32; 1 << 15]; // place + 1; 0: none
+    let mut w = BitWriter {
+        out: Vec::with_capacity(n / 2 + 16),
+        bits: 0,
+        count: 0,
+    };
+    w.put(1, 1); // the last block
+    w.put(1, 2); // fixed codes
+    let mut i = 0;
+    while i < n {
+        let mut length = 0;
+        let mut distance = 0;
+        if i + 3 <= n {
+            let seen = head[lz_hash(data, i)] as usize;
+            if seen > 0 && i - (seen - 1) <= 32768 {
+                let from = seen - 1;
+                let most = (n - i).min(258);
+                let mut l = 0;
+                while l < most && data[from + l] == data[i + l] {
+                    l += 1;
+                }
+                if l >= 3 {
+                    length = l;
+                    distance = i - from;
+                }
+            }
+        }
+        if length >= 3 {
+            let k = LENGTH_BASE
+                .iter()
+                .rposition(|&b| b as usize <= length)
+                .unwrap();
+            w.symbol(257 + k as u32);
+            w.put(length as u32 - LENGTH_BASE[k], LENGTH_EXTRA[k]);
+            let d = DISTANCE_BASE
+                .iter()
+                .rposition(|&b| b as usize <= distance)
+                .unwrap();
+            w.code(d as u32, 5);
+            w.put(distance as u32 - DISTANCE_BASE[d], DISTANCE_EXTRA[d]);
+            for p in i..i + length {
+                if p + 3 <= n {
+                    head[lz_hash(data, p)] = p as u32 + 1;
+                }
+            }
+            i += length;
+        } else {
+            w.symbol(data[i] as u32);
+            if i + 3 <= n {
+                head[lz_hash(data, i)] = i as u32 + 1;
+            }
+            i += 1;
+        }
+    }
+    w.symbol(256);
+    if w.count > 0 {
+        w.out.push(w.bits as u8);
+    }
+    w.out
+}
+
 // ------------------------------------------------------------------ files
 
 thread_local! {
@@ -517,6 +765,10 @@ thread_local! {
 
 /// The picture in the PNG file at `path` (read once); the error is the program's message.
 pub fn load(path: &str) -> Result<std::rc::Rc<Image>, String> {
+    // 0.10: a camera's newest frame (docs/MEDIA.md).
+    if path.starts_with(crate::media::PREFIX) {
+        return crate::media::picture(path);
+    }
     if let Some(image) = LOADED.with(|l| l.borrow().get(path).cloned()) {
         return Ok(image);
     }
@@ -633,6 +885,61 @@ pub fn draw(canvas: &mut Canvas, image: &Image, left: i64, top: i64, right: i64,
 
 #[cfg(test)]
 mod tests {
+    /// Writing PNG (0.10): what the encoder writes, the decoder reads back — noise, gradients,
+    /// one colour, rows repeating, long runs (matches of 258), distances near 32 KB, sizes from
+    /// 1×1; alpha is left out (read back as opaque).
+    #[test]
+    fn written_pngs_read_back() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..60 {
+            let width = 1 + (next() % 97) as usize + if case % 7 == 0 { 300 } else { 0 };
+            let height = 1 + (next() % 61) as usize;
+            let kind = case % 5;
+            let pixels: Vec<super::Color> = (0..width * height)
+                .map(|i| {
+                    let (x, y) = ((i % width) as u32, (i / width) as u32);
+                    let rgb = match kind {
+                        0 => next() as u32,
+                        1 => (x * 255 / width as u32) << 16 | (y * 3) << 8 | (x ^ y),
+                        2 => 0x00_3a_7b_c4,
+                        3 => [0x00ff_0000, 0x0000_ff00, 0x0000_00ff][(x / 5 % 3) as usize],
+                        _ => {
+                            if next() % 9 == 0 {
+                                next() as u32
+                            } else {
+                                0x00_10_20_30
+                            }
+                        }
+                    };
+                    (next() as u32 & 0xff00_0000) | (rgb & 0x00ff_ffff)
+                })
+                .collect();
+            let png = super::encode_png(width, height, &pixels);
+            let image = super::decode(&png).unwrap_or_else(|e| panic!("case {case}: {e}"));
+            assert_eq!((image.width, image.height), (width, height), "case {case}");
+            for (i, (&got, &want)) in image.pixels.iter().zip(&pixels).enumerate() {
+                assert_eq!(got, want | 0xff00_0000, "case {case}, pixel {i}");
+            }
+        }
+        // Matches far back and as long as they come.
+        let mut data = vec![0u8; 70_000];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 32_771 % 253) as u8;
+        }
+        let packed = super::deflate_fixed(&data);
+        assert!(packed.len() < data.len() / 4, "{}", packed.len());
+        let mut zlib = vec![0x78, 0x01];
+        zlib.extend(packed);
+        zlib.extend(super::adler32(&data).to_be_bytes());
+        assert_eq!(super::inflate(&zlib, data.len()).unwrap(), data);
+    }
+
     use super::*;
 
     /// Every kind of PNG (tests/images, written for these tests with every colour type, bit

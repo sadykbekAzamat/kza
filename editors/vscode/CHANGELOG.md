@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0
+
+- KZA 0.10, timers and several windows: highlighting for `терезе_аш`, `терезені_таңда`,
+  `таңдалған_терезе`, `белсенді_терезе`, `терезе_жап`, `терезе_суретін_сақта`; `жаңа Терезе`,
+  `жаңа КамераКөрінісі`, `Таймер` as classes
+- KZA 0.10, the camera and sound: highlighting for `камералар`, `камера_қос`, `камера_тоқтат`,
+  `суретке_түсір`, `микрофон_жазу`, `жазуды_тоқтат`, `жазып_жатыр_ма`, `дыбыс_деңгейі`,
+  `дыбыс_ойнат`, `дыбысты_тоқтат`, `бейне_жазу`
+- New snippets: `таймер` / `timer` (a function every second, `@терезе`), `терезе_аш` /
+  `window2` (another window and its frame loop), `модаль` / `modal` (a window the others
+  wait for, `@терезе`), `камера` / `camera` (a camera shown live and a snapshot),
+  `дыбыс_жазу` / `record` (record the microphone, play it back), `бейне` / `video` (record
+  the camera with sound into a `.mov`)
+- With `kzrunb` 0.10: completion, hover and checks know the new built-ins and classes
+
 ## 0.9.0
 
 - KZA 0.9, modules: `жүкте "есеп.kza" ретінде есеп;` is highlighted (`ретінде` as a keyword

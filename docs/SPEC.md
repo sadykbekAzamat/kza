@@ -319,8 +319,12 @@ A name that starts with `@` is a **library built into `kzrunb`** (and the playgr
 is read. `жүкте "@терезе";` gives the widgets of `docs/UI.md` — `Қосымша`, `Жазу`,
 `Батырма`, `Өріс`, `Құсбелгі`, `Жүгірткі`, `ТаңдауТізімі`, `Сурет`, `АйналмаАймақ`,
 `АйналдыруЖолағы`, `Ауыстырғыш` (with `АуыстырғышТобы`), `МәтінАлаңы`, `ТүсетінТізім`,
-`Қойындылар`, `Үдеріс`, `Мәзір`, `МәзірЖолағы`, `ТерезеТақырыбы` (`қ.өз_тақырыбы()`), `Баған`,
-`Қатар`, `Тор`; `кеңесі` (a tooltip)
+`Қойындылар`, `Үдеріс`, `Мәзір`, `МәзірЖолағы`, `ТерезеТақырыбы` (`қ.өз_тақырыбы()`),
+`КамераКөрінісі` (0.10, a camera's picture), `Баған`,
+`Қатар`, `Тор`; timers (0.10: `қ.таймер_қос(мс, функция)`, `қ.секунд_сайын(функция)` give a
+`Таймер` with `тоқтат()` and `қайта_қос()`); more windows (0.10: `Терезе(атауы, ені, биіктігі)`
+with `қос`, `көрсет()`, `жап()`, `жасыр()`, `жабылғанда`; `қ.модаль_көрсет(т)` blocks the other
+windows until `т` closes); `кеңесі` (a tooltip)
 and `мәзірі` (a context menu) on every element; `қ.хабар_көрсет(...)`, `қ.сұрақ_қой(...)` —
 written in KZA (`lib/tereze.kza`). `жүкте "@json";` (0.8) reads and writes JSON
 (`lib/json.kza`, see `docs/NET.md`):
@@ -534,12 +538,21 @@ text: `"#rrggbb"`, `"#rrggbbaa"` or a name (`қара`, `ақ`, `сұр`, `қы�
 |---|---|
 | `терезе(ені, биіктігі, атауы)` | Opens the window (sizes 1–8192; once only) |
 | `терезе_ашық_па(): логикалық` | Whether it is still open (`жалған` before `терезе`) |
-| `кадр()` / `оқиға_күт()` | Shows the picture, then reads the input of the next frame (waiting for the next frame / for an event) |
+| `кадр()` / `оқиға_күт(мс?)` | Shows the picture, then reads the input of the next frame (waiting for the next frame / for an event — 0.10: at most `мс` milliseconds when given, so a clock or a timer wakes without input; `мс` below 0 is an error) |
 | `терезе_жап()`, `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | Closes it; its size |
 | `терезе_атауы(мәтін)`, `терезе_кішірейт()`, `терезе_үлкейт()` | Its title; minimize; maximize or restore (0.8) |
 | `терезе_сүйре()` | While the left button is down: the system moves the window (a title bar of the program's own) |
 | `терезе_қараңғы(логикалық)` | A dark frame and title bar (the system's part) |
 | `терезе_жақтаусыз()` | Before `терезе`: no title bar of the system's — the program draws its own (on macOS the traffic lights stay); an error after |
+| `терезе_аш(ені, биіктігі, атауы, иесі?): бүтін` | 0.10: opens another window, gives its number (the first is 1); `иесі` — the window it belongs to and closes with |
+| `терезені_таңда(нөмір)`, `таңдалған_терезе(): бүтін` | 0.10: the window that drawing, input and the window functions use from now on; which one that is |
+| `белсенді_терезе(): бүтін` | 0.10: the window with the keyboard (0: none) |
+| `терезе_ашық_па(нөмір?)`, `терезе_жап(нөмір?)` | 0.10: with a number, that window (without, or 0: the selected one); see `docs/UI.md`, «Several windows» |
+| `терезе_суретін_сақта(жол)` | 0.10: the selected window's picture as it is now, a PNG file (its pixels: twice the points on a Retina screen); the errors of `файл_жаз`. Camera, microphone and video: `docs/MEDIA.md` |
+| `камералар(): тізім<мәтін>`, `камера_қос(нөмір = 0): мәтін`, `камера_тоқтат(камера)`, `суретке_түсір(камера, жол)` | 0.10, no window needed: the cameras' names; turns one on and gives its picture's name `"камера:0"` — `сурет_сал`, `сурет_ені`, `сурет_биіктігі` take it as the newest frame (0 × 0 before the first); turns it off; saves the newest frame as PNG. Errors: `камера жоқ`, `5 нөмірлі камера жоқ`, `камераға рұқсат берілмеді`, `"камера:0" — камера қосылмаған`, `камерада әлі кадр жоқ`. `KZA_CAMERA_FAKE` — a stand-in (`docs/MEDIA.md`) |
+| `микрофон_жазу(жол)`, `жазуды_тоқтат()`, `жазып_жатыр_ма(): логикалық`, `дыбыс_деңгейі(): бүтін` | 0.10, no window needed: records the microphone into a WAV file (16-bit PCM, mono, 44 100 Hz; the file is made at once and filled when the recording stops or the program ends); stops it (nothing if none runs); whether one runs; how loud, 0–100, while it runs. One recording at a time: `жазу жүріп жатыр: алдымен жазуды_тоқтат()`; `микрофон жоқ`, `микрофонға рұқсат берілмеді`. `KZA_MIC_FAKE=<wav>` — a stand-in |
+| `бейне_жазу(камера, жол)` | 0.10: records the camera into a QuickTime `.mov` (Motion JPEG 4:2:0 + 16-bit PCM) — a frame at each of the program's frames when the camera has a new one, with the microphone's sound when there is one — until `жазуды_тоқтат()` (or the program's end); the same recording rules as `микрофон_жазу` |
+| `дыбыс_ойнат(жол)`, `дыбысты_тоқтат()` | 0.10: plays a WAV file (PCM, 8 or 16 bits, 1 or 2 channels) while the program goes on — a new one replaces it, the program's end waits for it; stops it. `"а.wav" — WAV емес` |
 | `жүйе(): мәтін` | `"macos"`, `"windows"`, `"linux"`, `"unix"` or `"веб"` (the playground); needs no window |
 | `фон(түс)` | Fills the window |
 | `тіктөртбұрыш(х, у, ені, биіктігі, түс, радиус?)` | A filled rectangle, rounded with `радиус` |

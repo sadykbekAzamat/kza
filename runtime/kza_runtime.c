@@ -577,6 +577,60 @@ static kza_str kza_null_to_str(void) {
 }
 
 /*
+ * `buf` holds x in p digits ("%.*e", printf's rounding: a tie goes to the even digit). When x
+ * lies exactly halfway between two p-digit numbers that both read back as x (say
+ * 1614809532616517.25, between ...517.2 and ...517.3), Rust's shortest digits take the one
+ * further from zero, so the same is done here: `buf` becomes it.
+ */
+static void kza_float_tie_up(double x, int p, char *buf, size_t size) {
+    /* The exact value: a double has at most 767 significant digits. */
+    char exact[800], up[40];
+    const char *e = exact, *m;
+    int i, carry;
+
+    snprintf(up, sizeof up, "%.*e", p, x); /* p + 1 digits: a tie ends with a 5 */
+    m = strchr(up, 'e');
+    if (!m || m[-1] != '5') return;
+    snprintf(exact, sizeof exact, "%.*e", 780, x);
+    if (*e == '-') e++;
+    /* exact: d.ddd…e±x — digit i of the mantissa is e[i] for i = 0, e[i + 1] after the point */
+    for (i = p + 1; e[i + 1] != 'e'; i++) {
+        if (e[i + 1] != '0') return; /* past the 5 there is more: not a tie */
+    }
+    /* printf already went up when its digits differ from the exact ones. */
+    m = buf + (*buf == '-');
+    for (i = 0; i < p; i++) {
+        char want = i == 0 ? e[0] : e[i + 1];
+        char have = i == 0 ? m[0] : m[i + 1];
+        if (want != have) return;
+    }
+    /* Round the exact p digits up. */
+    memcpy(up, exact, sizeof up - 1);
+    up[sizeof up - 1] = '\0';
+    {
+        char *u = up + (*up == '-');
+        int exp10 = atoi(strchr(e, 'e') + 1);
+        carry = 1;
+        for (i = p - 1; i >= 0 && carry; i--) {
+            char *d = i == 0 ? &u[0] : &u[i + 1];
+            if (*d == '9') {
+                *d = '0';
+            } else {
+                (*d)++;
+                carry = 0;
+            }
+        }
+        if (carry) {
+            u[0] = '1';
+            exp10++;
+        }
+        snprintf(u + (p > 1 ? p + 1 : 1), sizeof up - (size_t)(u - up) - (p > 1 ? p + 1 : 1),
+                 "e%+03d", exp10);
+    }
+    if (strtod(up, NULL) == x && strlen(up) < size) memcpy(buf, up, strlen(up) + 1);
+}
+
+/*
  * Formats a float like the interpreter: Rust's `Display` (the shortest digits that read back
  * as the same number, never in exponent form), plus ".0" when there is no fractional part.
  */
@@ -594,6 +648,7 @@ static kza_str kza_float_to_str(double x) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, x);
         if (strtod(buf, NULL) == x) break;
     }
+    kza_float_tie_up(x, p, buf, sizeof buf);
     s = buf;
     if (*s == '-') {
         out[n++] = '-';
@@ -1325,10 +1380,14 @@ static void kza_rng_seed(void) {
     kza_rng_state = value;
 }
 
+/* Milliseconds spent in `күт`: the stand-in microphone's clock (0.10, media::sound::slept). */
+static uint64_t kza_slept_ms;
+
 /* `күт(мс)` */
 static void kza_sleep_ms(int64_t ms) {
     fflush(stdout);
     if (ms <= 0) return;
+    kza_slept_ms += (uint64_t)ms;
 #ifdef _WIN32
     {
         /* Sleep wakes on the system tick, sometimes before the time is up: sleep again

@@ -35,7 +35,8 @@ open-source programming language with Kazakh syntax.
   - formatting (Shift+Alt+F): indentation and spaces, as `kzrunb fmt`.
 - Syntax highlighting for `.kza` files: keywords, types, classes, functions, methods,
   anonymous functions, modules (`ретінде`, `жаңа есеп.Санауыш`), built-in functions (drawing,
-  windows, networking, the clipboard and the system too), strings,
+  windows, networking, the clipboard and the system, several windows, the camera and sound
+  too), strings,
   numbers, comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
 - Snippets in Kazakh and English (type `сынып` or `class`, `функция` or `fn`, …)
@@ -82,6 +83,12 @@ open-source programming language with Kazakh syntax.
 | `қолжетімді`    | `reachable`    | is there a network, does a server answer (`@желі`) |
 | `аргументтер`   | `args`         | the program's arguments      |
 | `жүйе_туралы`   | `sysinfo`      | the system, battery, screen, memory, disk |
+| `таймер`        | `timer`        | a function every second (`@терезе`) |
+| `терезе_аш`     | `window2`      | another window and its frame loop |
+| `модаль`        | `modal`        | a window the others wait for (`@терезе`) |
+| `камера`        | `camera`       | a camera shown live, a snapshot (`@терезе`) |
+| `дыбыс_жазу`    | `record`       | record the microphone, play it back |
+| `бейне`         | `video`        | record the camera with sound (`.mov`) |
 
 ## Running KZA programs
 

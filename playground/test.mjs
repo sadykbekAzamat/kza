@@ -2,7 +2,7 @@
 // `kzrunb run`: the same output, the same errors.
 // Usage (after build.sh): node test.mjs [path to kzrunb]
 
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -113,7 +113,7 @@ let frames = '';
 let shown = 0;
 const ui = {
   open: () => 1,
-  frame(rgba) {
+  frame([{ rgba }]) {
     shown++;
     frames += `кадр ${shown} ${fnv(rgba)}\n`;
     const last = Math.max(...script.map(([n]) => n));
@@ -311,6 +311,196 @@ console.log(`${clipSame ? 'ok  ' : 'FAIL'} the clipboard: a copy to the page, a 
 if (!clipSame) {
   failed++;
   console.log({ clipCode, clipOut, copied });
+}
+// оқиға_күт(мс) (0.10): the page is told how long to wait — false a frame, true until input,
+// a number at most that many ms; a limit below 0 is the usual error.
+const waits = [];
+let waitOut = '';
+const waitCode = run(module, 'терезе(10, 10, "т");\nкадр();\nоқиға_күт();\nоқиға_күт(25);\nоқиға_күт(0);\nбайқа { оқиға_күт(-1); } ұста (қ) { жаз(қ); }\n', '', {
+  write: (_, text) => (waitOut += text),
+  sleep: busySleep,
+  ui: { open: () => 1, frame: (pictures, wait) => (waits.push(wait), ''), close() {} },
+});
+const waitSame = waitCode === 0 && JSON.stringify(waits) === '[false,true,25,0]' && waitOut === 'оқиға_күт: күту уақыты 0-ден кем болмауы керек\n';
+console.log(`${waitSame ? 'ok  ' : 'FAIL'} waiting: a frame, until input, at most 25 ms`);
+if (!waitSame) {
+  failed++;
+  console.log({ waitCode, waits, waitOut });
+}
+// Timers in @терезе (0.10): the app waits for its next timer with a number of ms.
+const timerWaits = [];
+let timerOut = '';
+const timerCode = run(module, 'жүкте "@терезе";\nтұрақты жазу = жаңа Жазу("0");\nайнымалы рет = 0;\nтұрақты қ = жаңа Қосымша("Таймер", 200, 100);\nқ.қос(жазу);\nқ.таймер_қос(50, функция() {\n    рет = рет + 1;\n    жазу.мәтіні = мәтінге(рет);\n    егер рет == 3 {\n        қ.жап();\n    }\n});\nқ.іске_қос();\nжаз(рет, жазу.мәтіні);\n', '', {
+  write: (_, text) => (timerOut += text),
+  sleep: busySleep,
+  ui: { open: () => 1, frame: (pictures, wait) => { timerWaits.push(wait); if (typeof wait === 'number') busySleep(wait); return ''; }, close() {} },
+});
+const timerSame = timerCode === 0 && timerOut === '3 3\n' && timerWaits.length >= 3 && timerWaits.every((w) => typeof w === 'number' && w <= 50);
+console.log(`${timerSame ? 'ok  ' : 'FAIL'} timers: three ticks of 50 ms, each wait a number`);
+if (!timerSame) {
+  failed++;
+  console.log({ timerCode, timerOut, timerWaits });
+}
+// Several windows (0.10): a canvas for each — the page is told each window's number and
+// owner, gets every open window's picture in a frame and answers with `@k` input; a palette,
+// a modal window and a message in @терезе give the same output and frames as `kzrunb run`.
+const appWindows = readFileSync(join(root, 'tests/app_windows.kza'), 'utf8');
+const appScript = `2 @2 тінтуір 40 30
+2 @2 басу
+3 @2 жіберу
+4 тінтуір 40 65
+4 басу
+5 жіберу
+6 тінтуір 40 115
+6 басу
+7 жіберу
+9 тінтуір 40 65
+9 басу
+10 жіберу
+11 @3 перне tab
+12 @3 мәтін Айгерім
+13 @3 перне tab
+14 @3 перне енгізу
+16 тінтуір 40 65
+16 басу
+17 жіберу
+18 тінтуір 40 115
+18 басу
+19 жіберу
+21 @4 перне шығу
+23 @2 тінтуір 40 78
+23 @2 басу
+24 @2 жіберу
+26 тінтуір 40 65
+26 басу
+27 жіберу
+28 @2 перне енгізу
+30 @2 жабу
+32 жабу
+`;
+const appEvents = appScript.trim().split('\n').map((l) => [Number(l.split(' ')[0]), l.slice(l.indexOf(' ') + 1)]);
+const appLast = Math.max(...appEvents.map(([n]) => n));
+let appTrace = '';
+let appOut = '';
+let appShown = 0;
+const appOpened = [];
+const appClosed = [];
+const appCode = run(module, appWindows, '', {
+  write: (stream, text) => (stream === 0 ? (appOut += text) : (appTrace += text)),
+  sleep: busySleep,
+  ui: {
+    open(width, height, title, number, owner) {
+      appOpened.push([number, owner, width, height]);
+      if (number > 1) appTrace += `терезе @${number} ашу ${title}\n`;
+      return 1;
+    },
+    frame(pictures) {
+      appShown++;
+      for (const { number, rgba } of pictures) {
+        appTrace += `кадр ${appShown}${number > 1 ? ` @${number}` : ''} ${fnv(rgba)}\n`;
+      }
+      if (appShown > appLast) return pictures.map(({ number }) => (number > 1 ? `@${number} жабу` : 'жабу')).join('\n');
+      return appEvents.filter(([n]) => n === appShown).map(([, e]) => e).join('\n');
+    },
+    close: (number) => appClosed.push(number),
+    act(words, number) {
+      appTrace += `терезе ${number > 1 ? `@${number} ` : ''}${words}\n`;
+    },
+  },
+});
+const appScriptFile = join(scratch, 'app-windows.txt');
+writeFileSync(appScriptFile, appScript);
+const appNative = spawnSync(kzrunb, ['run', join(root, 'tests/app_windows.kza')], {
+  encoding: 'utf8',
+  env: { ...process.env, NO_COLOR: '1', KZA_UI_HEADLESS: appScriptFile, KZA_UI_TRACE: '1' },
+});
+const appSame =
+  appCode === appNative.status &&
+  appOut === appNative.stdout &&
+  appTrace === appNative.stderr &&
+  JSON.stringify(appOpened) === '[[1,0,320,220],[2,1,160,120],[3,1,260,160],[4,1,260,160]]' &&
+  JSON.stringify(appClosed) === '[3,4]';
+console.log(`${appSame ? 'ok  ' : 'FAIL'} several windows: ${appShown} frames, a palette and a modal window`);
+if (!appSame) {
+  failed++;
+  console.log({ appCode, appOut, appOpened, appClosed, appTrace, native: [appNative.status, appNative.stdout, appNative.stderr] });
+}
+// терезе_суретін_сақта (0.10): the window's picture as a PNG file in a data folder, which the
+// page keeps (base64) — the same bytes as kzrunb run.
+const pictures = {};
+let pictureOut = '';
+const pictureProgram = 'терезе(40, 30, "т");\nфон("көк");\nшеңбер(20, 15, 9, "#e53935");\nтұрақты ж = жол_біріктір(деректер_бумасы("Сурет"), "а.png");\nтерезе_суретін_сақта(ж);\nжаз(сурет_ені(ж), сурет_биіктігі(ж), файл_бар_ма(ж));\n';
+const pictureCode = run(module, pictureProgram, '', {
+  write: (_, text) => (pictureOut += text),
+  sleep: busySleep,
+  ui: closeAtOnce,
+  files: { load: () => ({ ...pictures }), save: (path, data) => (pictures[path] = data) },
+});
+const pictureDir = join(scratch, 'picture');
+mkdirSync(pictureDir);
+writeFileSync(join(pictureDir, 'p.kza'), pictureProgram.replace('жол_біріктір(деректер_бумасы("Сурет"), "а.png")', '"а.png"'));
+spawnSync(kzrunb, ['run', 'p.kza'], { cwd: pictureDir, encoding: 'utf8', env: { ...process.env, KZA_UI_HEADLESS: noWindow } });
+const pictureSame =
+  pictureCode === 0 &&
+  pictureOut === '40 30 ақиқат\n' &&
+  pictures['/деректер/Сурет/а.png'] === readFileSync(join(pictureDir, 'а.png')).toString('base64');
+console.log(`${pictureSame ? 'ok  ' : 'FAIL'} a window's picture: a PNG in a data folder, the same bytes`);
+if (!pictureSame) {
+  failed++;
+  console.log({ pictureCode, pictureOut, keys: Object.keys(pictures) });
+}
+// Cameras and sound (0.10): the page's devices (here a fake page) — a camera whose frame is new
+// at each look, a microphone that hears three samples after each `mic_on`, speakers that
+// take PCM; a snapshot and a recording in a data folder, a video downloaded (/жүктеу).
+const mediaAsked = [];
+const mediaPlayed = [];
+let mediaFrame = 0;
+let heard = false;
+const fakeMedia = {
+  ask(request) {
+    mediaAsked.push(request);
+    if (request === 'cameras') return 'Сынақ камерасы';
+    if (request === 'mic_on') heard = false;
+    return request.startsWith('camera_on') || request === 'mic_on' ? 'ok' : '';
+  },
+  frame(camera, seen) {
+    mediaFrame++;
+    const rgba = new Uint8Array(8 * 6 * 4).map((_, i) => (i % 4 === 3 ? 255 : (mediaFrame * 40 + i) % 256));
+    return { number: mediaFrame, width: 8, height: 6, rgba };
+  },
+  takeSamples() {
+    if (heard) return new Int16Array(0);
+    heard = true;
+    return Int16Array.from([1000, -2000, 3000]);
+  },
+  play: (channels, rate, bits, bytes) => mediaPlayed.push([channels, rate, bits, bytes.length]),
+  stop() {},
+};
+const mediaFiles = {};
+let mediaOut = '';
+const mediaCode = run(module, 'жаз(камералар());\nтұрақты к = камера_қос();\nтерезе(40, 30, "к");\nайнымалы н = 0;\nәзірге терезе_ашық_па() және н < 3 {\n    сурет_сал(к, 0, 0);\n    н = н + 1;\n    кадр();\n}\nжаз(сурет_ені(к), сурет_биіктігі(к));\nтұрақты д = деректер_бумасы("Камера");\nсуретке_түсір(к, жол_біріктір(д, "сурет.png"));\nмикрофон_жазу(жол_біріктір(д, "дыбыс.wav"));\nкадр();\nжаз(дыбыс_деңгейі());\nжазуды_тоқтат();\nдыбыс_ойнат(жол_біріктір(д, "дыбыс.wav"));\nбейне_жазу(к, "/жүктеу/бейне.mov");\nкадр();\nкадр();\nжазуды_тоқтат();\nкамера_тоқтат(к);\nжаз("бітті");\n', '', {
+  write: (_, text) => (mediaOut += text),
+  sleep: busySleep,
+  ui: { open: () => 1, frame: () => '', close() {} },
+  files: { load: () => ({ ...mediaFiles }), save: (path, data) => (mediaFiles[path] = data) },
+  media: fakeMedia,
+});
+const wav = Buffer.from(mediaFiles['/деректер/Камера/дыбыс.wav'] || '', 'base64');
+const movie = Buffer.from(mediaFiles['/жүктеу/бейне.mov'] || '', 'base64');
+const mediaSame =
+  mediaCode === 0 &&
+  mediaOut === '["Сынақ камерасы"]\n8 6\n9\nбітті\n' &&
+  JSON.stringify(mediaAsked) === JSON.stringify(['cameras', 'cameras', 'camera_on 0', 'mic_on', 'mic_off', 'mic_on', 'mic_off', 'camera_off 0']) &&
+  wav.length === 44 + 6 &&
+  wav.readInt16LE(44) === 1000 && wav.readInt16LE(46) === -2000 && wav.readInt16LE(48) === 3000 &&
+  JSON.stringify(mediaPlayed) === '[[1,44100,16,6]]' &&
+  Buffer.from(mediaFiles['/деректер/Камера/сурет.png'] || '', 'base64').subarray(1, 4).toString() === 'PNG' &&
+  movie.subarray(4, 12).toString() === 'ftypqt  ' &&
+  movie.includes(Buffer.from('jpeg')) && movie.includes(Buffer.from('sowt'));
+console.log(`${mediaSame ? 'ok  ' : 'FAIL'} cameras and sound: the page's devices, files kept and downloaded`);
+if (!mediaSame) {
+  failed++;
+  console.log({ mediaCode, mediaOut, mediaAsked, mediaPlayed, keys: Object.keys(mediaFiles), wav: wav.length, movie: movie.length });
 }
 // The system (0.9): the page's answers; no arguments or variables; жүйеде_аш opens a tab.
 let sysOut = '';

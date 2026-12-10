@@ -465,6 +465,22 @@ pub enum LibOp {
     Args,
     Env,
     Open,
+    /// Cameras (0.10, see `media`): `камералар()`, `камера_қос(нөмір)`,
+    /// `камера_тоқтат(камера)`, `суретке_түсір(камера, жол)`.
+    Cameras,
+    CameraOn,
+    CameraOff,
+    CameraSnapshot,
+    /// Sound (0.10, see `media::sound`): `микрофон_жазу(жол)`, `жазуды_тоқтат()`,
+    /// `жазып_жатыр_ма()`, `дыбыс_деңгейі()`, `дыбыс_ойнат(жол)`, `дыбысты_тоқтат()`.
+    Record,
+    StopRecording,
+    IsRecording,
+    SoundLevel,
+    PlaySound,
+    StopSound,
+    /// `бейне_жазу(камера, жол)` (0.10, see `media::video`).
+    RecordVideo,
 }
 
 impl LibOp {
@@ -509,6 +525,17 @@ impl LibOp {
             LibOp::Args => "аргументтер",
             LibOp::Env => "орта_айнымалысы",
             LibOp::Open => "жүйеде_аш",
+            LibOp::Cameras => "камералар",
+            LibOp::CameraOn => "камера_қос",
+            LibOp::CameraOff => "камера_тоқтат",
+            LibOp::CameraSnapshot => "суретке_түсір",
+            LibOp::Record => "микрофон_жазу",
+            LibOp::StopRecording => "жазуды_тоқтат",
+            LibOp::IsRecording => "жазып_жатыр_ма",
+            LibOp::SoundLevel => "дыбыс_деңгейі",
+            LibOp::PlaySound => "дыбыс_ойнат",
+            LibOp::StopSound => "дыбысты_тоқтат",
+            LibOp::RecordVideo => "бейне_жазу",
             LibOp::WriteFile => "файл_жаз",
             LibOp::AppendFile => "файл_қос",
             LibOp::FileExists => "файл_бар_ма",

@@ -84,6 +84,9 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         uses_dialog: false,
         uses_clipboard: false,
         uses_system: false,
+        uses_media: false,
+        uses_camera: false,
+        uses_microphone: false,
         uses_args: false,
     };
     // Functions in order: a function's enclosing function comes first, and records where the
@@ -209,15 +212,26 @@ pub fn generate(module: &Module, sources: &Sources) -> Result<String> {
         // A headless window's script can put text on the program's own clipboard.
         c.push_str("#define KZA_CLIP 1\n");
     }
+    if gen.uses_camera {
+        c.push_str(CAMERA_MARK);
+    }
+    if gen.uses_microphone {
+        c.push_str(MICROPHONE_MARK);
+    }
     c.push_str(&constants(sources));
     c.push('\n');
     c.push_str(RUNTIME);
-    if gen.uses_ui || gen.uses_clipboard || gen.uses_system {
+    if gen.uses_ui || gen.uses_clipboard || gen.uses_system || gen.uses_media {
         // The X11 connection: windows, the clipboard and the screen's size on Linux.
         c.push_str(X11_RUNTIME);
     }
-    if gen.uses_ui {
+    if gen.uses_ui || gen.uses_media {
+        // A camera's frame is a picture: the drawing runtime's pictures, PNG and frames (a
+        // program with a camera but no window stays a console program on Windows).
         c.push_str(&ui_runtime());
+    }
+    if gen.uses_media {
+        c.push_str(&media_runtime());
     }
     if gen.uses_net {
         c.push_str(&net_runtime());
@@ -373,6 +387,8 @@ fn ui_runtime() -> String {
         ("KZA_MSG_UI_BAD_COLOR", session::BAD_COLOR),
         ("KZA_MSG_UI_BAD_KEY", session::BAD_KEY),
         ("KZA_MSG_UI_NO_BACKEND", session::NO_BACKEND),
+        ("KZA_MSG_UI_BAD_WAIT", session::BAD_WAIT),
+        ("KZA_MSG_UI_NO_SUCH_WINDOW", session::NO_SUCH_WINDOW),
         ("KZA_MSG_UI_BAD_SCRIPT", session::BAD_SCRIPT),
         ("KZA_MSG_UI_NO_SCRIPT", session::NO_SCRIPT),
         ("KZA_WORD_UI_FRAME", "кадр"),
@@ -382,6 +398,9 @@ fn ui_runtime() -> String {
         ("KZA_MSG_IMG_NOT_PNG", crate::ui::image::NOT_PNG),
         ("KZA_MSG_IMG_BROKEN", crate::ui::image::BROKEN),
         ("KZA_MSG_IMG_TOO_BIG", crate::ui::image::TOO_BIG),
+        ("KZA_CAM_PREFIX", crate::media::PREFIX),
+        ("KZA_MSG_CAM_NOT_ON", crate::media::NOT_ON),
+        ("KZA_MSG_CAM_NOT_A_CAMERA", crate::media::NOT_A_CAMERA),
     ] {
         writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
     }
@@ -395,6 +414,46 @@ fn ui_runtime() -> String {
 }
 
 const UI_RUNTIME: &str = include_str!("../runtime/kza_ui.c");
+const MEDIA_RUNTIME: &str = include_str!("../runtime/kza_media.c");
+/// In generated C: the program turns a camera on (0.10).
+pub const CAMERA_MARK: &str = "#define KZA_USES_CAMERA 1\n";
+/// In generated C: the program records the microphone (0.10).
+pub const MICROPHONE_MARK: &str = "#define KZA_USES_MICROPHONE 1\n";
+
+/// Cameras (0.10, docs/MEDIA.md): the messages of `src/media`, then `runtime/kza_media.c`.
+fn media_runtime() -> String {
+    use crate::media;
+    let mut c = String::from(
+        "\n/* ---------------------------------------------------------------- cameras */\n\n",
+    );
+    for (name, text) in [
+        ("KZA_MSG_CAM_NONE", media::NO_CAMERA),
+        ("KZA_MSG_CAM_NO_SUCH", media::NO_SUCH_CAMERA),
+        ("KZA_MSG_CAM_NO_FRAME", media::NO_FRAME),
+        ("KZA_MSG_CAM_NO_PERMISSION", media::NO_PERMISSION),
+        ("KZA_MSG_CAM_FAILED", media::FAILED),
+        ("KZA_CAM_FAKE_NAME", media::FAKE_NAME),
+        ("KZA_MSG_MIC_NONE", media::sound::NO_MICROPHONE),
+        ("KZA_MSG_MIC_NO_PERMISSION", media::sound::MIC_NO_PERMISSION),
+        ("KZA_MSG_MIC_FAILED", media::sound::MIC_FAILED),
+        ("KZA_MSG_SND_BUSY", media::sound::BUSY),
+        ("KZA_MSG_SND_NOT_WAV", media::sound::NOT_WAV),
+        ("KZA_MSG_SND_WAV_KIND", media::sound::WAV_KIND),
+        ("KZA_MSG_SND_FAILED", media::sound::PLAY_FAILED),
+        ("KZA_MSG_SND_FAKE_BAD", media::sound::FAKE_BAD),
+    ] {
+        writeln!(c, "static const char {name}[] = {};", c_string(text)).unwrap();
+    }
+    writeln!(
+        c,
+        "#define KZA_CAM_FAKE_WIDTH {}\n#define KZA_CAM_FAKE_HEIGHT {}",
+        media::FAKE_WIDTH,
+        media::FAKE_HEIGHT
+    )
+    .unwrap();
+    c.push_str(MEDIA_RUNTIME);
+    c
+}
 const X11_RUNTIME: &str = include_str!("../runtime/kza_x11.c");
 const IMAGE_RUNTIME: &str = include_str!("../runtime/kza_image.c");
 
@@ -815,6 +874,12 @@ struct Gen<'a> {
     uses_clipboard: bool,
     /// The system: runtime/kza_system.c.
     uses_system: bool,
+    /// Cameras (0.10): `runtime/kza_media.c`, with the drawing runtime's pictures and PNG.
+    uses_media: bool,
+    /// The camera or the microphone is turned on: `kzrunb build --app` says why in
+    /// `Info.plist` ([`CAMERA_MARK`], [`MICROPHONE_MARK`]).
+    uses_camera: bool,
+    uses_microphone: bool,
     /// `аргументтер()`: main() keeps argc and argv.
     uses_args: bool,
 }
@@ -1659,7 +1724,19 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         let a = |i: usize| v[i].as_str();
         let at = format!("{line}, {col}");
         let (ty, value) = match builtin {
-            Builtin::UiIsOpen => ("bool", "kza_ui_is_open()".to_string()),
+            Builtin::UiIsOpen => ("bool", format!("kza_ui_is_open_number({})", a(0))),
+            Builtin::UiCurrent => ("int64_t", "kza_ui_current()".to_string()),
+            Builtin::UiNewWindow => (
+                "int64_t",
+                format!(
+                    "kza_ui_open_another({}, {}, {}, {}, {at})",
+                    a(0),
+                    a(1),
+                    a(2),
+                    a(3)
+                ),
+            ),
+            Builtin::UiFocused => ("int64_t", "kza_ui_focused()".to_string()),
             Builtin::UiWidth => ("int64_t", format!("kza_ui_size(0, {at})")),
             Builtin::UiHeight => ("int64_t", format!("kza_ui_size(1, {at})")),
             Builtin::UiTextWidth => (
@@ -1695,9 +1772,12 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             statement => {
                 let call = match statement {
                     Builtin::UiOpen => format!("kza_ui_open({}, {}, {}, {at})", a(0), a(1), a(2)),
-                    Builtin::UiFrame => format!("kza_ui_frame(0, {at})"),
-                    Builtin::UiWait => format!("kza_ui_frame(1, {at})"),
-                    Builtin::UiClose => "kza_ui_close()".to_string(),
+                    // wait, limited, the limit in ms (below 0: an error in kza_ui_frame)
+                    Builtin::UiFrame => format!("kza_ui_frame(0, 0, 0, {at})"),
+                    Builtin::UiWait if v.is_empty() => format!("kza_ui_frame(1, 0, 0, {at})"),
+                    Builtin::UiWait => format!("kza_ui_frame(1, 1, {}, {at})", a(0)),
+                    Builtin::UiClose => format!("kza_ui_close_number({}, {at})", a(0)),
+                    Builtin::UiSelect => format!("kza_ui_select({}, {at})", a(0)),
                     Builtin::UiClear => format!("kza_ui_clear({}, {at})", a(0)),
                     Builtin::UiClip => {
                         format!("kza_ui_clip({}, {}, {}, {}, {at})", a(0), a(1), a(2), a(3))
@@ -1711,6 +1791,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                         format!("kza_ui_act({} ? KZA_ACT_DARK : KZA_ACT_LIGHT, {at})", a(0))
                     }
                     Builtin::UiFrameless => format!("kza_ui_frameless({at})"),
+                    Builtin::UiSavePicture => format!("kza_ui_save_picture({}, {at})", a(0)),
                     Builtin::UiImage => format!(
                         "kza_ui_image({}, {}, {}, {}, {}, {at})",
                         a(0),
@@ -1910,6 +1991,69 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             LibOp::Env => {
                 self.uses_system = true;
                 ("kza_str", format!("kza_sys_env({})", arg(0)))
+            }
+            LibOp::Cameras => {
+                self.uses_media = true;
+                ("kza_list *", "kza_cam_list()".to_string())
+            }
+            LibOp::CameraOn => {
+                self.uses_media = true;
+                self.uses_camera = true;
+                ("kza_str", format!("kza_cam_on({}, {line}, {col})", arg(0)))
+            }
+            LibOp::CameraOff => {
+                self.uses_media = true;
+                self.line(format!("kza_cam_off({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::CameraSnapshot => {
+                self.uses_media = true;
+                self.line(format!(
+                    "kza_cam_snapshot({}, {}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok("NULL".to_string());
+            }
+            LibOp::Record => {
+                self.uses_media = true;
+                self.uses_microphone = true;
+                self.line(format!("kza_snd_record({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::StopRecording => {
+                self.uses_media = true;
+                self.line(format!("kza_snd_stop({line}, {col});"));
+                return Ok("NULL".to_string());
+            }
+            LibOp::IsRecording => {
+                self.uses_media = true;
+                ("bool", "kza_snd_recording()".to_string())
+            }
+            LibOp::SoundLevel => {
+                self.uses_media = true;
+                ("int64_t", "kza_snd_level()".to_string())
+            }
+            LibOp::PlaySound => {
+                self.uses_media = true;
+                self.line(format!("kza_snd_play({}, {line}, {col});", arg(0)));
+                return Ok("NULL".to_string());
+            }
+            LibOp::RecordVideo => {
+                self.uses_media = true;
+                self.uses_camera = true;
+                self.uses_microphone = true;
+                self.line(format!(
+                    "kza_vid_record({}, {}, {line}, {col});",
+                    arg(0),
+                    arg(1)
+                ));
+                return Ok("NULL".to_string());
+            }
+            LibOp::StopSound => {
+                self.uses_media = true;
+                self.line("kza_snd_stop_playing();");
+                return Ok("NULL".to_string());
             }
             LibOp::Open => {
                 self.uses_system = true;

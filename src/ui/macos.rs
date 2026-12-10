@@ -356,57 +356,12 @@ impl Window {
         }
     }
 
-    /// Handles the system's events for `seconds`, or (`wait`) until some input has come.
-    /// Returns the input, in order; `Event::Resize` and `Event::Close` too.
-    pub fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
-        let mut events = Vec::new();
-        let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+    /// Keeps this window above `owner` and moves it with it (`терезе_аш(…, иесі)`).
+    pub fn attach_to(&self, owner: &Window) {
         unsafe {
-            let pool = (self.pool_push)();
-            let date = self.class("NSDate");
-            let next: extern "C" fn(Id, Sel, u64, Id, Id, i8) -> Id = std::mem::transmute(self.msg);
-            let mut got = false;
-            loop {
-                let until: Id = if wait && !got {
-                    self.m0(date, "distantFuture")
-                } else {
-                    let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-                    if !wait && left > 0.0 {
-                        self.m1(date, "dateWithTimeIntervalSinceNow:", left)
-                    } else {
-                        self.m0(date, "distantPast")
-                    }
-                };
-                let ev = next(
-                    self.app,
-                    self.sel("nextEventMatchingMask:untilDate:inMode:dequeue:"),
-                    u64::MAX,
-                    until,
-                    self.mode,
-                    1,
-                );
-                if ev.is_null() {
-                    break;
-                }
-                if self.event(ev, &mut events) {
-                    got = true;
-                }
-                if !self.is_visible() {
-                    events.push(Event::Close);
-                    break;
-                }
-                if self.measure() {
-                    let _: () = self.m1(self.layer, "setContentsScale:", self.scale);
-                    events.push(Event::Resize(self.width, self.height, self.scale));
-                    got = true;
-                }
-                if events.last() == Some(&Event::Close) {
-                    break;
-                }
-            }
-            (self.pool_pop)(pool);
+            let add: extern "C" fn(Id, Sel, Id, i64) = std::mem::transmute(self.msg);
+            add(owner.win, self.sel("addChildWindow:ordered:"), self.win, 1); // NSWindowAbove
         }
-        events
     }
 
     /// One event from the system; whether it is input for the program.
@@ -530,6 +485,80 @@ impl Window {
             }
         }
     }
+}
+
+/// Handles the system's events for all the program's windows (0.10: several): each event goes
+/// to the window it is for (`[event window]`); events for none go to the system. `wait`: until
+/// some input has come, at most `seconds` (`f64::INFINITY`: no limit); otherwise for
+/// `seconds`. The input with its window's number, in order; `Event::Resize` and
+/// `Event::Close` too.
+pub fn pump(windows: &mut [(usize, &mut Window)], wait: bool, seconds: f64) -> Vec<(usize, Event)> {
+    let mut events = Vec::new();
+    if windows.is_empty() {
+        return events;
+    }
+    let limit = seconds.is_finite();
+    let end = Instant::now() + Duration::from_secs_f64(if limit { seconds.max(0.0) } else { 0.0 });
+    unsafe {
+        let first = &windows[0].1;
+        let (app, mode, msg) = (first.app, first.mode, first.msg);
+        let pool = (first.pool_push)();
+        let pool_pop = first.pool_pop;
+        let date = first.class("NSDate");
+        let next: extern "C" fn(Id, Sel, u64, Id, Id, i8) -> Id = std::mem::transmute(msg);
+        let next_sel = first.sel("nextEventMatchingMask:untilDate:inMode:dequeue:");
+        let mut got = false;
+        loop {
+            let first = &windows[0].1;
+            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
+            let until: Id = if wait && !got && !limit {
+                first.m0(date, "distantFuture")
+            } else if (wait && !got || !wait) && left > 0.0 {
+                first.m1(date, "dateWithTimeIntervalSinceNow:", left)
+            } else {
+                first.m0(date, "distantPast")
+            };
+            let ev = next(app, next_sel, u64::MAX, until, mode, 1);
+            if ev.is_null() {
+                break;
+            }
+            let target: Id = first.m0(ev, "window");
+            let at = windows
+                .iter()
+                .position(|(_, w)| !target.is_null() && w.win == target);
+            match at {
+                Some(i) => {
+                    let (n, w) = &mut windows[i];
+                    let mut out = Vec::new();
+                    if w.event(ev, &mut out) {
+                        got = true;
+                    }
+                    events.extend(out.into_iter().map(|e| (*n, e)));
+                }
+                None => {
+                    let _: () = windows[0].1.m1(app, "sendEvent:", ev);
+                }
+            }
+            let mut closed = false;
+            for (n, w) in windows.iter_mut() {
+                if !w.is_visible() {
+                    if !events.contains(&(*n, Event::Close)) {
+                        events.push((*n, Event::Close));
+                    }
+                    closed = true;
+                } else if w.measure() {
+                    let _: () = w.m1(w.layer, "setContentsScale:", w.scale);
+                    events.push((*n, Event::Resize(w.width, w.height, w.scale)));
+                    got = true;
+                }
+            }
+            if closed || events.last().is_some_and(|(_, e)| *e == Event::Close) {
+                break;
+            }
+        }
+        pool_pop(pool);
+    }
+    events
 }
 
 /// A key by its place on the keyboard (virtual key code).

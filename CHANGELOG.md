@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.10.0 — 2026-12-10
+
+Timers, several windows, the camera and the microphone: a KZA application ticks by itself,
+opens «Баптаулар» in a window of its own, takes pictures, records sound and video and plays
+sound back — on macOS, Windows, Linux and in the playground.
+
+- **Timers and waiting:** `оқиға_күт(мс)` waits for input at most `мс` milliseconds (frames go
+  on without input). In `@терезе`, `қ.таймер_қос(мс, функция)` and `қ.секунд_сайын(функция)`
+  give a `Таймер` (`тоқтат()`, `қайта_қос()`): an application that nobody touches still
+  updates — a clock, «Жүйе туралы».
+- **Several windows:** `терезе_аш(ені, биіктігі, атауы, иесі?)` opens another window and gives
+  its number; `терезені_таңда(нөмір)` sends drawing and input to it; `таңдалған_терезе()`,
+  `белсенді_терезе()`; `терезе_ашық_па(нөмір)`, `терезе_жап(нөмір)`. An owned window stays
+  above its owner and closes with it. On macOS (an `NSWindow` each, a child window), Windows
+  (an `HWND` each, owned), Linux (a connection each, `WM_TRANSIENT_FOR`) and in the playground
+  (a canvas each, panels that can be dragged). Without a window a script's `3 @2 басу` is
+  window 2's.
+- **`@терезе`:** `Терезе(атауы, ені, биіктігі)` — another window of the application with the API
+  of `Қосымша` (`қос`, `көрсет()`, `жап()`, `жасыр()`, `жабылғанда`); one loop serves every
+  window; `қ.модаль_көрсет(т)` — a modal window: the others wait, Esc closes it, a message
+  (`хабар_көрсет`) blocks the others too. `КамераКөрінісі(камера)` shows a camera live.
+- **Pictures:** `терезе_суретін_сақта(жол)` saves the window's picture as PNG — KZA writes PNG
+  now, the same bytes interpreted and compiled.
+- **The camera:** `камералар()`, `камера_қос(нөмір)`, `камера_тоқтат(камера)`; the camera's
+  newest frame is a picture (`сурет_сал("камера:0", …)`); `суретке_түсір(камера, жол)` saves it.
+  AVFoundation on macOS, Media Foundation on Windows, V4L2 on Linux, `getUserMedia` in the
+  playground. The system asks the user first; a refusal is `камераға рұқсат берілмеді`.
+- **Sound:** `микрофон_жазу(жол)` records a WAV file (16-bit, mono, 44 100 Hz),
+  `жазуды_тоқтат()`, `жазып_жатыр_ма()`, `дыбыс_деңгейі()` (0–100), `дыбыс_ойнат(жол)`,
+  `дыбысты_тоқтат()` — AudioQueue, winmm, ALSA, an `AudioWorklet` in the playground. A program
+  that ends while recording still writes its file; a sound plays to its end.
+- **Video:** `бейне_жазу(камера, жол)` records the camera, with the microphone's sound, into a
+  QuickTime `.mov` (Motion JPEG 4:2:0 + PCM) — KZA's own encoder, the same bytes everywhere;
+  QuickTime and VLC open it.
+- **`kzrunb build --app`** adds `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` to
+  `Info.plist` when the program uses the camera or the microphone.
+- **Examples and lessons:** «Камера» (`examples/kamera.kza`: snapshots, video, sound, a
+  gallery), «Жазбалар» with a modal «Баптаулар» window, «Жүйе туралы» on a timer; lesson 21
+  (several windows) and lesson 22 (the camera and sound) of the tutorial — 22 lessons now.
+- **Testing:** `KZA_CAMERA_FAKE` (colour bars, or a PNG) and `KZA_MIC_FAKE=<wav>` stand in for
+  the camera and the microphone — tests never turn the real ones on; `KZA_CAMERA_REAL=1` and
+  `KZA_MIC_REAL=1` check the real devices by hand. PNG, WAV and MOV are compared byte for byte
+  interpreted and compiled, the encoders are fuzzed; real windows are tested on every system
+  (`KZA_UI_REAL=1`, also in CI on Windows and under Xvfb).
+- **Fixed:** a compiled program printed a float that lies exactly halfway between its two
+  shortest forms differently from `kzrunb run` (`1614809532616517.25`: `…517.2` instead of
+  `…517.3`, numbers around 10¹⁵ ending in .25 or .75) — now both round it up. Found by a
+  longer fuzzing run.
+- VS Code extension 0.10.0: highlighting for every new built-in and class, snippets
+  `таймер`, `терезе_аш`, `модаль`, `камера`, `дыбыс_жазу`, `бейне`.
+
 ## 0.9.0 — 2026-12-09
 
 The clipboard, modules and the system: a KZA program can copy and paste, be split into

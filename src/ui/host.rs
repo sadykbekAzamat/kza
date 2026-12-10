@@ -39,17 +39,34 @@ macro_rules! each {
 
 #[cfg(any(unix, windows))]
 impl Window {
-    fn open(width: f64, height: f64, title: &str, focus: bool, frameless: bool) -> Option<Window> {
+    fn open(
+        width: f64,
+        height: f64,
+        title: &str,
+        focus: bool,
+        frameless: bool,
+        owner: Option<&Window>,
+    ) -> Option<Window> {
         #[cfg(unix)]
         if super::x11::wanted() {
-            return super::x11::Window::open(width, height, title, focus, frameless)
+            let owner = owner.and_then(|o| match o {
+                Window::X11(w) => Some(w.id()),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            });
+            return super::x11::Window::open(width, height, title, focus, frameless, owner)
                 .map(Window::X11);
         }
         #[cfg(target_os = "macos")]
         return super::macos::Window::open(width, height, title, focus, frameless).map(Window::Mac);
         #[cfg(windows)]
-        return super::windows::Window::open(width, height, title, focus, frameless)
-            .map(Window::Win);
+        {
+            let owner = owner.map(|o| match o {
+                Window::Win(w) => w,
+            });
+            return super::windows::Window::open(width, height, title, focus, frameless, owner)
+                .map(Window::Win);
+        }
         #[allow(unreachable_code)]
         None
     }
@@ -60,10 +77,6 @@ impl Window {
 
     fn present(&mut self, pixels: *const u32, width: usize, height: usize) {
         each!(self, w => w.present(pixels, width, height))
-    }
-
-    fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
-        each!(self, w => w.pump(wait, seconds))
     }
 
     fn close(&mut self) {
@@ -77,6 +90,54 @@ impl Window {
     fn is_visible(&self) -> bool {
         each!(self, w => w.is_visible())
     }
+
+    /// Keeps `self` above `owner` (and, on macOS, moves it with it).
+    fn attach_to(&self, owner: &Window) {
+        #[cfg(target_os = "macos")]
+        if let (Window::Mac(w), Window::Mac(o)) = (self, owner) {
+            w.attach_to(o);
+        }
+        let _ = owner;
+    }
+}
+
+/// The input of all windows, each event with its window's number (see `macos::pump`); the
+/// systems with one window pump it alone.
+#[cfg(any(unix, windows))]
+fn pump_all(windows: &mut [(usize, Window)], wait: bool, seconds: f64) -> Vec<(usize, Event)> {
+    #[cfg(windows)]
+    {
+        let mut wins: Vec<(usize, &mut super::windows::Window)> = windows
+            .iter_mut()
+            .map(|(n, w)| match w {
+                Window::Win(w) => (*n, w),
+            })
+            .collect();
+        super::windows::pump(&mut wins, wait, seconds)
+    }
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        if windows.iter().all(|(_, w)| matches!(w, Window::Mac(_))) {
+            let mut macs: Vec<(usize, &mut super::macos::Window)> = windows
+                .iter_mut()
+                .filter_map(|(n, w)| match w {
+                    Window::Mac(m) => Some((*n, m)),
+                    _ => None,
+                })
+                .collect();
+            return super::macos::pump(&mut macs, wait, seconds);
+        }
+        let mut x11: Vec<(usize, &mut super::x11::Window)> = windows
+            .iter_mut()
+            .filter_map(|(n, w)| match w {
+                Window::X11(x) => Some((*n, x)),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            })
+            .collect();
+        super::x11::pump(&mut x11, wait, seconds)
+    }
 }
 
 /// The pixels of the program's picture. The program waits until the host has shown them, so
@@ -85,9 +146,23 @@ pub struct Pixels(pub *const u32);
 // SAFETY: the program's thread is blocked on the reply while the host reads the pixels.
 unsafe impl Send for Pixels {}
 
+/// One window's picture in a frame.
+pub struct Picture {
+    /// The window's number (from 1).
+    pub number: usize,
+    pub pixels: Pixels,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// What the program asks of the host. Windows go by their numbers (0.10: several); the
+/// systems open one so far (30.3–30.4 bring more).
 pub enum Request {
-    /// Open the window: the reply is its size and scale, or `None` if none can be opened.
+    /// Open window `number`: the reply is its size and scale, or `None` if none can be opened.
     Open {
+        number: usize,
+        /// The window it belongs to (0: none).
+        owner: usize,
         width: f64,
         height: f64,
         title: String,
@@ -96,22 +171,22 @@ pub enum Request {
         frameless: bool,
         reply: Sender<Option<(f64, f64, f64)>>,
     },
-    /// `терезе_атауы`, `терезе_кішірейт`, … (no answer).
-    Act(Action),
+    /// `терезе_атауы`, `терезе_кішірейт`, … for a window (no answer).
+    Act(usize, Action),
     /// A file dialog (`dialogs::ask`), shown on this thread; its answer.
     Dialog(crate::dialogs::Dialog, Sender<Result<String, String>>),
     /// Read the clipboard (`None`) or write the text (`clipboard`), on this thread.
     Clipboard(Option<String>, Sender<Result<String, String>>),
-    /// Show the picture, then the input of the next frame (`wait`: until there is some).
+    /// Show the open windows' pictures, then the input of the next frame, each event with its
+    /// window's number (`wait`: until there is some, at most that many seconds —
+    /// `f64::INFINITY` for no limit; `None`: a sixtieth of a second).
     Frame {
-        pixels: Pixels,
-        width: usize,
-        height: usize,
-        wait: bool,
-        reply: Sender<Vec<Event>>,
+        pictures: Vec<Picture>,
+        wait: Option<f64>,
+        reply: Sender<Vec<(usize, Event)>>,
     },
-    /// The program closed the window (`терезе_жап`, `KZA_UI_FRAMES`).
-    Close,
+    /// The program closed a window (`терезе_жап`, `KZA_UI_FRAMES`).
+    Close(usize),
     /// The program has ended.
     Done,
 }
@@ -152,11 +227,15 @@ pub fn serve<T>(
 ) -> std::thread::Result<T> {
     #[cfg(any(unix, windows))]
     {
-        let mut window: Option<Window> = None;
-        let mut open = false;
+        // The open windows by their numbers.
+        let mut windows: Vec<(usize, Window)> = Vec::new();
+        let find =
+            |windows: &[(usize, Window)], n: usize| windows.iter().position(|(k, _)| *k == n);
         while let Ok(request) = requests.recv() {
             match request {
                 Request::Open {
+                    number,
+                    owner,
                     width,
                     height,
                     title,
@@ -164,37 +243,58 @@ pub fn serve<T>(
                     frameless,
                     reply,
                 } => {
-                    window = Window::open(width, height, &title, focus, frameless);
-                    open = window.is_some();
-                    let _ = reply.send(window.as_ref().map(Window::size));
+                    let owner = find(&windows, owner);
+                    let window = Window::open(
+                        width,
+                        height,
+                        &title,
+                        focus,
+                        frameless,
+                        owner.map(|i| &windows[i].1),
+                    );
+                    let size = window.as_ref().map(Window::size);
+                    if let Some(w) = window {
+                        if let Some(i) = owner {
+                            w.attach_to(&windows[i].1);
+                        }
+                        windows.push((number, w));
+                    }
+                    let _ = reply.send(size);
                 }
                 Request::Frame {
-                    pixels,
-                    width,
-                    height,
+                    pictures,
                     wait,
                     reply,
                 } => {
-                    let mut events = Vec::new();
-                    if let Some(w) = window.as_mut().filter(|_| open) {
-                        w.present(pixels.0, width, height);
-                        events = w.pump(wait, 1.0 / 60.0);
-                        if events.contains(&Event::Close) {
-                            w.close();
-                            open = false;
+                    for picture in &pictures {
+                        if let Some(i) = find(&windows, picture.number) {
+                            windows[i]
+                                .1
+                                .present(picture.pixels.0, picture.width, picture.height);
+                        }
+                    }
+                    let events = match wait {
+                        None => pump_all(&mut windows, false, 1.0 / 60.0),
+                        Some(seconds) => pump_all(&mut windows, true, seconds),
+                    };
+                    // Windows the user closed go.
+                    for (n, e) in &events {
+                        if *e == Event::Close {
+                            if let Some(i) = find(&windows, *n) {
+                                windows.remove(i).1.close();
+                            }
                         }
                     }
                     let _ = reply.send(events);
                 }
-                Request::Close => {
-                    if let Some(w) = window.as_mut().filter(|_| open) {
-                        w.close();
+                Request::Close(number) => {
+                    if let Some(i) = find(&windows, number) {
+                        windows.remove(i).1.close();
                     }
-                    open = false;
                 }
-                Request::Act(action) => {
-                    if let Some(w) = window.as_mut().filter(|_| open) {
-                        w.act(action);
+                Request::Act(number, action) => {
+                    if let Some(i) = find(&windows, number) {
+                        windows[i].1.act(action);
                     }
                 }
                 Request::Dialog(dialog, reply) => {
@@ -208,10 +308,20 @@ pub fn serve<T>(
         }
         let result = program.join();
         let test_window = std::env::var_os("KZA_UI_FRAMES").is_some_and(|v| !v.is_empty());
-        if let (Some(w), Ok(value)) = (window.as_mut(), result.as_ref()) {
-            if open && !test_window && ended_well(value) {
-                while !w.pump(true, 0.0).contains(&Event::Close) && w.is_visible() {}
+        // The windows stay until the user closes them.
+        if result.as_ref().is_ok_and(&ended_well) && !test_window {
+            while !windows.is_empty() {
+                for (n, e) in pump_all(&mut windows, true, f64::INFINITY) {
+                    if e == Event::Close {
+                        if let Some(i) = find(&windows, n) {
+                            windows.remove(i).1.close();
+                        }
+                    }
+                }
+                windows.retain(|(_, w)| w.is_visible());
             }
+        }
+        for (_, mut w) in windows {
             w.close();
         }
         result

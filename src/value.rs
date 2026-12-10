@@ -233,7 +233,27 @@ pub enum Builtin {
     UiMaximize,
     UiDrag,
     UiDark,
+    // Several windows (0.10).
+    UiNewWindow,
+    UiSelect,
+    UiCurrent,
+    UiFocused,
+    // Camera, microphone and video (0.10, docs/MEDIA.md).
+    UiSavePicture,
     UiFrameless,
+    // Cameras (0.10, docs/MEDIA.md): work without a window.
+    Cameras,
+    CameraOn,
+    CameraOff,
+    CameraSnapshot,
+    // Sound (0.10, docs/MEDIA.md).
+    Record,
+    StopRecording,
+    IsRecording,
+    SoundLevel,
+    PlaySound,
+    StopSound,
+    RecordVideo,
     // Networking (docs/NET.md).
     NetRequest,
     NetStart,
@@ -266,7 +286,7 @@ pub enum Builtin {
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 95] = [
+    pub const ALL: [Builtin; 111] = [
         Builtin::Print,
         Builtin::Read,
         Builtin::Len,
@@ -336,7 +356,23 @@ impl Builtin {
         Builtin::UiMaximize,
         Builtin::UiDrag,
         Builtin::UiDark,
+        Builtin::UiNewWindow,
+        Builtin::UiSelect,
+        Builtin::UiCurrent,
+        Builtin::UiFocused,
+        Builtin::UiSavePicture,
         Builtin::UiFrameless,
+        Builtin::Cameras,
+        Builtin::CameraOn,
+        Builtin::CameraOff,
+        Builtin::CameraSnapshot,
+        Builtin::Record,
+        Builtin::StopRecording,
+        Builtin::IsRecording,
+        Builtin::SoundLevel,
+        Builtin::PlaySound,
+        Builtin::StopSound,
+        Builtin::RecordVideo,
         Builtin::NetRequest,
         Builtin::NetStart,
         Builtin::NetDone,
@@ -435,7 +471,23 @@ impl Builtin {
             Builtin::UiMaximize => "терезе_үлкейт",
             Builtin::UiDrag => "терезе_сүйре",
             Builtin::UiDark => "терезе_қараңғы",
+            Builtin::UiNewWindow => "терезе_аш",
+            Builtin::UiSelect => "терезені_таңда",
+            Builtin::UiCurrent => "таңдалған_терезе",
+            Builtin::UiFocused => "белсенді_терезе",
+            Builtin::UiSavePicture => "терезе_суретін_сақта",
             Builtin::UiFrameless => "терезе_жақтаусыз",
+            Builtin::Cameras => "камералар",
+            Builtin::CameraOn => "камера_қос",
+            Builtin::CameraOff => "камера_тоқтат",
+            Builtin::CameraSnapshot => "суретке_түсір",
+            Builtin::Record => "микрофон_жазу",
+            Builtin::StopRecording => "жазуды_тоқтат",
+            Builtin::IsRecording => "жазып_жатыр_ма",
+            Builtin::SoundLevel => "дыбыс_деңгейі",
+            Builtin::PlaySound => "дыбыс_ойнат",
+            Builtin::StopSound => "дыбысты_тоқтат",
+            Builtin::RecordVideo => "бейне_жазу",
             Builtin::NetRequest => "желі_сұрау",
             Builtin::NetStart => "желі_бастау",
             Builtin::NetDone => "желі_дайын_ба",
@@ -481,10 +533,7 @@ impl Builtin {
             | Builtin::Max
             | Builtin::WriteFile
             | Builtin::AppendFile => Some((2, 2)),
-            Builtin::UiIsOpen
-            | Builtin::UiFrame
-            | Builtin::UiWait
-            | Builtin::UiClose
+            Builtin::UiFrame
             | Builtin::UiWidth
             | Builtin::UiHeight
             | Builtin::UiMouseX
@@ -519,7 +568,20 @@ impl Builtin {
             | Builtin::Cpus
             | Builtin::Memory
             | Builtin::Args => Some((0, 0)),
-            Builtin::UiTitle | Builtin::UiDark => Some((1, 1)),
+            Builtin::UiTitle | Builtin::UiDark | Builtin::UiSavePicture => Some((1, 1)),
+            Builtin::UiWait | Builtin::UiIsOpen | Builtin::UiClose => Some((0, 1)),
+            Builtin::UiNewWindow => Some((3, 4)),
+            Builtin::UiSelect => Some((1, 1)),
+            Builtin::Cameras => Some((0, 0)),
+            Builtin::CameraOn => Some((0, 1)),
+            Builtin::CameraOff => Some((1, 1)),
+            Builtin::CameraSnapshot | Builtin::RecordVideo => Some((2, 2)),
+            Builtin::Record | Builtin::PlaySound => Some((1, 1)),
+            Builtin::StopRecording
+            | Builtin::IsRecording
+            | Builtin::SoundLevel
+            | Builtin::StopSound => Some((0, 0)),
+            Builtin::UiCurrent | Builtin::UiFocused => Some((0, 0)),
             Builtin::DataDir
             | Builtin::MakeDir
             | Builtin::ListDir

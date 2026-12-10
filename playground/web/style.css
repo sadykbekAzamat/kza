@@ -215,6 +215,15 @@ main {
 }
 .screen:focus-visible { outline: 2px solid var(--brand); }
 .window-note { padding: 6px 14px 10px; font-size: 13px; color: var(--muted); }
+/* More windows of a program (0.10: терезе_аш, Терезе): panels over the page */
+.float-window {
+  position: fixed;
+  z-index: 20;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+.float-window .window-bar { cursor: move; user-select: none; touch-action: none; }
 
 .panel { display: flex; flex-direction: column; min-height: 0; }
 
@@ -270,7 +279,7 @@ footer {
   .examples select { flex: 1; min-width: 0; max-width: none; }
   .side .output-panel { flex: none; min-height: 220px; }
   .side .input-panel { flex: none; min-height: 120px; }
-  .window-panel { max-height: none; }
+  .window-panel:not(.float-window) { max-height: none; }
   .top { flex-direction: column; align-items: flex-start; gap: 6px; }
   .status { margin-left: 0; width: 100%; }
 }

@@ -398,6 +398,231 @@ broken:
     return KZA_IMG_BROKEN;
 }
 
+/* ------------------------------------------------------------ writing PNG (0.10) */
+
+/* image::encode_png, byte for byte: 8-bit RGB (alpha left out); each row's filter the one whose
+ * bytes have the smallest sum of absolute values (as signed bytes, the first on a tie); one
+ * final deflate block with the fixed Huffman codes and a greedy LZ77 (image::deflate_fixed). */
+
+typedef struct {
+    kza_buf *out;
+    uint64_t bits;
+    unsigned count;
+} kza_bitw;
+
+static void kza_bitw_put(kza_bitw *w, uint32_t value, unsigned count) {
+    w->bits |= (uint64_t)value << w->count;
+    w->count += count;
+    while (w->count >= 8) {
+        char byte = (char)(w->bits & 255);
+        kza_buf_add_bytes(w->out, &byte, 1);
+        w->bits >>= 8;
+        w->count -= 8;
+    }
+}
+
+static void kza_bitw_code(kza_bitw *w, uint32_t code, unsigned length) {
+    uint32_t reversed = 0;
+    unsigned i;
+    for (i = 0; i < length; i++) reversed |= ((code >> i) & 1u) << (length - 1 - i);
+    kza_bitw_put(w, reversed, length);
+}
+
+static void kza_bitw_symbol(kza_bitw *w, uint32_t s) {
+    if (s <= 143) kza_bitw_code(w, 0x30 + s, 8);
+    else if (s <= 255) kza_bitw_code(w, 0x190 + s - 144, 9);
+    else if (s <= 279) kza_bitw_code(w, s - 256, 7);
+    else kza_bitw_code(w, 0xc0 + s - 280, 8);
+}
+
+static const uint16_t kza_len_base[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                          31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const uint8_t kza_len_extra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                                          2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const uint16_t kza_dist_base[30] = {1,    2,    3,    4,    5,    7,     9,     13,    17,  25,
+                                           33,   49,   65,   97,   129,  193,   257,   385,   513, 769,
+                                           1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+static const uint8_t kza_dist_extra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6,
+                                           6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+static size_t kza_lz_hash(const unsigned char *d, size_t at) {
+    uint32_t v = ((uint32_t)d[at] << 16) | ((uint32_t)d[at + 1] << 8) | d[at + 2];
+    return (size_t)((uint32_t)(v * 2654435761u) >> 17);
+}
+
+static void kza_deflate_fixed(const unsigned char *data, size_t n, kza_buf *out) {
+    uint32_t *head = (uint32_t *)calloc((size_t)1 << 15, sizeof(uint32_t));
+    kza_bitw w;
+    size_t i = 0;
+    if (!head) abort();
+    w.out = out;
+    w.bits = 0;
+    w.count = 0;
+    kza_bitw_put(&w, 1, 1);
+    kza_bitw_put(&w, 1, 2);
+    while (i < n) {
+        size_t length = 0, distance = 0;
+        if (i + 3 <= n) {
+            size_t seen = head[kza_lz_hash(data, i)];
+            if (seen > 0 && i - (seen - 1) <= 32768) {
+                size_t from = seen - 1, most = n - i < 258 ? n - i : 258, l = 0;
+                while (l < most && data[from + l] == data[i + l]) l++;
+                if (l >= 3) {
+                    length = l;
+                    distance = i - from;
+                }
+            }
+        }
+        if (length >= 3) {
+            int k = 28, d = 29;
+            size_t p;
+            while (kza_len_base[k] > length) k--;
+            kza_bitw_symbol(&w, 257u + (uint32_t)k);
+            kza_bitw_put(&w, (uint32_t)(length - kza_len_base[k]), kza_len_extra[k]);
+            while (kza_dist_base[d] > distance) d--;
+            kza_bitw_code(&w, (uint32_t)d, 5);
+            kza_bitw_put(&w, (uint32_t)(distance - kza_dist_base[d]), kza_dist_extra[d]);
+            for (p = i; p < i + length; p++)
+                if (p + 3 <= n) head[kza_lz_hash(data, p)] = (uint32_t)(p + 1);
+            i += length;
+        } else {
+            kza_bitw_symbol(&w, data[i]);
+            if (i + 3 <= n) head[kza_lz_hash(data, i)] = (uint32_t)(i + 1);
+            i++;
+        }
+    }
+    kza_bitw_symbol(&w, 256);
+    if (w.count > 0) {
+        char byte = (char)(w.bits & 255);
+        kza_buf_add_bytes(out, &byte, 1);
+    }
+    free(head);
+}
+
+static uint32_t kza_crc_table[256];
+
+static uint32_t kza_crc(uint32_t crc, const unsigned char *p, size_t n) {
+    size_t i;
+    if (!kza_crc_table[1]) {
+        uint32_t k;
+        for (k = 0; k < 256; k++) {
+            uint32_t c = k;
+            int j;
+            for (j = 0; j < 8; j++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            kza_crc_table[k] = c;
+        }
+    }
+    for (i = 0; i < n; i++) crc = kza_crc_table[(crc ^ p[i]) & 255] ^ (crc >> 8);
+    return crc;
+}
+
+static void kza_put_be32(kza_buf *b, uint32_t v) {
+    char bytes[4];
+    bytes[0] = (char)(v >> 24);
+    bytes[1] = (char)(v >> 16);
+    bytes[2] = (char)(v >> 8);
+    bytes[3] = (char)v;
+    kza_buf_add_bytes(b, bytes, 4);
+}
+
+static void kza_png_chunk(kza_buf *out, const char *kind, const unsigned char *data, size_t n) {
+    uint32_t crc;
+    kza_put_be32(out, (uint32_t)n);
+    kza_buf_add_bytes(out, kind, 4);
+    if (n > 0) kza_buf_add_bytes(out, (const char *)data, n);
+    crc = kza_crc(0xffffffffu, (const unsigned char *)kind, 4);
+    crc = kza_crc(crc, data, n);
+    kza_put_be32(out, ~crc);
+}
+
+static unsigned char kza_paeth(unsigned char a, unsigned char b, unsigned char c) {
+    int p = (int)a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    return pb <= pc ? b : c;
+}
+
+/* A PNG file of `w × h` pixels (0xAARRGGBB) into out. */
+static void kza_png_encode(const uint32_t *pixels, size_t w, size_t h, kza_buf *out) {
+    size_t row = w * 3, x, y, i;
+    unsigned char *raw = (unsigned char *)malloc((row + 1) * h + 1);
+    unsigned char *prev = (unsigned char *)calloc(row + 1, 1), *cur = (unsigned char *)malloc(row + 1);
+    unsigned char *best = (unsigned char *)malloc(row + 1), *trial = (unsigned char *)malloc(row + 1);
+    unsigned char header[13];
+    uint32_t a1 = 1, b1 = 0;
+    size_t at = 0;
+    kza_buf zlib;
+    if (!raw || !prev || !cur || !best || !trial) abort();
+    for (y = 0; y < h; y++) {
+        int kind, best_kind = 0;
+        uint64_t best_sum = UINT64_MAX;
+        unsigned char *t;
+        for (x = 0; x < w; x++) {
+            uint32_t p = pixels[y * w + x];
+            cur[x * 3] = (unsigned char)(p >> 16);
+            cur[x * 3 + 1] = (unsigned char)(p >> 8);
+            cur[x * 3 + 2] = (unsigned char)p;
+        }
+        for (kind = 0; kind < 5; kind++) {
+            uint64_t sum = 0;
+            for (i = 0; i < row; i++) {
+                unsigned char a = i >= 3 ? cur[i - 3] : 0, b = prev[i], c = i >= 3 ? prev[i - 3] : 0, predicted, v;
+                predicted = kind == 0   ? 0
+                            : kind == 1 ? a
+                            : kind == 2 ? b
+                            : kind == 3 ? (unsigned char)(((unsigned)a + b) / 2)
+                                        : kza_paeth(a, b, c);
+                v = (unsigned char)(cur[i] - predicted);
+                trial[i] = v;
+                sum += v < 128 ? v : 256u - v;
+            }
+            if (sum < best_sum) {
+                best_sum = sum;
+                best_kind = kind;
+                if (row > 0) memcpy(best, trial, row);
+            }
+        }
+        raw[at++] = (unsigned char)best_kind;
+        if (row > 0) memcpy(raw + at, best, row);
+        at += row;
+        t = prev;
+        prev = cur;
+        cur = t;
+    }
+    kza_buf_init(&zlib);
+    kza_buf_add_bytes(&zlib, "\x78\x01", 2);
+    kza_deflate_fixed(raw, at, &zlib);
+    for (i = 0; i < at; i += 5552) {
+        size_t j, end = i + 5552 < at ? i + 5552 : at;
+        for (j = i; j < end; j++) {
+            a1 += raw[j];
+            b1 += a1;
+        }
+        a1 %= 65521;
+        b1 %= 65521;
+    }
+    kza_put_be32(&zlib, (b1 << 16) | a1);
+    kza_buf_add_bytes(out, "\x89PNG\r\n\x1a\n", 8);
+    header[0] = (unsigned char)(w >> 24);
+    header[1] = (unsigned char)(w >> 16);
+    header[2] = (unsigned char)(w >> 8);
+    header[3] = (unsigned char)w;
+    header[4] = (unsigned char)(h >> 24);
+    header[5] = (unsigned char)(h >> 16);
+    header[6] = (unsigned char)(h >> 8);
+    header[7] = (unsigned char)h;
+    header[8] = 8;
+    header[9] = 2;
+    header[10] = header[11] = header[12] = 0;
+    kza_png_chunk(out, "IHDR", header, 13);
+    kza_png_chunk(out, "IDAT", (const unsigned char *)zlib.data, zlib.len);
+    kza_png_chunk(out, "IEND", NULL, 0); /* zlib's bytes are the collector's */
+    free(raw);
+    free(prev);
+    free(cur);
+    free(best);
+    free(trial);
+}
+
 /* ------------------------------------------------------------ icons */
 
 /* image::shrunk: size x size, each pixel the average of those it covers (by opacity). */

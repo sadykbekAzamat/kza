@@ -1,7 +1,7 @@
 # KZA graphics and UI — design (KZA 0.7)
 
-Status: implemented in 0.7.0, extended for desktop applications in 0.8.0 and with the
-clipboard in 0.9.0 (December 2026);
+Status: implemented in 0.7.0, extended for desktop applications in 0.8.0, with the
+clipboard in 0.9.0, and with timers, several windows and cameras in 0.10.0 (December 2026);
 this document describes how. The Kazakh names may still change before 1.0.
 
 KZA programs today write text to a console. 0.7 lets them open a window, draw, read the mouse
@@ -39,7 +39,7 @@ in `kzrunb run`, as a native executable on Windows and macOS, and in the playgro
 | `терезе(ені, биіктігі, атауы)` | Opens the window: width and height in points, title. A second call is an error. |
 | `терезе_ашық_па(): логикалық` | `ақиқат` until the user closes the window (or `терезе_жап()`). |
 | `кадр()` | Shows what was drawn, waits for the next frame (60 per second), reads the input. For animation and games. |
-| `оқиға_күт()` | Shows what was drawn and sleeps until something happens (a click, a key, a resize). For applications: no CPU while idle. |
+| `оқиға_күт(мс?)` | Shows what was drawn and sleeps until something happens (a click, a key, a resize). For applications: no CPU while idle. 0.10: with `мс`, at most that many milliseconds — a clock or a timer wakes without input (below 0: an error). |
 | `терезе_жап()` | Closes the window. |
 | `терезе_ені(): бүтін`, `терезе_биіктігі(): бүтін` | The current size in points; the user may resize the window. |
 | `терезе_атауы(мәтін)` | A new title (0.8). |
@@ -67,6 +67,25 @@ A program draws a frame, then calls `кадр()` or `оқиға_күт()`:
 }
 ```
 
+A clock that redraws once a second, and at once on input (0.10):
+
+```kza
+терезе(300, 120, "Сағат");
+әзірге терезе_ашық_па() {
+    фон("ақ");
+    мәтін_сал(мәтінге(уақыт() / 1000 % 60), 20, 40, 32, "қара");
+    оқиға_күт(1000 - уақыт() % 1000);   // until the next second, or input
+}
+```
+
+`оқиға_күт(мс)` (0.10) waits like `оқиға_күт()` but ends after `мс` milliseconds at the latest:
+the hosts give their wait a time-out (`nextEventMatchingMask` with a date on macOS,
+`MsgWaitForMultipleObjects` with milliseconds on Windows, `poll` on X11, `Atomics.wait` with
+milliseconds in the playground). A test window (`KZA_UI_FRAMES`) still waits the limit, as it
+can never hang; without a window (`KZA_UI_HEADLESS`) a frame with nothing in the script
+sleeps `мс`, so a program's timers see the time go by. While requests run in the background
+it is a `кадр()`, like `оқиға_күт()`.
+
 Drawing happens on the next frame's buffer; nothing is shown until `кадр()`/`оқиға_күт()`.
 When the program ends with the window open, the window stays until the user closes it (like
 a console program that waits for Enter when double-clicked).
@@ -86,7 +105,8 @@ Coordinates and sizes are numbers in **points** (`бөлшек`; integers are wi
 | `мәтін_сал(мәтін, х, у, өлшем, түс)` | Text, its top left corner at (х, у), `өлшем` points high; a 6th argument `ақиқат` makes it bold. |
 | `мәтін_ені(мәтін, өлшем): бөлшек` | The width the text would take (bold: a 3rd argument `ақиқат`). |
 | `сурет_сал(жол, х, у, ені?, биіктігі?)` | A PNG picture from a file, its top left corner at (х, у): its own size (a pixel a point), `ені` and `биіктігі`, or one of them with the proportions kept (`-1` for the other). |
-| `сурет_ені(жол): бүтін`, `сурет_биіктігі(жол): бүтін` | A picture's size in pixels; no window needed. |
+| `сурет_ені(жол): бүтін`, `сурет_биіктігі(жол): бүтін` | A picture's size in pixels; no window needed. 0.10: `жол` may be a camera's picture, `"камера:0"` from `камера_қос()` — its newest frame (`docs/MEDIA.md`). |
+| `терезе_суретін_сақта(жол)` | 0.10: saves the selected window's picture, as drawn so far, as a PNG file in pixels (8-bit RGB; on a Retina screen twice the points). The same bytes in `kzrunb run`, compiled programs and the playground (there into a data folder). |
 | `қию(х, у, ені, биіктігі)` | From now on, draw only inside this rectangle (edges rounded to pixels) — and inside the clip before it: clips nest. |
 | `қиюды_тоқтат()` | Back to the clip before the last `қию` (nothing if there is none). Each frame starts without a clip. |
 
@@ -167,6 +187,53 @@ How each system does it (`src/clipboard.rs`; the C runtime the same):
 into an `Өріс` joins them into one), and a right-click menu: «Қиып алу», «Көшіру», «Қою»,
 «Барлығын белгілеу».
 
+### Several windows (0.10)
+
+A program may open more windows than one: a palette next to a drawing, «Баптаулар» over an
+application, a second document. The functions of this page keep working on one window — the
+**selected** one — so nothing changes for programs with one window.
+
+| Function | Meaning |
+|---|---|
+| `терезе_аш(ені, биіктігі, атауы, иесі?): бүтін` | Opens another window and gives its number (the first window ever is 1, as with `терезе`; then 2, 3, …; numbers are not reused). `иесі`: the window it belongs to — it stays above it and closes with it |
+| `терезені_таңда(нөмір)` | Drawing, input, `терезе_ені`, `терезе_атауы` and the rest go to that window from now on (opening a window does not select it) |
+| `таңдалған_терезе(): бүтін` | The selected window (0 before any) |
+| `белсенді_терезе(): бүтін` | The window with the keyboard — the last one opened or pressed in; 0 when it is closed |
+| `терезе_ашық_па(нөмір?)`, `терезе_жап(нөмір?)` | That window (without a number, or 0: the selected one); no such window is not open, and closing it is an error |
+
+- **Frames are the program's:** `кадр()` and `оқиға_күт(мс?)` show every open window's
+  picture and read the input of all; each window has its own «during the last frame» input
+  and its own picture.
+- **Closing:** the user closes any window; the program sees it with `терезе_ашық_па(н)`.
+  Windows owned by a closed window close with it. When window 1 closes the others stay —
+  the program decides (a loop `әзірге терезе_ашық_па(1)` usually ends there).
+- **Without a window:** a script's `3 @2 басу` is an event for window 2 (without `@`, window
+  1). `KZA_UI_TRACE` prints `кадр <n> @<k> <hash>` for each window after the first, and
+  `терезе @<k> ашу <атауы>`; `KZA_UI_DUMP` writes `frame-<n>-<k>.ppm`.
+- **Errors:** `5 нөмірлі терезе жоқ`; `терезе(...)` a second time says to use `терезе_аш`.
+- **Hosts** (30.2–30.7):
+  - `ui/host.rs` — requests with a window's number, a picture for each in a frame, events
+    tagged with their window;
+  - macOS (**done in 30.3**) — an `NSWindow` each, one Dock icon; one pump reads the app's
+    queue and gives each event to its window (`[event window]`), each window keeps its own
+    modifier keys; an owned window is the owner's child (`addChildWindow:ordered:`: above it,
+    moving with it);
+  - Windows (**done in 30.4**) — an `HWND` each of one class (registered once), each with its
+    own state found by its `HWND` in the window procedure; one pump drains the thread's
+    messages for all; an owned window is created with its owner as the parent (`hWndParent`):
+    above it, minimized and closed with it;
+  - X11 (**done in 30.5**) — a connection each (the server's window ids are global, so an
+    owned window names its owner in `WM_TRANSIENT_FOR` across connections); one pump reads
+    what has come on each and then `poll`s all their sockets;
+  - the playground (**done in 30.7**) — a canvas each: window 1 in its panel above the
+    output, the others in panels over the page beside their owner's, dragged by the title;
+    a frame sends every open window's picture, input comes back as `@k` lines;
+  - the C runtime — an array of windows, the same rules (`session.rs` is the reference).
+- **`@терезе` (done in 30.6):** `Терезе(атауы, ені, биіктігі)` — another window of the
+  application (see `Терезе` below); one `Қосымша.іске_қос` serves every window;
+  `қ.модаль_көрсет(т)` — while a modal window is open the others get no input and it stays
+  above its owner.
+
 ## Level 2: widgets
 
 A library written in KZA (`lib/tereze.kza`), loaded with `жүкте "@терезе";` (the `@` marks a
@@ -174,7 +241,9 @@ library built into `kzrunb` and the playground). It builds on level 1:
 
 | Class | What it is |
 |---|---|
-| `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme (`.қараңғы()`), focus and main loop (`.іске_қос()`, `.жап()`); `.қос(элемент)` adds to its column. |
+| `Қосымша(атауы, ені, биіктігі)` | The application: its window, theme (`.қараңғы()`), focus and main loop (`.іске_қос()`, `.жап()`); `.қос(элемент)` adds to its column. 0.10: `.таймер_қос(мс, функция): Таймер` and `.секунд_сайын(функция): Таймер` call a function every `мс` milliseconds (every second) while nobody touches the window — a clock, a refresh; `т.тоқтат()`, `т.қайта_қос()`. The loop calls the timers that are due before it draws (inside a message too), then waits with `оқиға_күт(мс)` until the next one; a timer is not called again while its function runs (one that shows a message), and late calls do not pile up. |
+| `КамераКөрінісі(камера)` | 0.10: a camera's picture (`камера_қос()`'s name) — its newest frame, its proportions kept, in the middle; «Камера жоқ» without a camera, «Камера күтілуде…» before the first frame. While it shows, the application draws every frame (`docs/MEDIA.md`); `.көрінетін_ені`, `.көрінетін_биіктігі` (320 × 240). Example: [`kamera.kza`](../examples/kamera.kza), lesson 22. |
+| `Терезе(атауы, ені, биіктігі)` | 0.10: another window of the application — «Баптаулар», «Анықтама», a palette. The API of `Қосымша` for its own content: `.қос(элемент)`, `.мәзір_жолағын_қой(...)`, `.қараңғы()` (without it, the application's theme), `.атауын_өзгерт(...)`, `.хабар_көрсет(...)`, `.сұрақ_қой(...)`, its own focus, tooltips and popups. `.көрсет()` opens it (before `іске_қос` — when the application starts), `.жап()` closes it, `.жасыр()` closes it without calling `.жабылғанда`, `.ашық_па()`; shown again, it is a new window with the same widgets and state. `.жабылғанда = функция() {...}` runs when the user or the program closes it. It belongs to the main window: it stays above it and closes with it. `қ.модаль_көрсет(т)` opens it as a **modal** window and returns when it closes: meanwhile the other windows draw and the timers tick but get no input, and Esc closes it. A message (`хабар_көрсет`) in any window blocks the others the same way. The system draws its title bar (`өз_тақырыбы()` is the main window's only). Examples: «Баптаулар» in [`zhazbalar.kza`](../examples/zhazbalar.kza), lesson 21 of the [tutorial](oqulyq/21-terezeler.md). |
 | `Жазу(мәтіні)` | A label: `өлшемі`, `қалың`, `оңға` (right-aligned), `түсі`; lines by `\n`. |
 | `Батырма(мәтіні, басқанда)` | A button; `басқанда` is a function called on a click, Enter or Space; `негізгі` colours it. |
 | `Өріс(кеңес)` | A one-line text field: typing in any layout, a cursor (click, ←/→, Home/End), Backspace, Delete; `өзгергенде(мәтін)`, `енгізгенде(мәтін)` (Enter), `.орнат(мәтін)`. 0.9: a selection (dragging, Shift, ⌘/Ctrl+A; `.белгіленгені()`), ⌘/Ctrl + C, X, V (several lines are pasted as one, joined by spaces) and Z (undo, the last 100 changes; `.орнат` forgets them), a right-click menu «Қиып алу», «Көшіру», «Қою», «Барлығын белгілеу» (a program can set `.мәзірі` to its own). |

@@ -56,10 +56,32 @@ pub fn read(path: &str) -> Result<Vec<u8>, Fail> {
     sys::read(path)
 }
 
+/// The message of `файл_оқы` for a file whose bytes could not be read (0.10: sound).
+pub fn read_error(path: &str, fail: Fail) -> String {
+    explain(path, fail, NOT_FOUND, FILE_CANNOT_READ)
+}
+
 /// `файл_жаз` (`append`: `файл_қос`).
 pub fn write_text(path: &str, text: &str, append: bool) -> Result<(), String> {
     sys::write(path, text.as_bytes(), append)
         .map_err(|f| explain(path, f, NO_FOLDER, FILE_CANNOT_WRITE))
+}
+
+/// A file made anew, written bit by bit (0.10: video); the errors of `файл_жаз`. Not in the
+/// playground, whose files are written whole.
+#[cfg(not(target_family = "wasm"))]
+pub fn create(path: &str) -> Result<std::fs::File, String> {
+    sys::create(path).map_err(|f| explain(path, f, NO_FOLDER, FILE_CANNOT_WRITE))
+}
+
+/// The message of `файл_жаз` when writing a file made with [`create`] failed.
+pub fn write_error(path: &str) -> String {
+    message(path, FILE_CANNOT_WRITE)
+}
+
+/// A file of bytes, made anew (0.10: pictures, sound, video); the errors of `файл_жаз`.
+pub fn write_bytes(path: &str, bytes: &[u8]) -> Result<(), String> {
+    sys::write(path, bytes, false).map_err(|f| explain(path, f, NO_FOLDER, FILE_CANNOT_WRITE))
 }
 
 /// `файл_бар_ма`
@@ -260,6 +282,11 @@ mod sys {
 
     pub fn read(path: &str) -> Done<Vec<u8>> {
         std::fs::read(path).map_err(fail)
+    }
+
+    /// A file made anew, to be written bit by bit (0.10: video).
+    pub fn create(path: &str) -> Done<std::fs::File> {
+        std::fs::File::create(path).map_err(fail)
     }
 
     pub fn write(path: &str, bytes: &[u8], append: bool) -> Done<()> {

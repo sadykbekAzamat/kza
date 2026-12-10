@@ -105,10 +105,18 @@ pub fn kza_icns() -> Vec<u8> {
     icns_from_pngs(&pngs).expect("the KZA icon's sizes")
 }
 
+/// What a program asks of macOS's privacy (0.10): an application without the key for it is
+/// stopped when it turns the camera or the microphone on.
+#[derive(Clone, Copy, Default)]
+pub struct Privacy {
+    pub camera: bool,
+    pub microphone: bool,
+}
+
 /// `Contents/Info.plist` of a macOS `.app`: `name` is shown, `executable` is the file in
 /// `Contents/MacOS`, `id` (the source file's name) makes the bundle identifier, the icon is
-/// `Contents/Resources/icon.icns`.
-pub fn info_plist(name: &str, executable: &str, id: &str) -> String {
+/// `Contents/Resources/icon.icns`; `privacy`: the reasons macOS shows when it asks the user.
+pub fn info_plist(name: &str, executable: &str, id: &str, privacy: Privacy) -> String {
     let xml = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -126,6 +134,13 @@ pub fn info_plist(name: &str, executable: &str, id: &str) -> String {
         .join("-");
     if id.is_empty() {
         id = "program".into();
+    }
+    let mut asks = String::new();
+    if privacy.camera {
+        asks.push_str("    <key>NSCameraUsageDescription</key>\n    <string>Бағдарлама камераны пайдаланады.</string>\n");
+    }
+    if privacy.microphone {
+        asks.push_str("    <key>NSMicrophoneUsageDescription</key>\n    <string>Бағдарлама микрофонды пайдаланады.</string>\n");
     }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -156,7 +171,7 @@ pub fn info_plist(name: &str, executable: &str, id: &str) -> String {
     <string>11.0</string>
     <key>CFBundleGetInfoString</key>
     <string>KZA тілінде жазылған (kzrunb {version})</string>
-</dict>
+{asks}</dict>
 </plist>
 "#,
         name = xml(name),
@@ -199,9 +214,22 @@ mod tests {
             .map(|(_, p)| p)
             .collect();
         assert_eq!(icns_from_pngs(&small), Err(BAD_ICON_SIZE));
-        let plist = info_plist("Калькулятор <1>", "Калькулятор", "kalkulyator-ui");
+        let plist = info_plist(
+            "Калькулятор <1>",
+            "Калькулятор",
+            "kalkulyator-ui",
+            Privacy::default(),
+        );
         assert!(plist.contains("<string>Калькулятор &lt;1&gt;</string>"));
         assert!(plist.contains("<string>kz.kza.app.kalkulyator-ui</string>"));
-        assert!(info_plist("а", "а", "сурет").contains("<string>kz.kza.app.program</string>"));
+        assert!(!plist.contains("UsageDescription"));
+        let camera = Privacy {
+            camera: true,
+            microphone: false,
+        };
+        let plist = info_plist("а", "а", "сурет", camera);
+        assert!(plist.contains("<string>kz.kza.app.program</string>"));
+        assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
+        assert!(!plist.contains("NSMicrophoneUsageDescription"));
     }
 }

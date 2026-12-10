@@ -36,7 +36,7 @@ error messages are in Kazakh. The goal is a language that compiles to native exe
 (through C, built with Clang/LLVM or GCC), and an ecosystem around it: the `kzrunb` CLI, a
 package manager, editor support and a standard library.
 
-> **Status: early development (v0.9).** The front end (lexer, parser, AST), a static type
+> **Status: early development (v0.10).** The front end (lexer, parser, AST), a static type
 > checker and a reference interpreter work today, and `kzrunb build` compiles every program
 > the interpreter runs into a native executable. See the [roadmap](#roadmap).
 
@@ -45,10 +45,11 @@ package manager, editor support and a standard library.
 The [**playground**](https://sadykbekazamat.github.io/kza/) runs KZA in a web browser — write
 a program and press **Іске қосу** (Ctrl+Enter); nothing to install.
 
-**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 20 short
+**Learning KZA:** the [tutorial in Kazakh](docs/oqulyq/README.md) (*KZA оқулығы*) has 22 short
 lessons, from the first `жаз` to classes, a game, dictionaries, catching errors,
 inheritance, programs with windows and buttons, requests to the internet with JSON, a desktop
-application and modules, each with an example that opens in the playground. A project of
+application, modules, several windows and the camera with sound, each with an example that
+opens in the playground. A project of
 several files: [`examples/dukan`](examples/dukan).
 
 ## Install
@@ -67,7 +68,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.9.0` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.10.0` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
@@ -236,9 +237,11 @@ dialogs, files of its own, pictures.
   `kzrunb build app.kza --icon icon.png` gives an executable its icon, `--app` makes a macOS
   `.app`.
 
-The notes application above is [`zhazbalar.kza`](examples/zhazbalar.kza); a form with every
-widget is [`forma.kza`](examples/forma.kza); lesson 19 of the [tutorial](docs/oqulyq/README.md)
-builds a small one.
+The notes application above is [`zhazbalar.kza`](examples/zhazbalar.kza) (0.10: its
+«Баптаулар» opens in a modal window); a form with every widget is
+[`forma.kza`](examples/forma.kza); lesson 19 of the [tutorial](docs/oqulyq/README.md) builds a
+small one, lesson 21 opens a palette and a modal window
+([`21-terezeler.kza`](docs/oqulyq/examples/21-terezeler.kza)).
 
 ## Networking and JSON
 
@@ -260,6 +263,56 @@ and Linux have) and JSON, in the playground too.
 the background, so a window stays responsive. `жүкте "@json";` reads and writes JSON on its
 own. Examples: [`valyuta.kza`](examples/valyuta.kza), [`aiyrbastau.kza`](examples/aiyrbastau.kza);
 the reference is [`docs/NET.md`](docs/NET.md).
+
+## New in 0.10: timers, several windows, the camera and sound
+
+**Timers.** An application updates by itself: `қ.секунд_сайын(функция)` and
+`қ.таймер_қос(мс, функция)` in `@терезе`, `оқиға_күт(мс)` below it (wait for input at most `мс`).
+
+**Several windows.** `Терезе` is another window of an application — a palette, «Баптаулар»;
+`қ.модаль_көрсет(т)` opens it modally (the others wait until it closes). Below `@терезе`,
+`терезе_аш(...)` gives a window's number and `терезені_таңда(нөмір)` sends drawing to it.
+
+```kza
+жүкте "@терезе";
+
+тұрақты сәлем = жаңа Жазу("Сәлем!");
+тұрақты қосымша = жаңа Қосымша("Сәлемдесу", 360, 200);
+тұрақты баптаулар = жаңа Терезе("Баптаулар", 300, 160);
+тұрақты өріс = жаңа Өріс("Сәлемдесу мәтіні");
+баптаулар.қос(өріс).қос(жаңа Батырма("Сақтау", функция() {
+    сәлем.мәтіні = өріс.мәтіні;
+    баптаулар.жап();
+}));
+қосымша.қос(сәлем).қос(жаңа Батырма("Баптаулар...", функция() {
+    қосымша.модаль_көрсет(баптаулар);
+}));
+қосымша.іске_қос();
+```
+
+**The camera, the microphone, sound and video** — on macOS, Windows, Linux and in the browser;
+the system asks the user first:
+
+```kza
+жүкте "@терезе";
+
+тұрақты камера = камера_қос();                  // "камера:0" — a picture for сурет_сал
+тұрақты қосымша = жаңа Қосымша("Камера", 480, 420);
+қосымша.қос(жаңа КамераКөрінісі(камера));
+қосымша.қос(жаңа Батырма("Суретке түсіру", функция() {
+    суретке_түсір(камера, "сурет.png");
+}));
+қосымша.қос(жаңа Батырма("Бейне жазу", функция() {
+    егер жазып_жатыр_ма() { жазуды_тоқтат(); } әйтпесе { бейне_жазу(камера, "бейне.mov"); }
+}));
+қосымша.іске_қос();
+```
+
+`микрофон_жазу("дауыс.wav")` records sound, `дыбыс_ойнат(жол)` plays it,
+`терезе_суретін_сақта(жол)` saves a window's picture. Video is QuickTime `.mov` (Motion JPEG and
+PCM) written by KZA itself. Tests use stand-ins — `KZA_CAMERA_FAKE`, `KZA_MIC_FAKE` — and never
+turn on a real camera. The full example is [`kamera.kza`](examples/kamera.kza); lessons 21–22
+of the [tutorial](docs/oqulyq/README.md); the design is [`docs/MEDIA.md`](docs/MEDIA.md).
 
 ## New in 0.9: the clipboard, modules, the system
 
@@ -309,7 +362,7 @@ file. To install from source:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.9.0.vsix
+code --install-extension kza-language-0.10.0.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
@@ -432,6 +485,11 @@ Folders and dialogs: `деректер_бумасы` (the application's data fol
 Networking: `желі_сұрау` (an HTTP request) · `желі_бастау` (in the background) — and the
 libraries `@желі`, `@json`, `@баптаулар` (settings).
 The clipboard: `буферге_жаз` · `буферден_оқы`.
+Several windows (0.10): `терезе_аш` · `терезені_таңда` · `таңдалған_терезе` · `белсенді_терезе` ·
+`терезе_суретін_сақта` (a window's picture as PNG); `оқиға_күт(мс)` waits at most `мс`.
+The camera and sound (0.10): `камералар` · `камера_қос` · `камера_тоқтат` · `суретке_түсір` ·
+`микрофон_жазу` · `бейне_жазу` · `жазуды_тоқтат` · `жазып_жатыр_ма` · `дыбыс_деңгейі` ·
+`дыбыс_ойнат` · `дыбысты_тоқтат`.
 The system (0.9): `батарея_деңгейі` · `қуатқа_қосулы_ма` · `желі_бар_ма` · `жүйе_нұсқасы` ·
 `жүйе_тілі` · `компьютер_аты` · `пайдаланушы_аты` · `экран_ені` / `экран_биіктігі` ·
 `процессор_саны` · `жад_көлемі` · `бос_орын` · `аргументтер` · `орта_айнымалысы` ·
@@ -546,7 +604,8 @@ The compiler is written in Rust with no external dependencies.
 - [x] A full desktop application in KZA: its own icon and title bar, files, «Open» / «Save»
   ([`zhazbalar.kza`](examples/zhazbalar.kza), 0.8)
 - [x] The clipboard; selection, copy, paste and undo in text fields (0.9)
-- [ ] Several windows
+- [x] Timers in applications; several windows and modal windows (0.10)
+- [x] The camera, the microphone, sound and video (0.10)
 
 The long-term vision (in Russian) is in [`start.md`](start.md).
 

@@ -261,6 +261,10 @@ pub fn compile_c(
                 // The clipboard's X11 thread (runtime/kza_clip.c) needs pthreads.
                 command.args(["-lm", "-lpthread"]);
             }
+            if cfg!(target_os = "linux") {
+                // ALSA through dlopen (runtime/kza_media.c): in libc since glibc 2.34.
+                command.arg("-ldl");
+            }
         }
         Compiler::Zig { target, .. } => {
             command.arg("cc");

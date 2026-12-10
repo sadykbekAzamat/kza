@@ -6,14 +6,19 @@
 //!   report (`stream` 1), UTF-8;
 //! - `kza_host_now() -> f64`: milliseconds since 1970 (for `уақыт` and random numbers);
 //! - `kza_host_sleep(ms: f64)`: `күт`;
-//! - `kza_host_ui_open(width, height, title_ptr, title_len) -> f64`: `терезе(...)` — the
-//!   canvas's pixels per point, or 0 when there is no canvas;
-//! - `kza_host_ui_frame(rgba_ptr, width, height, wait, out_ptr, out_len) -> usize`: show the
-//!   picture (RGBA, top row first), then write the next frame's input into `out` (events in
-//!   the headless script's words, one per line, see `kza::ui::session::parse_event`) and
-//!   return its length; `wait`: wait until there is some (`оқиға_күт`);
-//! - `kza_host_ui_close()`: the program closed its window;
-//! - `kza_host_ui_act(words, len)`: `терезе_атауы` and the like (only the title shows here);
+//! - `kza_host_ui_open(number, owner, width, height, title_ptr, title_len) -> f64`: `терезе(...)`
+//!   and `терезе_аш(...)` — window `number` (1, 2, …; `owner`: the window it belongs to, 0 for
+//!   none): its canvas's pixels per point, or 0 when there is no canvas;
+//! - `kza_host_ui_picture(number, rgba_ptr, width, height)`: a frame's picture of an open
+//!   window (RGBA, top row first), before `kza_host_ui_frame`;
+//! - `kza_host_ui_frame(wait, out_ptr, out_len) -> usize`: show the pictures, then write the
+//!   next frame's input into `out` (events in the headless script's words, one per line, `@k `
+//!   before window k's, see `kza::ui::session::parse_window_event`) and return its length;
+//!   `wait`: below 0 — a frame (`кадр`), else wait until there is some, at most `wait` ms
+//!   (`оқиға_күт(мс)`; infinity — no limit, `оқиға_күт()`);
+//! - `kza_host_ui_close(number)`: the program closed a window;
+//! - `kza_host_ui_act(number, words, len)`: `терезе_атауы` and the like (only the title shows
+//!   here);
 //! - `kza_host_http(request_ptr, request_len) -> usize`: an HTTP request (JSON, see
 //!   `kza::net::NetHost`), made at once; the answer's length in bytes, then
 //!   `kza_host_http_take(out_ptr)` copies the answer (JSON) there.
@@ -35,7 +40,7 @@ use std::slice;
 use std::sync::Once;
 
 use kza::stdlib::{self, Host};
-use kza::ui::session::{self, WindowHost};
+use kza::ui::session::{self, PagePicture, Wait, WindowHost};
 use kza::KzaError;
 
 #[link(wasm_import_module = "env")]
@@ -43,17 +48,18 @@ extern "C" {
     fn kza_host_write(stream: u32, ptr: *const u8, len: usize);
     fn kza_host_now() -> f64;
     fn kza_host_sleep(ms: f64);
-    fn kza_host_ui_open(width: f64, height: f64, title: *const u8, title_len: usize) -> f64;
-    fn kza_host_ui_frame(
-        rgba: *const u8,
-        width: usize,
-        height: usize,
-        wait: u32,
-        out: *mut u8,
-        out_len: usize,
-    ) -> usize;
-    fn kza_host_ui_close();
-    fn kza_host_ui_act(words: *const u8, len: usize);
+    fn kza_host_ui_open(
+        number: usize,
+        owner: usize,
+        width: f64,
+        height: f64,
+        title: *const u8,
+        title_len: usize,
+    ) -> f64;
+    fn kza_host_ui_picture(number: usize, rgba: *const u8, width: usize, height: usize);
+    fn kza_host_ui_frame(wait: f64, out: *mut u8, out_len: usize) -> usize;
+    fn kza_host_ui_close(number: usize);
+    fn kza_host_ui_act(number: usize, words: *const u8, len: usize);
     fn kza_host_http(request: *const u8, request_len: usize) -> usize;
     fn kza_host_http_take(out: *mut u8);
     fn kza_host_files() -> usize;
@@ -76,6 +82,12 @@ extern "C" {
     fn kza_host_system(name: *const u8, len: usize) -> usize;
     fn kza_host_system_take(out: *mut u8);
     fn kza_host_open(address: *const u8, len: usize);
+    fn kza_host_media(request: *const u8, len: usize) -> usize;
+    fn kza_host_media_take(out: *mut u8);
+    fn kza_host_camera_frame(index: u32, seen: f64, out: *mut u8, cap: usize) -> f64;
+    fn kza_host_mic_take(out: *mut i16, cap: usize) -> usize;
+    fn kza_host_play(channels: u32, rate: u32, bits: u32, data: *const u8, len: usize);
+    fn kza_host_play_stop();
 }
 
 /// `жүйеде_аш(адрес)`: the page opens a new tab.
@@ -90,6 +102,120 @@ fn system_fact(name: &str) -> String {
     let mut answer = vec![0u8; unsafe { kza_host_system(name.as_ptr(), name.len()) }];
     unsafe { kza_host_system_take(answer.as_mut_ptr()) };
     String::from_utf8_lossy(&answer).into_owned()
+}
+
+// ------------------------------------------------------------------ cameras and sound (0.10)
+
+/// A request to the page about its devices, and its answer (`cameras`, `camera_on 0`,
+/// `camera_off 0`, `mic_on`, `mic_off`; answers: names one a line, or `ok`, `permission`,
+/// `none`, `failed`).
+fn media_ask(request: &str) -> String {
+    // SAFETY: the page reads the request, then copies at most the length it gave.
+    let mut answer = vec![0u8; unsafe { kza_host_media(request.as_ptr(), request.len()) }];
+    unsafe { kza_host_media_take(answer.as_mut_ptr()) };
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// The page's answer to turning something on: nothing, or the program's message.
+fn media_on(request: &str, none: &str, permission: &str, failed: &str) -> Result<(), String> {
+    match media_ask(request).as_str() {
+        "ok" => Ok(()),
+        "permission" => Err(permission.into()),
+        "none" => Err(none.into()),
+        _ => Err(failed.into()),
+    }
+}
+
+fn media_cameras() -> Vec<String> {
+    media_ask("cameras").lines().map(str::to_string).collect()
+}
+
+fn media_camera_on(index: usize) -> Result<(), String> {
+    use kza::media::{FAILED, NO_CAMERA, NO_PERMISSION};
+    media_on(
+        &format!("camera_on {index}"),
+        NO_CAMERA,
+        NO_PERMISSION,
+        FAILED,
+    )
+}
+
+fn media_camera_off(index: usize) {
+    media_ask(&format!("camera_off {index}"));
+}
+
+/// The largest frame the page gives (it scales bigger ones down).
+const FRAME_BYTES: usize = 8 + 1280 * 720 * 4;
+
+fn media_camera_frame(index: usize, seen: u64) -> Option<kza::media::Frame> {
+    thread_local! {
+        static BYTES: RefCell<Vec<u8>> = RefCell::new(vec![0; FRAME_BYTES]);
+    }
+    BYTES.with(|bytes| {
+        let mut bytes = bytes.borrow_mut();
+        // SAFETY: the page writes at most FRAME_BYTES bytes.
+        let number = unsafe {
+            kza_host_camera_frame(index as u32, seen as f64, bytes.as_mut_ptr(), FRAME_BYTES)
+        };
+        if number < 1.0 {
+            return None;
+        }
+        let width = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let pixels = bytes[8..8 + width * height * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| 0xff00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
+            .collect();
+        Some(kza::media::Frame {
+            width,
+            height,
+            pixels,
+            number: number as u64,
+        })
+    })
+}
+
+fn media_mic_on() -> Result<(), String> {
+    use kza::media::sound::{MIC_FAILED, MIC_NO_PERMISSION, NO_MICROPHONE};
+    media_on("mic_on", NO_MICROPHONE, MIC_NO_PERMISSION, MIC_FAILED)
+}
+
+fn media_mic_take() -> Vec<i16> {
+    let mut all = Vec::new();
+    let mut chunk = vec![0i16; 44_100];
+    loop {
+        // SAFETY: the page writes at most `chunk.len()` samples.
+        let n = unsafe { kza_host_mic_take(chunk.as_mut_ptr(), chunk.len()) }.min(chunk.len());
+        all.extend_from_slice(&chunk[..n]);
+        if n < chunk.len() {
+            return all;
+        }
+    }
+}
+
+fn media_mic_off() {
+    media_ask("mic_off");
+}
+
+fn media_play(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Result<(), String> {
+    // SAFETY: the page copies the bytes before returning.
+    unsafe {
+        kza_host_play(
+            channels as u32,
+            rate,
+            bits as u32,
+            data.as_ptr(),
+            data.len(),
+        )
+    };
+    Ok(())
+}
+
+fn media_stop() {
+    // SAFETY: a plain call into the page.
+    unsafe { kza_host_play_stop() }
 }
 
 /// `буферге_жаз`: the page copies the text to the system's clipboard (the browser may refuse;
@@ -141,48 +267,52 @@ fn http(request: &str) -> String {
     String::from_utf8_lossy(&answer).into_owned()
 }
 
-fn ui_open(width: f64, height: f64, title: &str) -> Option<f64> {
+fn ui_open(number: usize, owner: usize, width: f64, height: f64, title: &str) -> Option<f64> {
     // SAFETY: the page reads the title before returning.
-    let scale = unsafe { kza_host_ui_open(width, height, title.as_ptr(), title.len()) };
+    let scale =
+        unsafe { kza_host_ui_open(number, owner, width, height, title.as_ptr(), title.len()) };
     (scale > 0.0).then_some(scale)
 }
 
-fn ui_frame(pixels: &[u32], width: usize, height: usize, wait: bool) -> String {
+fn ui_frame(pictures: &[PagePicture], wait: Wait) -> String {
+    let wait = match wait {
+        Wait::Frame => -1.0,
+        Wait::Input => f64::INFINITY,
+        Wait::Upto(ms) => ms as f64,
+    };
     thread_local! {
         static RGBA: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
     let mut input = vec![0u8; 16 * 1024];
-    let written = RGBA.with(|rgba| {
+    RGBA.with(|rgba| {
         let mut rgba = rgba.borrow_mut();
-        rgba.clear();
-        rgba.extend(
-            pixels
-                .iter()
-                .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]),
-        );
-        // SAFETY: the page copies the picture and writes at most `input.len()` bytes.
-        unsafe {
-            kza_host_ui_frame(
-                rgba.as_ptr(),
-                width,
-                height,
-                u32::from(wait),
-                input.as_mut_ptr(),
-                input.len(),
-            )
+        for picture in pictures {
+            rgba.clear();
+            rgba.extend(
+                picture
+                    .pixels
+                    .iter()
+                    .flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]),
+            );
+            // SAFETY: the page copies the picture before returning.
+            unsafe {
+                kza_host_ui_picture(picture.number, rgba.as_ptr(), picture.width, picture.height)
+            }
         }
     });
+    // SAFETY: the page writes at most `input.len()` bytes.
+    let written = unsafe { kza_host_ui_frame(wait, input.as_mut_ptr(), input.len()) };
     String::from_utf8_lossy(&input[..written.min(input.len())]).into_owned()
 }
 
-fn ui_close() {
+fn ui_close(number: usize) {
     // SAFETY: a plain call into the page.
-    unsafe { kza_host_ui_close() }
+    unsafe { kza_host_ui_close(number) }
 }
 
-fn ui_act(words: &str) {
+fn ui_act(number: usize, words: &str) {
     // SAFETY: the page reads the words before returning.
-    unsafe { kza_host_ui_act(words.as_ptr(), words.len()) }
+    unsafe { kza_host_ui_act(number, words.as_ptr(), words.len()) }
 }
 
 const OUTPUT: u32 = 0;
@@ -236,6 +366,17 @@ fn setup() {
         kza::dialogs::set_dialog_host(kza::dialogs::DialogHost { ask: dialog });
         kza::clipboard::set_clipboard_host(kza::clipboard::ClipboardHost {
             write: clipboard_write,
+        });
+        kza::media::set_media_host(kza::media::MediaHost {
+            cameras: media_cameras,
+            camera_on: media_camera_on,
+            camera_off: media_camera_off,
+            camera_frame: media_camera_frame,
+            mic_on: media_mic_on,
+            mic_take: media_mic_take,
+            mic_off: media_mic_off,
+            play: media_play,
+            stop: media_stop,
         });
         kza::system::set_system_host(kza::system::SystemHost {
             fact: system_fact,

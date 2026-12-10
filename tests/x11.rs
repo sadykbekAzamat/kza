@@ -37,6 +37,8 @@ struct Report {
     /// Pictures sent again after an Expose: whether each was the last frame.
     repaints: Vec<bool>,
     destroyed: bool,
+    /// The window the program created on this connection.
+    window: u32,
     window_size: (u16, u16),
     /// Messages to the window manager (SendEvent to the root): their type and data.
     wm_messages: Vec<(String, [u32; 5])>,
@@ -185,7 +187,7 @@ impl Server {
         self.stream.write_all(&r).unwrap();
     }
 
-    fn setup(&mut self) -> Option<()> {
+    fn setup(&mut self, id_base: u32) -> Option<()> {
         let head = self.read(12)?;
         if head[0] != b'l' || u16_at(&head, 2) != 11 {
             self.report
@@ -201,7 +203,7 @@ impl Server {
                 .push("setup: another authorization".into());
         }
         self.report.auth = data[..d].to_vec();
-        let hello = server_hello();
+        let hello = server_hello_with(id_base);
         self.stream.write_all(&hello).ok()?;
         for (name, atom) in [("RESOURCE_MANAGER", 23), ("WM_NAME", 39), ("WM_CLASS", 67)] {
             self.atoms.insert(name.into(), atom);
@@ -213,9 +215,14 @@ impl Server {
 /// The server's answer to a connection's setup: one screen of 1920×1080, TrueColor 24 bits in
 /// 32-bit pixels, requests up to `MAX_REQUEST`.
 fn server_hello() -> Vec<u8> {
+    server_hello_with(0x0040_0000)
+}
+
+/// The same with the ids of a connection of its own (0.10: a window each).
+fn server_hello_with(id_base: u32) -> Vec<u8> {
     let mut s = Vec::new();
     s.extend(1u32.to_le_bytes()); // release
-    s.extend(0x0040_0000u32.to_le_bytes()); // resource ids
+    s.extend(id_base.to_le_bytes()); // resource ids
     s.extend(0x001f_ffffu32.to_le_bytes());
     s.extend(0u32.to_le_bytes());
     s.extend(8u16.to_le_bytes()); // vendor
@@ -264,6 +271,35 @@ fn serve(listener: UnixListener, dpi: u32, plan: Plan) -> Report {
             }
         }
     };
+    serve_stream(stream, dpi, plan, 0x0040_0000)
+}
+
+/// Serves the windows of one program until `done`, a connection each (0.10): connection `i`
+/// gets `plans[i]` and ids of its own; what each saw, in the order they came.
+fn serve_many(
+    listener: UnixListener,
+    dpi: u32,
+    plans: Vec<Plan>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Vec<Report> {
+    listener.set_nonblocking(true).unwrap();
+    let mut plans = plans.into_iter();
+    let mut threads = Vec::new();
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let plan = plans.next().unwrap_or_default();
+                let base = 0x0040_0000 + threads.len() as u32 * 0x0020_0000;
+                threads.push(thread::spawn(move || serve_stream(stream, dpi, plan, base)));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    threads.into_iter().map(|t| t.join().unwrap()).collect()
+}
+
+/// Serves a connection, sending `plan` after its frames; what it saw.
+fn serve_stream(stream: UnixStream, dpi: u32, plan: Plan, id_base: u32) -> Report {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -280,7 +316,7 @@ fn serve(listener: UnixListener, dpi: u32, plan: Plan) -> Report {
         dpi,
         later: None,
     };
-    if server.setup().is_none() {
+    if server.setup(id_base).is_none() {
         server.report.problems.push("setup failed".into());
         return server.report;
     }
@@ -373,6 +409,7 @@ impl Server {
             43 => self.reply(0, &[0u8; 24]),
             1 => {
                 self.window = u32_at(b, 0);
+                self.report.window = self.window;
                 self.size = (u16_at(b, 12), u16_at(b, 14));
                 self.report.window_size = self.size;
                 if u32_at(b, 4) != ROOT || byte != 0 || u32_at(b, 24) != 0x811 {
@@ -1701,5 +1738,123 @@ fn x11_screen_size_with_a_stand_in_server() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.status.success(), "{how}");
+    }
+}
+
+/// `оқиға_күт(мс)` (0.10) over X11: with no input from the server the wait ends by its limit —
+/// a test window (`KZA_UI_FRAMES`) keeps the limit too — and input ends it early. The same in
+/// `kzrunb run` and the compiled program.
+#[test]
+fn x11_waits_with_a_limit() {
+    let source = work_dir().join("x11-limit.kza");
+    std::fs::write(
+        &source,
+        "терезе(64, 48, \"Таймер\");\nтұрақты басы = уақыт();\nайнымалы н = 0;\nәзірге терезе_ашық_па() {\n    фон(түс(н * 40, 0, 0));\n    н = н + 1;\n    оқиға_күт(150);\n}\nтұрақты өтті = уақыт() - басы;\nжаз(н, өтті >= 400, өтті < 5000);\n",
+    )
+    .unwrap();
+    let mut commands = vec![("run", {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+        c.arg("run").arg(&source);
+        c
+    })];
+    if let Some(exe) = build(&source, "x11-limit") {
+        commands.push(("exe", Command::new(exe)));
+    }
+    for (how, mut command) in commands {
+        command.env("KZA_UI_FRAMES", "4");
+        // The mouse moves after the second frame: the third wait ends at once.
+        let plan = vec![(2, vec![Input::Motion(10, 10)])];
+        let (output, report) = against_server(&format!("limit-{how}"), command, 96, None, plan);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{how}: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "4 ақиқат ақиқат\n",
+            "{how}: {stderr}"
+        );
+        assert!(report.problems.is_empty(), "{how}: {:?}", report.problems);
+        assert_eq!(report.frames.len(), 4, "{how}");
+    }
+}
+
+/// Several windows (0.10) over X11: each on a connection of its own (ids of its own), the
+/// second owned by the first (`WM_TRANSIENT_FOR` names the first's window), neither taking the
+/// focus; a press sent to the second window reaches the program as the second window's —
+/// the same in `kzrunb run` and the compiled program.
+#[test]
+fn x11_several_windows() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let source = work_dir().join("x11-several.kza");
+    std::fs::write(
+        &source,
+        "терезе(64, 48, \"Бір\");\nтұрақты е = терезе_аш(32, 32, \"Екі\", 1);\nайнымалы басу = 0;\nәзірге терезе_ашық_па(1) {\n    терезені_таңда(1);\n    фон(\"қызыл\");\n    егер тінтуір_басылды() { жаз(\"бірде\"); }\n    терезені_таңда(е);\n    фон(\"көк\");\n    егер тінтуір_басылды() {\n        басу = басу + 1;\n        жаз(\"екіде\", тінтуір_х(), тінтуір_у(), белсенді_терезе());\n    }\n    оқиға_күт(50);\n}\nжаз(басу, терезе_ені(), терезе_биіктігі());\n",
+    )
+    .unwrap();
+    let mut commands = vec![("run", {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kzrunb"));
+        c.arg("run").arg(&source);
+        c
+    })];
+    if let Some(exe) = build(&source, "x11-several") {
+        commands.push(("exe", Command::new(exe)));
+    }
+    for (how, mut command) in commands {
+        let socket = work_dir().join(format!("several-{how}:0"));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        // The second connection (window 2) gets a press after its first frame.
+        let plans = vec![
+            Vec::new(),
+            vec![(
+                1,
+                vec![Input::Button(true, 1, 5, 6), Input::Button(false, 1, 5, 6)],
+            )],
+        ];
+        let server = {
+            let done = done.clone();
+            thread::spawn(move || serve_many(listener, 96, plans, done))
+        };
+        let output = command
+            .env("DISPLAY", &socket)
+            .env("XAUTHORITY", work_dir().join("no.Xauthority"))
+            .env("KZA_UI_X11", "1")
+            .env("KZA_UI_FRAMES", "4")
+            .env("NO_COLOR", "1")
+            .env_remove("KZA_UI_HEADLESS")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        let reports = server.join().unwrap();
+        let _ = std::fs::remove_file(&socket);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{how}: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "екіде 5.0 6.0 2\n1 32 32\n",
+            "{how}: {stderr}"
+        );
+        assert_eq!(reports.len(), 2, "{how}");
+        for (i, report) in reports.iter().enumerate() {
+            assert!(
+                report.problems.is_empty(),
+                "{how} {i}: {:?}",
+                report.problems
+            );
+            assert_eq!(report.frames.len(), 4, "{how} {i}");
+            assert_eq!(
+                report.properties["_NET_WM_USER_TIME"],
+                [0, 0, 0, 0],
+                "{how} {i}"
+            );
+        }
+        assert_ne!(reports[0].window, reports[1].window, "{how}");
+        assert_eq!(
+            reports[1].properties["atom 68"],
+            reports[0].window.to_le_bytes(),
+            "{how}: WM_TRANSIENT_FOR"
+        );
+        assert_eq!(reports[1].window_size, (32, 32), "{how}");
     }
 }

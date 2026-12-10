@@ -107,18 +107,19 @@ enum { KZA_ACT_TITLE, KZA_ACT_MINIMIZE, KZA_ACT_MAXIMIZE, KZA_ACT_DRAG, KZA_ACT_
 
 typedef struct {
     uint64_t frame;
+    uint64_t window; /* 0.10: `3 @2 басу` is window 2's; this runtime shows window 1 only so far */
     int kind, key;
     double x, y;
     const char *text;
     int64_t text_len;
 } kza_ui_event;
 
-static struct {
-    int exists, open, real; /* real: a window on the screen, not a script */
-    int frameless;          /* терезе_жақтаусыз(): no title bar of the system's */
+/* One of the program's windows (session::Window): its picture, size and input. */
+typedef struct {
+    int open;
     int release_after_drag; /* терезе_сүйре(): the system's move took the button's release */
+    size_t owner;           /* терезе_аш(…, иесі): it closes with that window; 0 none */
     double width, height;
-    uint64_t frame;
     kza_canvas canvas;
     /* the input of the last frame */
     double mouse_x, mouse_y, scroll;
@@ -126,7 +127,19 @@ static struct {
     unsigned char keys_down[KZA_KEY_COUNT], keys_pressed[KZA_KEY_COUNT], keys_tapped[KZA_KEY_COUNT];
     char *typed;
     int64_t typed_len, typed_cap;
-    /* the headless window's script */
+} kza_ui_window;
+
+/* The program's windows (session::Session, 0.10): drawing and input go to the selected one. */
+static struct {
+    int exists, real; /* real: window 1 is on the screen, not a script */
+    int frameless;    /* терезе_жақтаусыз(): no title bar of the system's */
+    size_t emit_to;   /* the window the screen's events go to (kza_ui_emit) */
+    kza_ui_window *wins; /* window n is wins[n - 1]; numbers are not reused */
+    size_t win_count, win_cap;
+    size_t current, focused; /* selected; with the keyboard (the last opened or pressed in) */
+    double scale;            /* a headless window's pixels per point */
+    uint64_t frame;
+    /* the headless windows' script */
     kza_ui_event *events;
     size_t event_count;
     uint64_t last_frame;
@@ -135,6 +148,14 @@ static struct {
     int has_limit;
     uint64_t frame_limit;
 } kza_ui;
+
+#define KZA_W (&kza_ui.wins[kza_ui.current - 1]) /* the selected window (once one exists) */
+#define KZA_W1 (&kza_ui.wins[0])                 /* the screen's window: the hosts show one so far */
+
+static int kza_ui_any_open(void);
+
+/* 0.10: a video being recorded takes the camera's new frame at each frame (kza_media.c). */
+static void (*kza_ui_frame_hook)(void);
 
 static int kza_ui_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
@@ -236,6 +257,15 @@ static int kza_ui_script_line(const char *s, int64_t len, kza_ui_event *ev) {
     rest = s + i + 1;
     rest_len = len - i - 1;
     while (rest_len > 0 && kza_ui_space(rest[0])) rest++, rest_len--;
+    ev->window = 1;
+    if (rest_len > 0 && rest[0] == '@') { /* a window's number */
+        for (i = 1; i < rest_len && rest[i] != ' '; i++) {
+        }
+        if (!kza_ui_count(rest + 1, i - 1, &ev->window) || ev->window < 1) return 0;
+        rest += i;
+        rest_len -= i;
+        while (rest_len > 0 && kza_ui_space(rest[0])) rest++, rest_len--;
+    }
     for (i = 0; i < rest_len && rest[i] != ' '; i++) {
     }
     word = rest;
@@ -328,7 +358,7 @@ static const char *kza_ui_env(const char *name) {
     return v && *v ? v : NULL;
 }
 
-static void kza_ui_apply(const kza_ui_event *ev);
+static void kza_ui_apply(size_t k, const kza_ui_event *ev);
 
 /* Input from a real window, as the script's events are. */
 static void kza_ui_emit(int kind, double x, double y, int key, const char *text, int64_t len) {
@@ -340,7 +370,8 @@ static void kza_ui_emit(int kind, double x, double y, int key, const char *text,
     ev.key = key;
     ev.text = text;
     ev.text_len = len;
-    kza_ui_apply(&ev);
+    ev.window = kza_ui.emit_to ? kza_ui.emit_to : 1;
+    kza_ui_apply((size_t)ev.window, &ev);
 }
 
 /* ---------------------------------------------------------------- macOS window */
@@ -379,6 +410,14 @@ typedef void (*kza_msg_rect_stret)(kza_cgrect *, kza_id, kza_sel);
 typedef kza_id (*kza_msg_init_win)(kza_id, kza_sel, kza_cgrect, unsigned long, unsigned long, signed char);
 typedef kza_id (*kza_msg_next)(kza_id, kza_sel, unsigned long long, kza_id, kza_id, signed char);
 
+/* One of the program's windows on macOS (0.10: several). */
+typedef struct {
+    kza_id win, view, layer;
+    kza_id last_down; /* the last left-button press (retained): терезе_сүйре() moves with it */
+    unsigned char command_keys[256]; /* keys pressed with Cmd: their release may never come */
+    double width, height, scale;     /* the content's size in points, pixels per point */
+} kza_mac_window;
+
 static struct {
     kza_id (*cls)(const char *);
     kza_sel (*sel)(const char *);
@@ -389,12 +428,14 @@ static struct {
     void *(*img_create)(void *);
     void (*img_release)(void *);
     void (*ctx_release)(void *);
-    kza_id app, win, view, layer, mode;
-    kza_id last_down; /* the last left-button press (retained): терезе_сүйре() moves with it */
-    unsigned char command_keys[256]; /* keys pressed with Cmd: their release may never come */
+    kza_id app, mode;
     void *colorspace;
-    double width, height, scale; /* the content's size in points, pixels per point */
+    kza_mac_window *w;     /* the window being worked on */
+    kza_mac_window **wins; /* by the program's window numbers: wins[n - 1], NULL for none */
+    size_t count;
 } kza_mac;
+
+#define KZA_MW (kza_mac.w)
 
 #define KZA_OBJC(type) ((type)kza_mac.msg)
 #define KZA_SEL(name) kza_mac.sel(name)
@@ -436,15 +477,16 @@ static kza_id kza_mac_string(const char *ptr, int64_t len) {
 
 /* Where the window's content is now, in points and pixels per point. */
 static void kza_mac_measure(double *width, double *height, double *scale) {
-    kza_cgrect r = kza_mac_rect(kza_mac.view, "bounds");
+    kza_cgrect r = kza_mac_rect(KZA_MW->view, "bounds");
     *width = r.w;
     *height = r.h;
-    *scale = KZA_OBJC(kza_msg_d)(kza_mac.win, KZA_SEL("backingScaleFactor"));
+    *scale = KZA_OBJC(kza_msg_d)(KZA_MW->win, KZA_SEL("backingScaleFactor"));
 }
 
 /* Opens the window; 0 when Cocoa cannot be reached. `focus`: take the keyboard (not for
  * test windows). */
-static int kza_mac_open(double width, double height, kza_str title, int focus, double *scale) {
+static int kza_mac_open(double width, double height, kza_str title, int focus, double *scale, size_t number,
+                        size_t owner) {
     void *objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW | RTLD_GLOBAL);
     void *appkit = dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", RTLD_NOW | RTLD_GLOBAL);
     void *cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW | RTLD_GLOBAL);
@@ -472,6 +514,13 @@ static int kza_mac_open(double width, double height, kza_str title, int focus, d
 #if defined(__x86_64__)
     if (!kza_mac.msg_stret) return 0;
 #endif
+    if (number > kza_mac.count) {
+        kza_mac.wins = (kza_mac_window **)realloc(kza_mac.wins, number * sizeof *kza_mac.wins);
+        if (!kza_mac.wins) abort();
+        while (kza_mac.count < number) kza_mac.wins[kza_mac.count++] = NULL;
+    }
+    kza_mac.w = (kza_mac_window *)calloc(1, sizeof *kza_mac.w);
+    if (!kza_mac.w) abort();
     kza_mac.mode = *mode;
     kza_mac.colorspace = space_named(*srgb);
     kza_mac.app = KZA_OBJC(kza_msg_id)(KZA_CLS("NSApplication"), KZA_SEL("sharedApplication"));
@@ -489,34 +538,42 @@ static int kza_mac_open(double width, double height, kza_str title, int focus, d
     rect.y = 0;
     rect.w = width;
     rect.h = height;
-    kza_mac.win = KZA_OBJC(kza_msg_id)(KZA_CLS("NSWindow"), KZA_SEL("alloc"));
+    KZA_MW->win = KZA_OBJC(kza_msg_id)(KZA_CLS("NSWindow"), KZA_SEL("alloc"));
     /* titled | closable | miniaturizable | resizable (frameless: a full-size content view),
      * buffered */
-    kza_mac.win = KZA_OBJC(kza_msg_init_win)(kza_mac.win, KZA_SEL("initWithContentRect:styleMask:backing:defer:"),
-                                             rect, 1 | 2 | 4 | 8 | (kza_ui.frameless ? 1ul << 15 : 0), 2, 0);
-    if (!kza_mac.win) return 0;
-    if (kza_ui.frameless) { /* the content goes under a transparent title bar; the traffic lights stay */
-        KZA_OBJC(kza_msg_v_b)(kza_mac.win, KZA_SEL("setTitlebarAppearsTransparent:"), 1);
-        KZA_OBJC(kza_msg_v_l)(kza_mac.win, KZA_SEL("setTitleVisibility:"), 1); /* hidden */
+    KZA_MW->win = KZA_OBJC(kza_msg_init_win)(KZA_MW->win, KZA_SEL("initWithContentRect:styleMask:backing:defer:"),
+                                             rect, 1 | 2 | 4 | 8 | (kza_ui.frameless && number == 1 ? 1ul << 15 : 0), 2, 0);
+    if (!KZA_MW->win) {
+        free(kza_mac.w);
+        kza_mac.w = NULL;
+        return 0;
     }
-    KZA_OBJC(kza_msg_v_b)(kza_mac.win, KZA_SEL("setReleasedWhenClosed:"), 0);
-    KZA_OBJC(kza_msg_v_b)(kza_mac.win, KZA_SEL("setAcceptsMouseMovedEvents:"), 1);
+    kza_mac.wins[number - 1] = kza_mac.w;
+    if (kza_ui.frameless && number == 1) { /* the content goes under a transparent title bar; the traffic lights stay */
+        KZA_OBJC(kza_msg_v_b)(KZA_MW->win, KZA_SEL("setTitlebarAppearsTransparent:"), 1);
+        KZA_OBJC(kza_msg_v_l)(KZA_MW->win, KZA_SEL("setTitleVisibility:"), 1); /* hidden */
+    }
+    KZA_OBJC(kza_msg_v_b)(KZA_MW->win, KZA_SEL("setReleasedWhenClosed:"), 0);
+    KZA_OBJC(kza_msg_v_b)(KZA_MW->win, KZA_SEL("setAcceptsMouseMovedEvents:"), 1);
     s = kza_mac_string(title.ptr, title.len);
-    if (s) KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("setTitle:"), s);
-    KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("center"));
+    if (s) KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("setTitle:"), s);
+    KZA_OBJC(kza_msg_v)(KZA_MW->win, KZA_SEL("center"));
     if (focus) {
-        KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("makeKeyAndOrderFront:"), NULL);
+        KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("makeKeyAndOrderFront:"), NULL);
         KZA_OBJC(kza_msg_v_b)(kza_mac.app, KZA_SEL("activateIgnoringOtherApps:"), 1);
     } else {
-        KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("orderFrontRegardless"));
+        KZA_OBJC(kza_msg_v)(KZA_MW->win, KZA_SEL("orderFrontRegardless"));
     }
     KZA_OBJC(kza_msg_v)(kza_mac.app, KZA_SEL("finishLaunching"));
-    kza_mac.view = KZA_OBJC(kza_msg_id)(kza_mac.win, KZA_SEL("contentView"));
-    KZA_OBJC(kza_msg_v_b)(kza_mac.view, KZA_SEL("setWantsLayer:"), 1);
-    kza_mac.layer = KZA_OBJC(kza_msg_id)(kza_mac.view, KZA_SEL("layer"));
-    kza_mac_measure(&kza_mac.width, &kza_mac.height, &kza_mac.scale);
-    KZA_OBJC(kza_msg_v_d)(kza_mac.layer, KZA_SEL("setContentsScale:"), kza_mac.scale);
-    *scale = kza_mac.scale;
+    KZA_MW->view = KZA_OBJC(kza_msg_id)(KZA_MW->win, KZA_SEL("contentView"));
+    KZA_OBJC(kza_msg_v_b)(KZA_MW->view, KZA_SEL("setWantsLayer:"), 1);
+    KZA_MW->layer = KZA_OBJC(kza_msg_id)(KZA_MW->view, KZA_SEL("layer"));
+    kza_mac_measure(&KZA_MW->width, &KZA_MW->height, &KZA_MW->scale);
+    KZA_OBJC(kza_msg_v_d)(KZA_MW->layer, KZA_SEL("setContentsScale:"), KZA_MW->scale);
+    *scale = KZA_MW->scale;
+    if (owner >= 1 && owner <= kza_mac.count && kza_mac.wins[owner - 1]) /* stays above it, moves with it */
+        ((void (*)(kza_id, kza_sel, kza_id, long))kza_mac.msg)(kza_mac.wins[owner - 1]->win,
+                                                             KZA_SEL("addChildWindow:ordered:"), KZA_MW->win, 1);
     return 1;
 }
 
@@ -527,7 +584,7 @@ static void kza_mac_present(const kza_canvas *c) {
                                    kza_mac.colorspace, 6u | (2u << 12)); /* xRGB, 32-bit little */
     if (ctx) {
         void *image = kza_mac.img_create(ctx);
-        KZA_OBJC(kza_msg_v_id)(kza_mac.layer, KZA_SEL("setContents:"), (kza_id)image);
+        KZA_OBJC(kza_msg_v_id)(KZA_MW->layer, KZA_SEL("setContents:"), (kza_id)image);
         KZA_OBJC(kza_msg_v)(KZA_CLS("CATransaction"), KZA_SEL("flush"));
         if (image) kza_mac.img_release(image);
         kza_mac.ctx_release(ctx);
@@ -570,12 +627,12 @@ static int kza_mac_event(kza_id ev) {
     switch (type) {
     case 1: case 2: case 5: case 6: { /* left down, left up, moved, left dragged */
         kza_cgpoint p = KZA_OBJC(kza_msg_pt)(ev, KZA_SEL("locationInWindow"));
-        kza_ui_emit(KZA_EV_MOUSE, p.x, kza_mac.height - p.y, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_MOUSE, p.x, KZA_MW->height - p.y, 0, NULL, 0);
         if (type == 1) {
             kza_ui_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
             KZA_OBJC(kza_msg_id)(ev, KZA_SEL("retain"));
-            if (kza_mac.last_down) KZA_OBJC(kza_msg_v)(kza_mac.last_down, KZA_SEL("release"));
-            kza_mac.last_down = ev;
+            if (KZA_MW->last_down) KZA_OBJC(kza_msg_v)(KZA_MW->last_down, KZA_SEL("release"));
+            KZA_MW->last_down = ev;
         }
         if (type == 2) kza_ui_emit(KZA_EV_RELEASE, 0, 0, 0, NULL, 0);
         KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev); /* the title bar, resizing */
@@ -587,7 +644,7 @@ static int kza_mac_event(kza_id ev) {
     }
     case 3: { /* right down: a context menu */
         kza_cgpoint p = KZA_OBJC(kza_msg_pt)(ev, KZA_SEL("locationInWindow"));
-        kza_ui_emit(KZA_EV_MOUSE, p.x, kza_mac.height - p.y, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_MOUSE, p.x, KZA_MW->height - p.y, 0, NULL, 0);
         kza_ui_emit(KZA_EV_RIGHT_PRESS, 0, 0, 0, NULL, 0);
         KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev);
         return 1;
@@ -603,7 +660,7 @@ static int kza_mac_event(kza_id ev) {
             return 1;
         }
         if (key >= 0) kza_ui_emit(type == 10 ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, key, NULL, 0);
-        if (key >= 0 && key < 256 && type == 10 && command) kza_mac.command_keys[key] = 1;
+        if (key >= 0 && key < 256 && type == 10 && command) KZA_MW->command_keys[key] = 1;
         if (type == 10 && !command && !control) {
             kza_id chars = KZA_OBJC(kza_msg_id)(ev, KZA_SEL("characters"));
             const char *text = chars ? KZA_OBJC(kza_msg_s)(chars, KZA_SEL("UTF8String")) : NULL;
@@ -620,16 +677,16 @@ static int kza_mac_event(kza_id ev) {
     }
     case 12: { /* modifier keys */
         int shift = (flags & (1ul << 17)) != 0;
-        if (shift != (kza_ui.keys_down[KZA_KEY_SHIFT] != 0))
+        if (shift != (kza_ui.wins[kza_ui.emit_to - 1].keys_down[KZA_KEY_SHIFT] != 0))
             kza_ui_emit(shift ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_SHIFT, NULL, 0);
-        if (control != (kza_ui.keys_down[KZA_KEY_CTRL] != 0))
+        if (control != (kza_ui.wins[kza_ui.emit_to - 1].keys_down[KZA_KEY_CTRL] != 0))
             kza_ui_emit(control ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CTRL, NULL, 0);
-        if (command != (kza_ui.keys_down[KZA_KEY_CMD] != 0)) {
+        if (command != (kza_ui.wins[kza_ui.emit_to - 1].keys_down[KZA_KEY_CMD] != 0)) {
             int k;
             kza_ui_emit(command ? KZA_EV_KEY_DOWN : KZA_EV_KEY_UP, 0, 0, KZA_KEY_CMD, NULL, 0);
             for (k = 0; !command && k < 256; k++) { /* macOS keeps their release to itself */
-                if (kza_mac.command_keys[k]) {
-                    kza_mac.command_keys[k] = 0;
+                if (KZA_MW->command_keys[k]) {
+                    KZA_MW->command_keys[k] = 0;
                     kza_ui_emit(KZA_EV_KEY_UP, 0, 0, k, NULL, 0);
                 }
             }
@@ -641,16 +698,23 @@ static int kza_mac_event(kza_id ev) {
     return 0;
 }
 
-/* Handles the system's events: for `seconds`, or (wait) until some input has come. The input
- * goes to kza_ui_apply; a closed or resized window too. */
+/* Handles the system's events: for `seconds`, or (wait) until some input has come — at most
+ * `seconds` (below 0: no limit). The input goes to kza_ui_apply; a closed or resized window
+ * too. */
 static void kza_mac_pump(int wait, double seconds) {
     void *pool = kza_mac.pool_push();
-    double end = kza_mac_now() + seconds, w, h, scale;
+    double end = kza_mac_now() + (seconds > 0 ? seconds : 0), w, h, scale;
     int got = 0;
+    size_t k;
     for (;;) {
-        kza_id until, ev;
-        if (wait && !got) {
+        kza_id until, ev, target;
+        int closed = 0, handled = 0;
+        if (wait && !got && seconds < 0) {
             until = KZA_OBJC(kza_msg_id)(KZA_CLS("NSDate"), KZA_SEL("distantFuture"));
+        } else if (wait && !got) {
+            double left = end - kza_mac_now();
+            until = left > 0 ? KZA_OBJC(kza_msg_id_d)(KZA_CLS("NSDate"), KZA_SEL("dateWithTimeIntervalSinceNow:"), left)
+                             : KZA_OBJC(kza_msg_id)(KZA_CLS("NSDate"), KZA_SEL("distantPast"));
         } else {
             double left = end - kza_mac_now();
             until = !wait && left > 0
@@ -660,23 +724,41 @@ static void kza_mac_pump(int wait, double seconds) {
         ev = KZA_OBJC(kza_msg_next)(kza_mac.app, KZA_SEL("nextEventMatchingMask:untilDate:inMode:dequeue:"),
                                     ~0ull, until, kza_mac.mode, 1);
         if (!ev) break;
-        if (kza_mac_event(ev)) got = 1;
-        /* closed; a minimized window is still open */
-        if (!KZA_OBJC(kza_msg_b)(kza_mac.win, KZA_SEL("isVisible")) &&
-            !KZA_OBJC(kza_msg_b)(kza_mac.win, KZA_SEL("isMiniaturized"))) {
-            kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
-            break;
+        /* the window it is for (macos::pump); events for none go to the system */
+        target = KZA_OBJC(kza_msg_id)(ev, KZA_SEL("window"));
+        for (k = 1; target && k <= kza_mac.count && k <= kza_ui.win_count; k++) {
+            if (kza_mac.wins[k - 1] && kza_mac.wins[k - 1]->win == target && kza_ui.wins[k - 1].open) {
+                kza_mac.w = kza_mac.wins[k - 1];
+                kza_ui.emit_to = k;
+                if (kza_mac_event(ev)) got = 1;
+                handled = 1;
+                break;
+            }
         }
-        kza_mac_measure(&w, &h, &scale);
-        if (w != kza_mac.width || h != kza_mac.height || scale != kza_mac.scale) {
-            kza_mac.width = w;
-            kza_mac.height = h;
-            kza_mac.scale = scale;
-            KZA_OBJC(kza_msg_v_d)(kza_mac.layer, KZA_SEL("setContentsScale:"), scale);
-            kza_ui_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
-            got = 1;
+        if (!handled) KZA_OBJC(kza_msg_v_id)(kza_mac.app, KZA_SEL("sendEvent:"), ev);
+        for (k = 1; k <= kza_mac.count && k <= kza_ui.win_count; k++) {
+            if (!kza_mac.wins[k - 1] || !kza_ui.wins[k - 1].open) continue;
+            kza_mac.w = kza_mac.wins[k - 1];
+            kza_ui.emit_to = k;
+            /* closed; a minimized window is still open */
+            if (!KZA_OBJC(kza_msg_b)(KZA_MW->win, KZA_SEL("isVisible")) &&
+                !KZA_OBJC(kza_msg_b)(KZA_MW->win, KZA_SEL("isMiniaturized"))) {
+                kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+                closed = 1;
+                continue;
+            }
+            kza_mac_measure(&w, &h, &scale);
+            if (w != KZA_MW->width || h != KZA_MW->height || scale != KZA_MW->scale) {
+                KZA_MW->width = w;
+                KZA_MW->height = h;
+                KZA_MW->scale = scale;
+                KZA_OBJC(kza_msg_v_d)(KZA_MW->layer, KZA_SEL("setContentsScale:"), scale);
+                kza_ui_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
+                got = 1;
+            }
         }
-        if (!kza_ui.open) break;
+        kza_ui.emit_to = 1;
+        if (closed || !kza_ui_any_open()) break;
     }
     kza_mac.pool_pop(pool);
 }
@@ -689,20 +771,20 @@ static void kza_mac_act(int kind, kza_str title) {
     switch (kind) {
     case KZA_ACT_TITLE: {
         kza_id s = kza_mac_string(title.ptr, title.len);
-        if (s) KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("setTitle:"), s);
+        if (s) KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("setTitle:"), s);
         break;
     }
-    case KZA_ACT_MINIMIZE: KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("miniaturize:"), NULL); break;
-    case KZA_ACT_MAXIMIZE: KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("zoom:"), NULL); break;
+    case KZA_ACT_MINIMIZE: KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("miniaturize:"), NULL); break;
+    case KZA_ACT_MAXIMIZE: KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("zoom:"), NULL); break;
     case KZA_ACT_DRAG:
-        if (kza_mac.last_down)
-            KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("performWindowDragWithEvent:"), kza_mac.last_down);
+        if (KZA_MW->last_down)
+            KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("performWindowDragWithEvent:"), KZA_MW->last_down);
         break;
     default: { /* dark, light */
         const char *name = kind == KZA_ACT_DARK ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua";
         kza_id look = ((kza_id(*)(kza_id, kza_sel, kza_id))kza_mac.msg)(
             KZA_CLS("NSAppearance"), KZA_SEL("appearanceNamed:"), kza_mac_string(name, (int64_t)strlen(name)));
-        KZA_OBJC(kza_msg_v_id)(kza_mac.win, KZA_SEL("setAppearance:"), look);
+        KZA_OBJC(kza_msg_v_id)(KZA_MW->win, KZA_SEL("setAppearance:"), look);
     }
     }
     kza_mac.pool_pop(pool);
@@ -754,6 +836,16 @@ typedef HRESULT(WINAPI *kza_w_DwmExtendFrameIntoClientArea)(HWND, const kza_w_ma
 typedef int(WINAPI *kza_w_StretchDIBits)(HDC, int, int, int, int, int, int, int, int, const void *,
                                         const BITMAPINFO *, UINT, DWORD);
 
+/* One of the program's windows on Windows (0.10: several). */
+typedef struct {
+    HWND hwnd;
+    int ready, frameless;
+    double width, height, scale; /* the client area in points, pixels per point */
+    WCHAR high;                  /* the first half of a character from WM_CHAR */
+    const kza_canvas *shown;
+    size_t number;
+} kza_win_window;
+
 static struct {
     kza_w_RegisterClassExW RegisterClassExW;
     kza_w_CreateWindowExW CreateWindowExW;
@@ -787,14 +879,16 @@ static struct {
     kza_w_GetMonitorInfoW GetMonitorInfoW;
     kza_w_DwmSetWindowAttribute DwmSetWindowAttribute;
     kza_w_DwmExtendFrameIntoClientArea DwmExtendFrameIntoClientArea;
-    HWND hwnd;
-    int ready, input;
-    double width, height, scale; /* the client area in points, pixels per point */
+    int input, closed, registered; /* input or a close came during this pump; the class is there */
     double frequency;
-    WCHAR high; /* the first half of a character from WM_CHAR */
-    const kza_canvas *shown;
     BITMAPINFO bmi;
+    kza_win_window *w;        /* the window being worked on */
+    kza_win_window *creating; /* the window whose CreateWindowExW is running */
+    kza_win_window **wins;    /* by the program's window numbers: wins[n - 1], NULL for none */
+    size_t count;
 } kza_win;
+
+#define KZA_WW (kza_win.w)
 
 static double kza_win_now(void) {
     LARGE_INTEGER t;
@@ -832,14 +926,14 @@ static int kza_win_key(WPARAM vk) {
 static void kza_win_measure(void) {
     RECT r;
     double w, h;
-    kza_win.GetClientRect(kza_win.hwnd, &r);
+    kza_win.GetClientRect(KZA_WW->hwnd, &r);
     if (r.right <= 0 || r.bottom <= 0) return; /* minimized */
-    w = (double)r.right / kza_win.scale;
-    h = (double)r.bottom / kza_win.scale;
-    if (w != kza_win.width || h != kza_win.height) {
-        kza_win.width = w;
-        kza_win.height = h;
-        if (kza_win.ready) {
+    w = (double)r.right / KZA_WW->scale;
+    h = (double)r.bottom / KZA_WW->scale;
+    if (w != KZA_WW->width || h != KZA_WW->height) {
+        KZA_WW->width = w;
+        KZA_WW->height = h;
+        if (KZA_WW->ready) {
             kza_ui_emit(KZA_EV_RESIZE, w, h, 0, NULL, 0);
             kza_win.input = 1;
         }
@@ -847,10 +941,10 @@ static void kza_win_measure(void) {
 }
 
 static void kza_win_blit(HDC dc) {
-    const kza_canvas *c = kza_win.shown;
+    const kza_canvas *c = KZA_WW->shown;
     RECT r;
     if (!c) return;
-    kza_win.GetClientRect(kza_win.hwnd, &r);
+    kza_win.GetClientRect(KZA_WW->hwnd, &r);
     kza_win.bmi.bmiHeader.biWidth = (LONG)c->width;
     kza_win.bmi.bmiHeader.biHeight = -(LONG)c->height; /* top row first */
     kza_win.StretchDIBits(dc, 0, 0, r.right, r.bottom, 0, 0, (int)c->width, (int)c->height, c->pixels,
@@ -872,7 +966,7 @@ static LRESULT kza_win_frameless(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_NCHITTEST) {
-        int x = (short)LOWORD(lp), y = (short)HIWORD(lp), border = (int)(6.0 * kza_win.scale), left, right, top, bottom;
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp), border = (int)(6.0 * KZA_WW->scale), left, right, top, bottom;
         RECT r;
         if (border < 1) border = 1;
         if (kza_win.IsZoomed(hwnd)) return HTCLIENT;
@@ -897,32 +991,40 @@ static LRESULT kza_win_frameless(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 /* DwmSetWindowAttribute(hwnd, attribute, &value, 4): whether it worked. */
 static int kza_win_dwm(DWORD attribute, int value) {
     return kza_win.DwmSetWindowAttribute &&
-           kza_win.DwmSetWindowAttribute(kza_win.hwnd, attribute, &value, sizeof value) == S_OK;
+           kza_win.DwmSetWindowAttribute(KZA_WW->hwnd, attribute, &value, sizeof value) == S_OK;
 }
 
 static LRESULT CALLBACK kza_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (kza_ui.frameless && (msg == WM_NCCALCSIZE || msg == WM_NCHITTEST)) {
+    size_t k;
+    kza_win_window *w = kza_win.creating;
+    for (k = 0; k < kza_win.count; k++)
+        if (kza_win.wins[k] && kza_win.wins[k]->hwnd == hwnd) w = kza_win.wins[k];
+    if (!w) return kza_win.DefWindowProcW(hwnd, msg, wp, lp);
+    kza_win.w = w; /* the window this message is for */
+    kza_ui.emit_to = w->number;
+    if (w->frameless && (msg == WM_NCCALCSIZE || msg == WM_NCHITTEST)) {
         LRESULT result = kza_win_frameless(hwnd, msg, wp, lp);
         if (result != -1) return result;
     }
-    if (!kza_win.ready) return kza_win.DefWindowProcW(hwnd, msg, wp, lp);
+    if (!KZA_WW->ready) return kza_win.DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_CLOSE:
         kza_win.ShowWindow(hwnd, SW_HIDE);
         kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
         kza_win.input = 1;
+        kza_win.closed = 1;
         return 0;
     case WM_RBUTTONDOWN:
-        kza_ui_emit(KZA_EV_MOUSE, (double)(short)LOWORD(lp) / kza_win.scale,
-                    (double)(short)HIWORD(lp) / kza_win.scale, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_MOUSE, (double)(short)LOWORD(lp) / KZA_WW->scale,
+                    (double)(short)HIWORD(lp) / KZA_WW->scale, 0, NULL, 0);
         kza_ui_emit(KZA_EV_RIGHT_PRESS, 0, 0, 0, NULL, 0);
         kza_win.input = 1;
         return 0;
     case WM_MOUSEMOVE:
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
-        kza_ui_emit(KZA_EV_MOUSE, (double)(short)LOWORD(lp) / kza_win.scale,
-                    (double)(short)HIWORD(lp) / kza_win.scale, 0, NULL, 0);
+        kza_ui_emit(KZA_EV_MOUSE, (double)(short)LOWORD(lp) / KZA_WW->scale,
+                    (double)(short)HIWORD(lp) / KZA_WW->scale, 0, NULL, 0);
         if (msg == WM_LBUTTONDOWN) {
             kza_win.SetCapture(hwnd);
             kza_ui_emit(KZA_EV_PRESS, 0, 0, 0, NULL, 0);
@@ -955,14 +1057,14 @@ static LRESULT CALLBACK kza_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         char utf8[4];
         int n;
         if (c >= 0xD800 && c < 0xDC00) {
-            kza_win.high = (WCHAR)c;
+            KZA_WW->high = (WCHAR)c;
             return 0;
         }
         if (c >= 0xDC00 && c < 0xE000) {
-            if (!kza_win.high) return 0;
-            c = 0x10000 + (((uint32_t)kza_win.high - 0xD800) << 10) + (c - 0xDC00);
+            if (!KZA_WW->high) return 0;
+            c = 0x10000 + (((uint32_t)KZA_WW->high - 0xD800) << 10) + (c - 0xDC00);
         }
-        kza_win.high = 0;
+        KZA_WW->high = 0;
         if (c < 0x20 || c == 0x7F) return 0; /* Enter, Backspace, Ctrl+letters */
         if (c < 0x80) {
             utf8[0] = (char)c;
@@ -992,8 +1094,8 @@ static LRESULT CALLBACK kza_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
     case 0x02E0: { /* WM_DPICHANGED: the suggested rectangle for the new scale */
         const RECT *r = (const RECT *)lp;
-        kza_win.scale = (double)HIWORD(wp) / 96.0;
-        kza_win.width = 0; /* report the size again, at the new scale */
+        KZA_WW->scale = (double)HIWORD(wp) / 96.0;
+        KZA_WW->width = 0; /* report the size again, at the new scale */
         kza_win.SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
         kza_win_measure();
@@ -1013,9 +1115,12 @@ static LRESULT CALLBACK kza_win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 }
 
 /* Opens the window; 0 when it cannot. `focus`: come to the front (not test windows). */
-static int kza_win_open(double width, double height, kza_str title, int focus, double *scale) {
+static int kza_win_open(double width, double height, kza_str title, int focus, double *scale, size_t number,
+                        size_t owner) {
     HMODULE user = LoadLibraryW(L"user32.dll"), gdi = LoadLibraryW(L"gdi32.dll"), dwm = LoadLibraryW(L"dwmapi.dll");
-    DWORD style = kza_ui.frameless ? WS_OVERLAPPEDWINDOW | WS_POPUP : WS_OVERLAPPEDWINDOW;
+    int frameless = kza_ui.frameless && number == 1;
+    DWORD style = frameless ? WS_OVERLAPPEDWINDOW | WS_POPUP : WS_OVERLAPPEDWINDOW;
+    HWND parent = owner >= 1 && owner <= kza_win.count && kza_win.wins[owner - 1] ? kza_win.wins[owner - 1]->hwnd : NULL;
     WNDCLASSEXW wc;
     WCHAR *wide;
     int n;
@@ -1050,28 +1155,48 @@ static int kza_win_open(double width, double height, kza_str title, int focus, d
     wc.hCursor = kza_win.LoadCursorW(NULL, (LPCWSTR)(uintptr_t)32512); /* IDC_ARROW */
     wc.hIcon = kza_win.LoadIconW(wc.hInstance, (LPCWSTR)(uintptr_t)1); /* the program's own (resource 1) */
     wc.lpszClassName = L"kza-window";
-    if (!kza_win.RegisterClassExW(&wc)) return 0;
+    if (!kza_win.registered) {
+        if (!kza_win.RegisterClassExW(&wc)) return 0;
+        kza_win.registered = 1;
+    }
+    if (number > kza_win.count) {
+        kza_win.wins = (kza_win_window **)realloc(kza_win.wins, number * sizeof *kza_win.wins);
+        if (!kza_win.wins) abort();
+        while (kza_win.count < number) kza_win.wins[kza_win.count++] = NULL;
+    }
+    kza_win.w = (kza_win_window *)calloc(1, sizeof *kza_win.w);
+    if (!kza_win.w) abort();
+    KZA_WW->number = number;
+    KZA_WW->frameless = frameless;
+    kza_win.creating = KZA_WW;
     n = MultiByteToWideChar(CP_UTF8, 0, title.ptr, (int)title.len, NULL, 0);
     wide = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
     if (!wide) abort();
     MultiByteToWideChar(CP_UTF8, 0, title.ptr, (int)title.len, wide, n);
-    kza_win.hwnd = kza_win.CreateWindowExW(0, L"kza-window", wide, style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100,
-                                           NULL, NULL, wc.hInstance, NULL);
+    KZA_WW->hwnd = kza_win.CreateWindowExW(0, L"kza-window", wide, style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100,
+                                           parent, NULL, wc.hInstance, NULL);
     free(wide);
-    if (!kza_win.hwnd) return 0;
-    kza_win.scale = kza_win.GetDpiForWindow ? kza_win.GetDpiForWindow(kza_win.hwnd) / 96.0 : 1.0;
-    if (kza_win.scale <= 0) kza_win.scale = 1.0;
+    kza_win.creating = NULL;
+    kza_win.w = KZA_WW; /* messages during creation may have moved it */
+    if (!KZA_WW->hwnd) {
+        free(KZA_WW);
+        kza_win.w = NULL;
+        return 0;
+    }
+    kza_win.wins[number - 1] = KZA_WW;
+    KZA_WW->scale = kza_win.GetDpiForWindow ? kza_win.GetDpiForWindow(KZA_WW->hwnd) / 96.0 : 1.0;
+    if (KZA_WW->scale <= 0) KZA_WW->scale = 1.0;
     r.left = 0;
     r.top = 0;
-    r.right = (LONG)(width * kza_win.scale + 0.5);
-    r.bottom = (LONG)(height * kza_win.scale + 0.5);
-    if (!kza_ui.frameless) kza_win.AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    if (kza_ui.frameless) { /* the system's shadow and rounded corners (Windows 11), not its frame */
+    r.right = (LONG)(width * KZA_WW->scale + 0.5);
+    r.bottom = (LONG)(height * KZA_WW->scale + 0.5);
+    if (!frameless) kza_win.AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    if (frameless) { /* the system's shadow and rounded corners (Windows 11), not its frame */
         kza_w_margins m = {1, 1, 1, 1};
-        if (kza_win.DwmExtendFrameIntoClientArea) kza_win.DwmExtendFrameIntoClientArea(kza_win.hwnd, &m);
+        if (kza_win.DwmExtendFrameIntoClientArea) kza_win.DwmExtendFrameIntoClientArea(KZA_WW->hwnd, &m);
         kza_win_dwm(33, 2); /* DWMWA_WINDOW_CORNER_PREFERENCE: round */
     }
-    kza_win.SetWindowPos(kza_win.hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
+    kza_win.SetWindowPos(KZA_WW->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     kza_win_measure();
     QueryPerformanceFrequency(&f);
@@ -1081,19 +1206,19 @@ static int kza_win_open(double width, double height, kza_str title, int focus, d
     kza_win.bmi.bmiHeader.biPlanes = 1;
     kza_win.bmi.bmiHeader.biBitCount = 32;
     kza_win.bmi.bmiHeader.biCompression = BI_RGB;
-    kza_win.ShowWindow(kza_win.hwnd, focus ? SW_SHOW : SW_SHOWNOACTIVATE);
-    if (focus) kza_win.SetForegroundWindow(kza_win.hwnd);
-    kza_win.ready = 1;
-    *scale = kza_win.scale;
+    kza_win.ShowWindow(KZA_WW->hwnd, focus ? SW_SHOW : SW_SHOWNOACTIVATE);
+    if (focus) kza_win.SetForegroundWindow(KZA_WW->hwnd);
+    KZA_WW->ready = 1;
+    *scale = KZA_WW->scale;
     return 1;
 }
 
 static void kza_win_present(const kza_canvas *c) {
-    HDC dc = kza_win.GetDC(kza_win.hwnd);
-    kza_win.shown = c;
+    HDC dc = kza_win.GetDC(KZA_WW->hwnd);
+    KZA_WW->shown = c;
     if (dc) {
         kza_win_blit(dc);
-        kza_win.ReleaseDC(kza_win.hwnd, dc);
+        kza_win.ReleaseDC(KZA_WW->hwnd, dc);
     }
 }
 
@@ -1109,41 +1234,50 @@ static void kza_win_act(int kind, kza_str title) {
         for (i = 0; i < n; i++)
             if (wide[i]) wide[k++] = wide[i]; /* NUL characters left out */
         wide[k] = 0;
-        kza_win.SetWindowTextW(kza_win.hwnd, wide);
+        kza_win.SetWindowTextW(KZA_WW->hwnd, wide);
         free(wide);
         break;
     }
-    case KZA_ACT_MINIMIZE: kza_win.ShowWindow(kza_win.hwnd, SW_MINIMIZE); break;
+    case KZA_ACT_MINIMIZE: kza_win.ShowWindow(KZA_WW->hwnd, SW_MINIMIZE); break;
     case KZA_ACT_MAXIMIZE:
-        kza_win.ShowWindow(kza_win.hwnd, kza_win.IsZoomed(kza_win.hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        kza_win.ShowWindow(KZA_WW->hwnd, kza_win.IsZoomed(KZA_WW->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
         break;
     case KZA_ACT_DRAG: { /* the system moves the window as if its title bar were held (Aero Snap too) */
         POINT p;
         kza_win.GetCursorPos(&p);
         kza_win.ReleaseCapture();
-        kza_win.SendMessageW(kza_win.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+        kza_win.SendMessageW(KZA_WW->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
         break;
     }
     default: /* DWMWA_USE_IMMERSIVE_DARK_MODE: 20, or 19 before Windows 10 20H1 */
         if (!kza_win_dwm(20, kind == KZA_ACT_DARK)) kza_win_dwm(19, kind == KZA_ACT_DARK);
-        kza_win.SetWindowPos(kza_win.hwnd, NULL, 0, 0, 0, 0,
+        kza_win.SetWindowPos(KZA_WW->hwnd, NULL, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
+/* (wait: at most `seconds`; below 0, no limit.) */
 static void kza_win_pump(int wait, double seconds) {
-    double end = kza_win_now() + seconds;
+    double end = kza_win_now() + (seconds > 0 ? seconds : 0);
     MSG m;
     kza_win.input = 0;
+    kza_win.closed = 0;
     for (;;) {
         while (kza_win.PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
             kza_win.TranslateMessage(&m);
             kza_win.DispatchMessageW(&m);
         }
-        if (!kza_ui.open) break;
+        kza_ui.emit_to = 1;
+        if (kza_win.closed || !kza_ui_any_open()) break;
         if (wait) {
+            DWORD timeout = INFINITE;
             if (kza_win.input) break;
-            kza_win.MsgWaitForMultipleObjects(0, NULL, FALSE, INFINITE, QS_ALLINPUT);
+            if (seconds >= 0) {
+                double left = end - kza_win_now();
+                if (left <= 0) break;
+                timeout = (DWORD)ceil(left * 1000.0); /* a millisecond short would wake once more */
+            }
+            kza_win.MsgWaitForMultipleObjects(0, NULL, FALSE, timeout, QS_ALLINPUT);
         } else {
             double left = end - kza_win_now();
             if (left <= 0) break;
@@ -1161,7 +1295,9 @@ static void kza_win_pump(int wait, double seconds) {
  * through XWayland. On macOS only with KZA_UI_X11=1 (XQuartz, the tests' stand-in server). */
 /* kza_x11.c (before this file) has the connection's basics. */
 
-static struct {
+/* One of the program's windows on X11, on a connection of its own (0.10: several; the
+ * server's window ids are the server's, so an owned window names its owner across them). */
+typedef struct {
     int fd, lost, failed, visible, depth, msb_first, min_keycode, max_keycode, per_keycode;
     unsigned char *in, *out, *pending, *image; /* from the server; to it; events kept; the picture */
     size_t in_len, in_cap, out_len, out_cap, pending_len, pending_cap, pending_at, image_cap;
@@ -1173,7 +1309,12 @@ static struct {
     int last_root_x, last_root_y; /* where the left button last went down, on the screen */
     /* atoms for the window manager, asked for when the window opens (not while events are read) */
     uint32_t net_wm_name, utf8, move_resize, change_state, state, maximized_vert, maximized_horz, theme_variant;
-} kza_x11;
+} kza_x11_window;
+
+static kza_x11_window *kza_x11_w;     /* the window being worked on */
+static kza_x11_window **kza_x11_wins; /* by the program's window numbers: [n - 1], NULL for none */
+static size_t kza_x11_count;
+#define kza_x11 (*kza_x11_w)
 
 static void kza_x11_put(const void *data, size_t n) {
     kza_x11_grow(&kza_x11.out, &kza_x11.out_cap, kza_x11.out_len + n);
@@ -1480,10 +1621,35 @@ static uint32_t kza_x11_new_id(void) {
 
 /* Opens a window of width x height points; 0 when no X server takes it. A test window
  * (focus 0) asks the window manager not to give it the keyboard. */
-static int kza_x11_open(double width, double height, kza_str title, int focus, double *scale) {
+static int kza_x11_open_window(double width, double height, kza_str title, int focus, double *scale, size_t win,
+                               size_t owner);
+
+/* Opens window `win` (its number) on a connection of its own; `owner`: the window it belongs to
+ * (WM_TRANSIENT_FOR). 0 when no X server takes it; the window worked on stays as it was. */
+static int kza_x11_open(double width, double height, kza_str title, int focus, double *scale, size_t win,
+                        size_t owner) {
+    kza_x11_window *before = kza_x11_w;
+    if (win > kza_x11_count) {
+        kza_x11_wins = (kza_x11_window **)realloc(kza_x11_wins, win * sizeof *kza_x11_wins);
+        if (!kza_x11_wins) abort();
+        while (kza_x11_count < win) kza_x11_wins[kza_x11_count++] = NULL;
+    }
+    kza_x11_w = (kza_x11_window *)calloc(1, sizeof *kza_x11_w);
+    if (!kza_x11_w) abort();
+    if (!kza_x11_open_window(width, height, title, focus, scale, win, owner)) {
+        free(kza_x11_w);
+        kza_x11_w = before;
+        return 0;
+    }
+    kza_x11_wins[win - 1] = kza_x11_w;
+    return 1;
+}
+
+static int kza_x11_open_window(double width, double height, kza_str title, int focus, double *scale, size_t win,
+                               size_t owner) {
     const char *display = kza_ui_env("DISPLAY");
     char number[16];
-    int screen;
+    int screen, frameless = kza_ui.frameless && win == 1;
     unsigned char b[64], *reply;
     uint32_t net_wm_name, utf8, user_time = 0, zero = 0;
     double pw, ph;
@@ -1550,8 +1716,12 @@ static int kza_x11_open(double width, double height, kza_str title, int focus, d
     kza_x11_w32(b, 0, kza_x11.wm_delete);
     kza_x11_property(kza_x11.window, kza_x11.wm_protocols, 4 /* ATOM */, 32, b, 4);
     /* EWMH: a window whose user time is 0 is not focused when it appears. */
+    if (owner >= 1 && owner <= kza_x11_count && kza_x11_wins[owner - 1]) { /* WM_TRANSIENT_FOR, a WINDOW */
+        uint32_t id = kza_x11_wins[owner - 1]->window;
+        kza_x11_property(kza_x11.window, 68, 33, 32, &id, 4);
+    }
     if (!focus) kza_x11_property(kza_x11.window, user_time, 6 /* CARDINAL */, 32, &zero, 4);
-    if (kza_ui.frameless) { /* Motif hints: decorations (flag 2) none — no title bar from the window manager */
+    if (frameless) { /* Motif hints: decorations (flag 2) none — no title bar from the window manager */
         uint32_t motif = kza_x11_atom("_MOTIF_WM_HINTS");
         unsigned char hints[20];
         int k;
@@ -1942,21 +2112,45 @@ static int kza_x11_event(const unsigned char *m) {
     return 0;
 }
 
-/* Handles the server's events: for `seconds`, or (wait) until some input has come. The input
- * goes to kza_ui_apply; a closed or resized window too. */
+/* Handles the server's events: for `seconds`, or (wait) until some input has come — at most
+ * `seconds` (below 0: no limit). The input goes to kza_ui_apply; a closed or resized window
+ * too. */
 static void kza_x11_pump(int wait, double seconds) {
     double end = kza_x11_now() + (seconds > 0 ? seconds : 0);
     int got = 0;
     unsigned char m[32];
-    kza_x11_flush();
     for (;;) {
-        int ms = wait && !got ? -1 : !wait ? kza_x11_left(end) : 0;
-        if (!kza_x11_next(ms, m)) break;
-        if (kza_x11_event(m)) got = 1;
-        if (!kza_ui.open) break;
+        struct pollfd fds[64];
+        nfds_t count = 0;
+        int closed = 0, ms;
+        size_t k;
+        /* what has come on each window's connection (x11::pump) */
+        for (k = 1; k <= kza_x11_count && k <= kza_ui.win_count; k++) {
+            if (!kza_x11_wins[k - 1] || !kza_ui.wins[k - 1].open) continue;
+            kza_x11_w = kza_x11_wins[k - 1];
+            kza_ui.emit_to = k;
+            kza_x11_flush();
+            while (kza_ui.wins[k - 1].open && kza_x11_next(0, m))
+                if (kza_x11_event(m)) got = 1;
+            if (kza_x11.lost && kza_ui.wins[k - 1].open) kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
+            if (!kza_ui.wins[k - 1].open) {
+                kza_x11_close(); /* the close button: the window goes at once */
+                closed = 1;
+                continue;
+            }
+            if (count < sizeof fds / sizeof fds[0]) {
+                fds[count].fd = kza_x11.fd;
+                fds[count].events = POLLIN;
+                fds[count].revents = 0;
+                count++;
+            }
+        }
+        kza_ui.emit_to = 1;
+        if (closed || count == 0 || (wait && got)) break;
+        ms = wait && seconds < 0 ? -1 : kza_x11_left(end);
+        if (ms == 0) break;
+        poll(fds, count, ms);
     }
-    if (kza_x11.lost && kza_ui.open) kza_ui_emit(KZA_EV_CLOSE, 0, 0, 0, NULL, 0);
-    if (!kza_ui.open) kza_x11_close(); /* the close button: the window goes at once */
 }
 #endif
 
@@ -2023,7 +2217,7 @@ static int kza_ui_real_open(double *width, double *height, kza_str title, double
     int focus = !kza_ui.has_limit;
 #ifndef _WIN32
     if (kza_x11_wanted()) {
-        if (!kza_x11_open(*width, *height, title, focus, scale)) return 0;
+        if (!kza_x11_open(*width, *height, title, focus, scale, 1, 0)) return 0;
         kza_ui.real = KZA_REAL_X11;
         *width = kza_x11.width;
         *height = kza_x11.height;
@@ -2031,29 +2225,51 @@ static int kza_ui_real_open(double *width, double *height, kza_str title, double
     }
 #endif
 #if defined(__APPLE__)
-    if (!kza_mac_open(*width, *height, title, focus, scale)) return 0;
+    if (!kza_mac_open(*width, *height, title, focus, scale, 1, 0)) return 0;
     kza_ui.real = KZA_REAL_MAC;
-    *width = kza_mac.width;
-    *height = kza_mac.height;
+    *width = KZA_MW->width;
+    *height = KZA_MW->height;
     return 1;
 #elif defined(_WIN32)
-    if (!kza_win_open(*width, *height, title, focus, scale)) return 0;
+    if (!kza_win_open(*width, *height, title, focus, scale, 1, 0)) return 0;
     kza_ui.real = KZA_REAL_WIN;
-    *width = kza_win.width;
-    *height = kza_win.height;
+    *width = KZA_WW->width;
+    *height = KZA_WW->height;
     return 1;
 #else
     return 0;
 #endif
 }
 
-/* terezе(eni, biiktigi, atauy) */
+/* A new window of the given size, the selected one stays (session::Window::new). */
+static size_t kza_ui_add_window(double width, double height, double scale, size_t owner) {
+    kza_ui_window *w;
+    if (kza_ui.win_count == kza_ui.win_cap) {
+        kza_ui.win_cap = kza_ui.win_cap ? kza_ui.win_cap * 2 : 4;
+        kza_ui.wins = (kza_ui_window *)realloc(kza_ui.wins, kza_ui.win_cap * sizeof *kza_ui.wins);
+        if (!kza_ui.wins) abort();
+    }
+    w = &kza_ui.wins[kza_ui.win_count++];
+    memset(w, 0, sizeof *w);
+    kza_canvas_init(&w->canvas, width, height, scale);
+    w->width = width;
+    w->height = height;
+    w->open = 1;
+    w->owner = owner;
+    return kza_ui.win_count;
+}
+
+static void kza_ui_check_size(double width, double height, int line, int col) {
+    if (!(width >= 1.0 && width <= 8192.0) || !(height >= 1.0 && height <= 8192.0))
+        kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_BAD_SIZE, line, col);
+}
+
+/* terezе(eni, biiktigi, atauy): window 1 (session::Session::open). */
 static void kza_ui_open(double width, double height, kza_str title, int line, int col) {
     const char *path, *scale_text, *limit;
     double scale = 1.0;
     if (kza_ui.exists) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_TWICE, line, col);
-    if (!(width >= 1.0 && width <= 8192.0) || !(height >= 1.0 && height <= 8192.0))
-        kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_BAD_SIZE, line, col);
+    kza_ui_check_size(width, height, line, col);
     limit = kza_ui_env("KZA_UI_FRAMES");
     if (limit) kza_ui.has_limit = kza_ui_count(limit, (int64_t)strlen(limit), &kza_ui.frame_limit);
     path = kza_ui_env("KZA_UI_HEADLESS");
@@ -2071,15 +2287,95 @@ static void kza_ui_open(double width, double height, kza_str title, int line, in
     kza_ui.trace = kza_ui_env("KZA_UI_TRACE") != NULL;
     if (kza_ui.trace && kza_ui.frameless) fprintf(stderr, "\321\202\320\265\321\200\320\265\320\267\320\265 \320\266\320\260\322\233\321\202\320\260\321\203\321\201\321\213\320\267\n");
     kza_ui.dump = kza_ui_env("KZA_UI_DUMP");
-    kza_canvas_init(&kza_ui.canvas, width, height, scale);
-    kza_ui.width = width;
-    kza_ui.height = height;
+    kza_ui.scale = scale;
+    kza_ui_add_window(width, height, scale, 0);
+    kza_ui.current = 1;
+    kza_ui.focused = 1;
     kza_ui.exists = 1;
-    kza_ui.open = 1;
+}
+
+static KZA_NORETURN void kza_ui_no_such(int64_t n, int line, int col) {
+    char message[128];
+    snprintf(message, sizeof message, "%lld%s", (long long)n, KZA_MSG_UI_NO_SUCH_WINDOW);
+    kza_fail(KZA_TITLE_RUNTIME, message, line, col);
+}
+
+/* A window's number as the program gives it (Session::number). */
+static size_t kza_ui_number_of(int64_t n, int line, int col) {
+    if (n < 1 || (uint64_t)n > kza_ui.win_count) kza_ui_no_such(n, line, col);
+    return (size_t)n;
+}
+
+/* терезе_аш(ені, биіктігі, атауы, иесі): the new window's number (the first is window 1). */
+static int64_t kza_ui_open_another(double width, double height, kza_str title, int64_t owner, int line, int col) {
+    size_t n, owner_n = 0;
+    if (!kza_ui.exists) {
+        if (owner != 0) kza_ui_no_such(owner, line, col);
+        kza_ui_open(width, height, title, line, col);
+        return 1;
+    }
+    kza_ui_check_size(width, height, line, col);
+    if (owner != 0) owner_n = kza_ui_number_of(owner, line, col);
+    if (kza_ui.real) {
+        double scale = 1.0;
+        n = 0;
+        /* Several windows on macOS, Windows and X11; a window that cannot open is the usual error. */
+#if defined(__APPLE__)
+        if (kza_ui.real == KZA_REAL_MAC &&
+            kza_mac_open(width, height, title, !kza_ui.has_limit, &scale, kza_ui.win_count + 1, owner_n))
+            n = kza_ui_add_window(KZA_MW->width, KZA_MW->height, scale, owner_n);
+#endif
+#if defined(_WIN32)
+        if (kza_ui.real == KZA_REAL_WIN &&
+            kza_win_open(width, height, title, !kza_ui.has_limit, &scale, kza_ui.win_count + 1, owner_n))
+            n = kza_ui_add_window(KZA_WW->width, KZA_WW->height, scale, owner_n);
+#else
+        if (kza_ui.real == KZA_REAL_X11 &&
+            kza_x11_open(width, height, title, !kza_ui.has_limit, &scale, kza_ui.win_count + 1, owner_n))
+            n = kza_ui_add_window(kza_x11.width, kza_x11.height, scale, owner_n);
+#endif
+        (void)scale;
+        if (!n) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_BACKEND, line, col);
+    } else {
+        n = kza_ui_add_window(width, height, kza_ui.scale, owner_n);
+    }
+    kza_ui.focused = n;
+    if (kza_ui.trace) {
+        fflush(stdout);
+        fprintf(stderr, "\321\202\320\265\321\200\320\265\320\267\320\265 @%llu \320\260\321\210\321\203 ", /* терезе … ашу */
+                (unsigned long long)n);
+        fwrite(title.ptr, 1, (size_t)title.len, stderr);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
+    return (int64_t)n;
 }
 
 static bool kza_ui_is_open(void) {
-    return kza_ui.exists && kza_ui.open;
+    return kza_ui.exists && KZA_W->open;
+}
+
+/* терезені_таңда(нөмір) */
+static void kza_ui_select(int64_t n, int line, int col) {
+    if (!kza_ui.exists) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_NO_WINDOW, line, col);
+    kza_ui.current = kza_ui_number_of(n, line, col);
+}
+
+/* таңдалған_терезе(), белсенді_терезе() */
+static int64_t kza_ui_current(void) {
+    return kza_ui.exists ? (int64_t)kza_ui.current : 0;
+}
+
+static int64_t kza_ui_focused(void) {
+    if (kza_ui.focused < 1 || kza_ui.focused > kza_ui.win_count || !kza_ui.wins[kza_ui.focused - 1].open) return 0;
+    return (int64_t)kza_ui.focused;
+}
+
+/* терезе_ашық_па(нөмір): 0 is the selected window; no such window is not open. */
+static bool kza_ui_is_open_number(int64_t n) {
+    if (!kza_ui.exists) return 0;
+    if (n == 0) return KZA_W->open != 0;
+    return n >= 1 && (uint64_t)n <= kza_ui.win_count && kza_ui.wins[n - 1].open;
 }
 
 /* терезе_жақтаусыз(): before терезе(...). */
@@ -2088,10 +2384,65 @@ static void kza_ui_frameless(int line, int col) {
     kza_ui.frameless = 1;
 }
 
-static void kza_ui_hide(void);
+/* Window k goes from the screen (several on macOS; one on Windows and X11 so far). */
+static void kza_ui_hide_window(size_t k) {
+#if defined(__APPLE__)
+    if (kza_ui.real == KZA_REAL_MAC) {
+        if (k <= kza_mac.count && kza_mac.wins[k - 1] && kza_ui.wins[k - 1].open)
+            KZA_OBJC(kza_msg_v)(kza_mac.wins[k - 1]->win, KZA_SEL("close"));
+        return;
+    }
+#endif
+#if defined(_WIN32)
+    if (kza_ui.real == KZA_REAL_WIN) {
+        if (k <= kza_win.count && kza_win.wins[k - 1] && kza_ui.wins[k - 1].open)
+            kza_win.ShowWindow(kza_win.wins[k - 1]->hwnd, SW_HIDE);
+        return;
+    }
+#else
+    if (kza_ui.real == KZA_REAL_X11) {
+        if (k <= kza_x11_count && kza_x11_wins[k - 1] && kza_ui.wins[k - 1].open) {
+            kza_x11_window *before = kza_x11_w;
+            kza_x11_w = kza_x11_wins[k - 1];
+            kza_x11_close();
+            kza_x11_w = before;
+        }
+        return;
+    }
+#endif
+    if (kza_ui.real && k == 1 && KZA_W1->open) {
+        switch (kza_ui.real) {
+#if defined(_WIN32)
+        case KZA_REAL_WIN: break; /* above */
+#else
+        case KZA_REAL_X11: kza_x11_close(); break;
+#endif
+        }
+    }
+}
 
+/* Closes window k and, after it, the windows it owns (Session::close_window); `tell`: the
+ * screen closes it too (not when the user closed it there). */
+static void kza_ui_close_window(size_t k, int tell) {
+    size_t j;
+    if (kza_ui.wins[k - 1].open && tell) kza_ui_hide_window(k);
+    kza_ui.wins[k - 1].open = 0;
+    for (j = 1; j <= kza_ui.win_count; j++)
+        if (kza_ui.wins[j - 1].owner == k && kza_ui.wins[j - 1].open) kza_ui_close_window(j, 1);
+}
+
+/* терезе_жап(): the selected window. */
 static void kza_ui_close(void) {
-    kza_ui_hide();
+    if (kza_ui.exists) kza_ui_close_window(kza_ui.current, 1);
+}
+
+/* терезе_жап(нөмір): 0 is the selected window. */
+static void kza_ui_close_number(int64_t n, int line, int col) {
+    if (!kza_ui.exists) {
+        if (n != 0) kza_ui_no_such(n, line, col);
+        return;
+    }
+    kza_ui_close_window(n == 0 ? kza_ui.current : kza_ui_number_of(n, line, col), 1);
 }
 
 static void kza_ui_need(int line, int col) {
@@ -2102,12 +2453,24 @@ static void kza_ui_need(int line, int col) {
 static void kza_ui_real_act(int kind, kza_str title) {
     switch (kza_ui.real) {
 #if defined(__APPLE__)
-    case KZA_REAL_MAC: kza_mac_act(kind, title); break;
+    case KZA_REAL_MAC:
+        if (kza_ui.current > kza_mac.count || !kza_mac.wins[kza_ui.current - 1]) break;
+        kza_mac.w = kza_mac.wins[kza_ui.current - 1];
+        kza_mac_act(kind, title);
+        break;
 #endif
 #if defined(_WIN32)
-    case KZA_REAL_WIN: kza_win_act(kind, title); break;
+    case KZA_REAL_WIN:
+        if (kza_ui.current > kza_win.count || !kza_win.wins[kza_ui.current - 1]) break;
+        kza_win.w = kza_win.wins[kza_ui.current - 1];
+        kza_win_act(kind, title);
+        break;
 #else
-    case KZA_REAL_X11: kza_x11_act(kind, title); break;
+    case KZA_REAL_X11:
+        if (kza_ui.current > kza_x11_count || !kza_x11_wins[kza_ui.current - 1]) break;
+        kza_x11_w = kza_x11_wins[kza_ui.current - 1];
+        kza_x11_act(kind, title);
+        break;
 #endif
     default: (void)kind; (void)title;
     }
@@ -2117,21 +2480,34 @@ static void kza_ui_do(int kind, kza_str title, int line, int col) {
     static const char *const words[] = {"\320\260\321\202\320\260\321\203\321\213 ", "\320\272\321\226\321\210\321\226\321\200\320\265\320\271\321\202", "\322\257\320\273\320\272\320\265\320\271\321\202", "\321\201\322\257\320\271\321\200\320\265", "\322\233\320\260\321\200\320\260\322\243\322\223\321\213 \320\260\322\233\320\270\322\233\320\260\321\202",
                                         "\322\233\320\260\321\200\320\260\322\243\322\223\321\213 \320\266\320\260\320\273\322\223\320\260\320\275"};
     kza_ui_need(line, col);
-    if (!kza_ui.open) return;
+    if (!KZA_W->open) return;
     if (kza_ui.trace) {
         fflush(stdout);
-        fprintf(stderr, "\321\202\320\265\321\200\320\265\320\267\320\265 %s", words[kind]);
+        if (kza_ui.current == 1)
+            fprintf(stderr, "\321\202\320\265\321\200\320\265\320\267\320\265 %s", words[kind]);
+        else
+            fprintf(stderr, "\321\202\320\265\321\200\320\265\320\267\320\265 @%llu %s", (unsigned long long)kza_ui.current, words[kind]);
         if (kind == KZA_ACT_TITLE) fwrite(title.ptr, 1, (size_t)title.len, stderr);
         fputc('\n', stderr);
         fflush(stderr);
     }
-    if (kind == KZA_ACT_DRAG) kza_ui.release_after_drag = 1;
+    if (kind == KZA_ACT_DRAG) KZA_W->release_after_drag = 1;
     kza_ui_real_act(kind, title);
 }
 
 /* терезе_атауы(мәтін) */
 static void kza_ui_title(kza_str title, int line, int col) {
     kza_ui_do(KZA_ACT_TITLE, title, line, col);
+}
+
+/* терезе_суретін_сақта(жол) (0.10): the selected window's picture as a PNG file (its pixels,
+ * image::encode_png), with the errors of writing a file. */
+static void kza_ui_save_picture(kza_str path, int line, int col) {
+    kza_buf png;
+    kza_ui_need(line, col);
+    kza_buf_init(&png);
+    kza_png_encode(KZA_W->canvas.pixels, (size_t)KZA_W->canvas.width, (size_t)KZA_W->canvas.height, &png);
+    kza_write_file(path, kza_str_lit(png.data, (int64_t)png.len), 0, line, col);
 }
 
 /* терезе_кішірейт(), терезе_үлкейт(), терезе_сүйре(), терезе_қараңғы(...) */
@@ -2142,27 +2518,27 @@ static void kza_ui_act(int kind, int line, int col) {
 static int64_t kza_ui_size(int height, int line, int col) {
     double v;
     kza_ui_need(line, col);
-    v = height ? kza_ui.height : kza_ui.width;
+    v = height ? KZA_W->height : KZA_W->width;
     return (int64_t)(v < 0 ? -floor(-v + 0.5) : floor(v + 0.5)); /* f64::round */
 }
 
-static void kza_ui_type(const char *text, int64_t len) {
-    if (kza_ui.typed_len + len > kza_ui.typed_cap) {
-        kza_ui.typed_cap = (kza_ui.typed_len + len) * 2 + 16;
-        kza_ui.typed = (char *)realloc(kza_ui.typed, (size_t)kza_ui.typed_cap);
-        if (!kza_ui.typed) abort();
+static void kza_ui_type(kza_ui_window *w, const char *text, int64_t len) {
+    if (w->typed_len + len > w->typed_cap) {
+        w->typed_cap = (w->typed_len + len) * 2 + 16;
+        w->typed = (char *)realloc(w->typed, (size_t)w->typed_cap);
+        if (!w->typed) abort();
     }
-    memcpy(kza_ui.typed + kza_ui.typed_len, text, (size_t)len);
-    kza_ui.typed_len += len;
+    memcpy(w->typed + w->typed_len, text, (size_t)len);
+    w->typed_len += len;
 }
 
 static double kza_ui_real_scale(void) {
     switch (kza_ui.real) {
 #if defined(__APPLE__)
-    case KZA_REAL_MAC: return kza_mac.scale;
+    case KZA_REAL_MAC: return KZA_MW->scale;
 #endif
 #if defined(_WIN32)
-    case KZA_REAL_WIN: return kza_win.scale;
+    case KZA_REAL_WIN: return KZA_WW->scale;
 #else
     case KZA_REAL_X11: return kza_x11.scale;
 #endif
@@ -2170,33 +2546,46 @@ static double kza_ui_real_scale(void) {
     return 1.0;
 }
 
-/* The program closed the window (terezе_zhap, KZA_UI_FRAMES): it goes from the screen. */
+/* KZA_UI_FRAMES and the program's end: every window goes. */
 static void kza_ui_hide(void) {
-    if (kza_ui.real && kza_ui.open) {
-        switch (kza_ui.real) {
-#if defined(__APPLE__)
-        case KZA_REAL_MAC: KZA_OBJC(kza_msg_v)(kza_mac.win, KZA_SEL("close")); break;
-#endif
-#if defined(_WIN32)
-        case KZA_REAL_WIN: kza_win.ShowWindow(kza_win.hwnd, SW_HIDE); break;
-#else
-        case KZA_REAL_X11: kza_x11_close(); break;
-#endif
-        }
-    }
-    kza_ui.open = 0;
+    size_t k;
+    for (k = 1; k <= kza_ui.win_count; k++) kza_ui_close_window(k, 1);
 }
 
-/* Shows the picture in the real window. */
+/* Shows the windows' pictures on the screen (one window on Windows and X11 so far). */
 static void kza_ui_real_present(void) {
     switch (kza_ui.real) {
 #if defined(__APPLE__)
-    case KZA_REAL_MAC: kza_mac_present(&kza_ui.canvas); break;
+    case KZA_REAL_MAC: {
+        size_t k;
+        for (k = 1; k <= kza_mac.count && k <= kza_ui.win_count; k++) {
+            if (!kza_mac.wins[k - 1] || !kza_ui.wins[k - 1].open) continue;
+            kza_mac.w = kza_mac.wins[k - 1];
+            kza_mac_present(&kza_ui.wins[k - 1].canvas);
+        }
+        break;
+    }
 #endif
 #if defined(_WIN32)
-    case KZA_REAL_WIN: kza_win_present(&kza_ui.canvas); break;
+    case KZA_REAL_WIN: {
+        size_t k;
+        for (k = 1; k <= kza_win.count && k <= kza_ui.win_count; k++) {
+            if (!kza_win.wins[k - 1] || !kza_ui.wins[k - 1].open) continue;
+            kza_win.w = kza_win.wins[k - 1];
+            kza_win_present(&kza_ui.wins[k - 1].canvas);
+        }
+        break;
+    }
 #else
-    case KZA_REAL_X11: kza_x11_present(&kza_ui.canvas); break;
+    case KZA_REAL_X11: {
+        size_t k;
+        for (k = 1; k <= kza_x11_count && k <= kza_ui.win_count; k++) {
+            if (!kza_x11_wins[k - 1] || !kza_ui.wins[k - 1].open) continue;
+            kza_x11_w = kza_x11_wins[k - 1];
+            kza_x11_present(&kza_ui.wins[k - 1].canvas);
+        }
+        break;
+    }
 #endif
     }
 }
@@ -2214,68 +2603,76 @@ static void kza_ui_real_pump(int wait, double seconds) {
     }
 }
 
-static void kza_ui_apply(const kza_ui_event *ev) {
+/* One event for window k (session::apply and the event loop of Session::frame). */
+static void kza_ui_apply(size_t k, const kza_ui_event *ev) {
+    kza_ui_window *w;
+    if (k < 1 || k > kza_ui.win_count || !kza_ui.wins[k - 1].open) return; /* not opened, or closed */
+    w = &kza_ui.wins[k - 1];
+    if (ev->kind == KZA_EV_PRESS || ev->kind == KZA_EV_RIGHT_PRESS) kza_ui.focused = k;
     switch (ev->kind) {
     case KZA_EV_MOUSE:
-        kza_ui.mouse_x = ev->x;
-        kza_ui.mouse_y = ev->y;
+        w->mouse_x = ev->x;
+        w->mouse_y = ev->y;
         break;
     case KZA_EV_PRESS:
-        if (!kza_ui.mouse_down) kza_ui.mouse_pressed = 1;
-        kza_ui.mouse_down = 1;
+        if (!w->mouse_down) w->mouse_pressed = 1;
+        w->mouse_down = 1;
         break;
     case KZA_EV_RELEASE:
-        if (kza_ui.mouse_down) kza_ui.mouse_released = 1;
-        kza_ui.mouse_down = 0;
+        if (w->mouse_down) w->mouse_released = 1;
+        w->mouse_down = 0;
         break;
     case KZA_EV_RIGHT_PRESS:
-        kza_ui.right_pressed = 1;
+        w->right_pressed = 1;
         break;
     case KZA_EV_SCROLL:
-        kza_ui.scroll += ev->x;
+        w->scroll += ev->x;
         break;
     case KZA_EV_TEXT:
-        kza_ui_type(ev->text, ev->text_len);
+        kza_ui_type(w, ev->text, ev->text_len);
         break;
     case KZA_EV_TAP:
-        kza_ui.keys_pressed[ev->key] = 1;
-        kza_ui.keys_down[ev->key] = 1;
-        kza_ui.keys_tapped[ev->key] = 1;
+        w->keys_pressed[ev->key] = 1;
+        w->keys_down[ev->key] = 1;
+        w->keys_tapped[ev->key] = 1;
         break;
     case KZA_EV_KEY_DOWN:
-        if (!kza_ui.keys_down[ev->key]) kza_ui.keys_pressed[ev->key] = 1;
-        kza_ui.keys_down[ev->key] = 1;
+        if (!w->keys_down[ev->key]) w->keys_pressed[ev->key] = 1;
+        w->keys_down[ev->key] = 1;
         break;
     case KZA_EV_KEY_UP:
-        kza_ui.keys_down[ev->key] = 0;
+        w->keys_down[ev->key] = 0;
         break;
     case KZA_EV_RESIZE:
-        kza_ui.width = ev->x;
-        kza_ui.height = ev->y;
-        free(kza_ui.canvas.pixels);
-        free(kza_ui.canvas.clips);
-        kza_canvas_init(&kza_ui.canvas, ev->x, ev->y, kza_ui.real ? kza_ui_real_scale() : kza_ui.canvas.scale);
+        w->width = ev->x;
+        w->height = ev->y;
+        free(w->canvas.pixels);
+        free(w->canvas.clips);
+        kza_canvas_init(&w->canvas, ev->x, ev->y, kza_ui.real ? kza_ui_real_scale() : w->canvas.scale);
         break;
     case KZA_EV_CLIPBOARD:
 #ifdef KZA_CLIP
         kza_clip_put(ev->text, ev->text_len);
 #endif
         break;
-    default:
-        kza_ui.open = 0;
+    default: /* closed by the user: the screen has closed it already */
+        kza_ui_close_window(k, 0);
     }
 }
 
-static void kza_ui_dump_frame(uint64_t n) {
+static void kza_ui_dump_frame(const kza_ui_window *w, uint64_t n, size_t k) {
     char path[4096];
     FILE *f;
     int64_t i;
-    snprintf(path, sizeof path, "%s/frame-%04llu.ppm", kza_ui.dump, (unsigned long long)n);
+    if (k == 1)
+        snprintf(path, sizeof path, "%s/frame-%04llu.ppm", kza_ui.dump, (unsigned long long)n);
+    else
+        snprintf(path, sizeof path, "%s/frame-%04llu-%llu.ppm", kza_ui.dump, (unsigned long long)n, (unsigned long long)k);
     f = fopen(path, "wb");
     if (!f) return;
-    fprintf(f, "P6\n%lld %lld\n255\n", (long long)kza_ui.canvas.width, (long long)kza_ui.canvas.height);
-    for (i = 0; i < kza_ui.canvas.width * kza_ui.canvas.height; i++) {
-        kza_color p = kza_ui.canvas.pixels[i];
+    fprintf(f, "P6\n%lld %lld\n255\n", (long long)w->canvas.width, (long long)w->canvas.height);
+    for (i = 0; i < w->canvas.width * w->canvas.height; i++) {
+        kza_color p = w->canvas.pixels[i];
         unsigned char rgb[3];
         rgb[0] = (unsigned char)(p >> 16);
         rgb[1] = (unsigned char)(p >> 8);
@@ -2285,60 +2682,87 @@ static void kza_ui_dump_frame(uint64_t n) {
     fclose(f);
 }
 
-/* kadr() and oqiga_kut(): shows the picture, then reads the input of the next frame. */
-static void kza_ui_frame(int wait, int line, int col) {
+static int kza_ui_any_open(void) {
+    size_t k;
+    for (k = 0; k < kza_ui.win_count; k++)
+        if (kza_ui.wins[k].open) return 1;
+    return 0;
+}
+
+/* kadr() (wait 0) and oqiga_kut(ms?) (wait 1; `limited`: at most `ms`): shows every open
+ * window's picture, then reads the input of the next frame (session::Session::frame). Without
+ * a window oqiga_kut(ms) sleeps `ms` when the script has nothing for that frame. */
+static void kza_ui_frame(int wait, int limited, int64_t ms, int line, int col) {
     uint64_t n;
-    size_t i;
-    int k;
+    size_t i, k;
+    int key, input = 0;
     kza_ui_need(line, col);
-    if (!kza_ui.open) return;
-    kza_canvas_reset_clip(&kza_ui.canvas);
+    if (wait && limited && ms < 0) kza_fail(KZA_TITLE_RUNTIME, KZA_MSG_UI_BAD_WAIT, line, col);
+    if (!kza_ui_any_open()) return;
     fflush(stdout);
     n = ++kza_ui.frame;
-    if (kza_ui.trace) {
-        fprintf(stderr, "%s %llu %016llx\n", KZA_WORD_UI_FRAME, (unsigned long long)n,
-                (unsigned long long)kza_canvas_hash(&kza_ui.canvas));
-        fflush(stderr);
+    if (kza_ui_frame_hook) kza_ui_frame_hook();
+    for (k = 1; k <= kza_ui.win_count; k++) {
+        kza_ui_window *w = &kza_ui.wins[k - 1];
+        kza_canvas_reset_clip(&w->canvas);
+        if (!w->open) continue;
+        if (kza_ui.trace) {
+            if (k == 1)
+                fprintf(stderr, "%s %llu %016llx\n", KZA_WORD_UI_FRAME, (unsigned long long)n,
+                        (unsigned long long)kza_canvas_hash(&w->canvas));
+            else
+                fprintf(stderr, "%s %llu @%llu %016llx\n", KZA_WORD_UI_FRAME, (unsigned long long)n,
+                        (unsigned long long)k, (unsigned long long)kza_canvas_hash(&w->canvas));
+            fflush(stderr);
+        }
+        if (kza_ui.dump) kza_ui_dump_frame(w, n, k);
+        /* what happened "during the last frame" starts over */
+        w->mouse_pressed = 0;
+        w->mouse_released = 0;
+        w->right_pressed = 0;
+        w->scroll = 0.0;
+        for (key = 0; key < KZA_KEY_COUNT; key++) {
+            w->keys_pressed[key] = 0;
+            if (w->keys_tapped[key]) w->keys_down[key] = 0;
+            w->keys_tapped[key] = 0;
+        }
+        w->typed_len = 0;
     }
-    if (kza_ui.dump) kza_ui_dump_frame(n);
-    /* what happened "during the last frame" starts over */
-    kza_ui.mouse_pressed = 0;
-    kza_ui.mouse_released = 0;
-    kza_ui.right_pressed = 0;
-    kza_ui.scroll = 0.0;
-    for (k = 0; k < KZA_KEY_COUNT; k++) {
-        kza_ui.keys_pressed[k] = 0;
-        if (kza_ui.keys_tapped[k]) kza_ui.keys_down[k] = 0;
-        kza_ui.keys_tapped[k] = 0;
-    }
-    kza_ui.typed_len = 0;
-    if (kza_ui.release_after_drag) { /* the system's move took the button's release */
-        kza_ui_event release;
-        memset(&release, 0, sizeof release);
-        release.kind = KZA_EV_RELEASE;
-        kza_ui_apply(&release);
-        kza_ui.release_after_drag = 0;
+    /* While requests run in the background, frames go on so the program sees their answers. A
+     * test window (KZA_UI_FRAMES) gets no input: it does not wait for any, but a wait with a
+     * limit still takes its time. */
+    if ((kza_busy_hook && kza_busy_hook()) || (kza_ui.has_limit && !limited)) wait = 0;
+    for (k = 1; k <= kza_ui.win_count; k++) {
+        if (kza_ui.wins[k - 1].release_after_drag) { /* the system's move took the button's release */
+            kza_ui_event release;
+            memset(&release, 0, sizeof release);
+            release.kind = KZA_EV_RELEASE;
+            kza_ui.wins[k - 1].release_after_drag = 0;
+            kza_ui_apply(k, &release);
+        }
     }
     if (kza_ui.real) {
-        /* A test window (KZA_UI_FRAMES) gets no input to wait for. */
         kza_ui_real_present();
-        kza_ui_real_pump(wait && !kza_ui.has_limit && !(kza_busy_hook && kza_busy_hook()), 1.0 / 60);
+        kza_ui_real_pump(wait, !wait ? 1.0 / 60 : limited ? (double)ms / 1000.0 : -1.0);
     } else {
         for (i = 0; i < kza_ui.event_count; i++)
-            if (kza_ui.events[i].frame == n) kza_ui_apply(&kza_ui.events[i]);
-        if (n > kza_ui.last_frame) kza_ui.open = 0;
+            if (kza_ui.events[i].frame == n) {
+                kza_ui_apply((size_t)kza_ui.events[i].window, &kza_ui.events[i]);
+                input = 1;
+            }
     }
-    if (kza_ui.has_limit && n >= kza_ui.frame_limit) kza_ui_hide();
+    if ((!kza_ui.real && n > kza_ui.last_frame) || (kza_ui.has_limit && n >= kza_ui.frame_limit)) kza_ui_hide();
+    if (!kza_ui.real && wait && limited && !input && kza_ui_any_open()) kza_sleep_ms(ms);
 }
 
 /* After the program: a real window stays, showing the last picture, until the user closes
  * it (a test window, KZA_UI_FRAMES, does not wait). */
 static void kza_ui_finish(void) {
-    if (!kza_ui.real || !kza_ui.open || kza_ui.has_limit) return;
+    if (!kza_ui.real || !kza_ui.exists || !kza_ui_any_open() || kza_ui.has_limit) return;
     kza_ui_real_present();
-    while (kza_ui.open) {
-        kza_ui_real_pump(1, 0);
-        if (kza_ui.open) kza_ui_real_present();
+    while (kza_ui_any_open()) {
+        kza_ui_real_pump(1, -1.0);
+        if (kza_ui_any_open()) kza_ui_real_present();
     }
 }
 
@@ -2358,14 +2782,14 @@ static void kza_ui_clear(kza_str color, int line, int col) {
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_clear(&kza_ui.canvas, c);
+    kza_canvas_clear(&KZA_W->canvas, c);
 }
 
 static void kza_ui_rect(double x, double y, double w, double h, kza_str color, double r, int line, int col) {
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_rect(&kza_ui.canvas, x, y, w, h, r, c);
+    kza_canvas_rect(&KZA_W->canvas, x, y, w, h, r, c);
 }
 
 static void kza_ui_outline(double x, double y, double w, double h, double t, kza_str color, double r,
@@ -2373,14 +2797,14 @@ static void kza_ui_outline(double x, double y, double w, double h, double t, kza
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_frame(&kza_ui.canvas, x, y, w, h, t, r, c);
+    kza_canvas_frame(&KZA_W->canvas, x, y, w, h, t, r, c);
 }
 
 static void kza_ui_circle(double x, double y, double r, kza_str color, int line, int col) {
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_circle(&kza_ui.canvas, x, y, r, c);
+    kza_canvas_circle(&KZA_W->canvas, x, y, r, c);
 }
 
 static void kza_ui_line(double x1, double y1, double x2, double y2, double t, kza_str color, int line,
@@ -2388,7 +2812,7 @@ static void kza_ui_line(double x1, double y1, double x2, double y2, double t, kz
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_line(&kza_ui.canvas, x1, y1, x2, y2, t, c);
+    kza_canvas_line(&KZA_W->canvas, x1, y1, x2, y2, t, c);
 }
 
 static void kza_ui_text(kza_str text, double x, double y, double size, kza_str color, bool bold, int line,
@@ -2396,7 +2820,7 @@ static void kza_ui_text(kza_str text, double x, double y, double size, kza_str c
     kza_color c;
     kza_ui_need(line, col);
     c = kza_ui_color_of(color, line, col);
-    kza_canvas_text(&kza_ui.canvas, text.ptr, text.len, x, y, size, c, bold ? 1 : 0);
+    kza_canvas_text(&KZA_W->canvas, text.ptr, text.len, x, y, size, c, bold ? 1 : 0);
 }
 
 static double kza_ui_text_width(kza_str text, double size, bool bold) {
@@ -2413,6 +2837,30 @@ typedef struct kza_ui_picture {
 
 static kza_ui_picture *kza_ui_pictures = NULL;
 
+/* 0.10: a camera's newest frame (docs/MEDIA.md); runtime/kza_media.c sets the hook. */
+static const kza_image *(*kza_ui_camera_hook)(int64_t index, kza_str name, int line, int col);
+
+/* media::parse: "камера:N" (N without leading zeros, at most 9 digits) gives N, else -1. */
+static int64_t kza_cam_parse(kza_str name) {
+    int64_t p = (int64_t)sizeof KZA_CAM_PREFIX - 1, n = 0, i;
+    if (name.len <= p || memcmp(name.ptr, KZA_CAM_PREFIX, (size_t)p) != 0 || name.len - p > 9) return -1;
+    if (name.ptr[p] == '0' && name.len - p > 1) return -1;
+    for (i = p; i < name.len; i++) {
+        if (name.ptr[i] < '0' || name.ptr[i] > '9') return -1;
+        n = n * 10 + (name.ptr[i] - '0');
+    }
+    return n;
+}
+
+static KZA_NORETURN void kza_cam_name_error(kza_str name, const char *tail, int line, int col) {
+    kza_buf m;
+    kza_buf_init(&m);
+    kza_buf_add_cstr(&m, "\"");
+    kza_buf_add(&m, name);
+    kza_buf_add_cstr(&m, tail);
+    kza_fail(KZA_TITLE_RUNTIME, kza_buf_finish(&m).ptr, line, col);
+}
+
 static const kza_image *kza_ui_load_image(kza_str path, int line, int col) {
     kza_ui_picture *p;
     FILE *f;
@@ -2421,6 +2869,13 @@ static const kza_image *kza_ui_load_image(kza_str path, int line, int col) {
     size_t n;
     int failed, status;
     kza_image image;
+    if (path.len >= (int64_t)sizeof KZA_CAM_PREFIX - 1 &&
+        memcmp(path.ptr, KZA_CAM_PREFIX, sizeof KZA_CAM_PREFIX - 1) == 0) {
+        int64_t index = kza_cam_parse(path);
+        if (index < 0) kza_cam_name_error(path, KZA_MSG_CAM_NOT_A_CAMERA, line, col);
+        if (!kza_ui_camera_hook) kza_cam_name_error(path, KZA_MSG_CAM_NOT_ON, line, col);
+        return kza_ui_camera_hook(index, path, line, col);
+    }
     for (p = kza_ui_pictures; p; p = p->next)
         if (p->len == path.len && memcmp(p->path, path.ptr, (size_t)path.len) == 0) return &p->image;
     f = kza_fopen(path, "rb");
@@ -2461,12 +2916,12 @@ static const kza_image *kza_ui_load_image(kza_str path, int line, int col) {
 /* `қию(х, у, ені, биіктігі)` / `қиюды_тоқтат()` */
 static void kza_ui_clip(double x, double y, double w, double h, int line, int col) {
     kza_ui_need(line, col);
-    kza_canvas_clip(&kza_ui.canvas, x, y, w, h);
+    kza_canvas_clip(&KZA_W->canvas, x, y, w, h);
 }
 
 static void kza_ui_unclip(int line, int col) {
     kza_ui_need(line, col);
-    kza_canvas_unclip(&kza_ui.canvas);
+    kza_canvas_unclip(&KZA_W->canvas);
 }
 
 /* `сурет_ені` / `сурет_биіктігі` (no window needed). */
@@ -2482,6 +2937,7 @@ static void kza_ui_image(kza_str path, double x, double y, double w, double h, i
     double iw, ih, s;
     kza_ui_need(line, col);
     img = kza_ui_load_image(path, line, col);
+    if (img->width == 0 || img->height == 0) return; /* a camera before its first frame */
     iw = (double)img->width;
     ih = (double)img->height;
     if (w >= 0 && h >= 0) {
@@ -2493,8 +2949,8 @@ static void kza_ui_image(kza_str path, double x, double y, double w, double h, i
         w = iw;
         h = ih;
     }
-    s = kza_ui.canvas.scale;
-    kza_image_draw(&kza_ui.canvas, img, kza_fdiv(kza_fixed(x, s) + 128, 256), kza_fdiv(kza_fixed(y, s) + 128, 256),
+    s = KZA_W->canvas.scale;
+    kza_image_draw(&KZA_W->canvas, img, kza_fdiv(kza_fixed(x, s) + 128, 256), kza_fdiv(kza_fixed(y, s) + 128, 256),
                    kza_fdiv(kza_fixed(x + w, s) + 128, 256), kza_fdiv(kza_fixed(y + h, s) + 128, 256));
 }
 
@@ -2513,35 +2969,35 @@ static kza_str kza_ui_color(int64_t r, int64_t g, int64_t b, int64_t a, int has_
 
 static double kza_ui_mouse_x(int line, int col) {
     kza_ui_need(line, col);
-    return kza_ui.mouse_x;
+    return KZA_W->mouse_x;
 }
 
 static double kza_ui_mouse_y(int line, int col) {
     kza_ui_need(line, col);
-    return kza_ui.mouse_y;
+    return KZA_W->mouse_y;
 }
 
 static bool kza_ui_mouse_state(int which, int line, int col) {
     kza_ui_need(line, col);
-    return which == 0   ? kza_ui.mouse_down
-           : which == 1 ? kza_ui.mouse_pressed
-           : which == 2 ? kza_ui.mouse_released
-                        : kza_ui.right_pressed;
+    return which == 0   ? KZA_W->mouse_down
+           : which == 1 ? KZA_W->mouse_pressed
+           : which == 2 ? KZA_W->mouse_released
+                        : KZA_W->right_pressed;
 }
 
 static double kza_ui_scroll(int line, int col) {
     kza_ui_need(line, col);
-    return kza_ui.scroll;
+    return KZA_W->scroll;
 }
 
 static bool kza_ui_key_state(kza_str name, int pressed, int line, int col) {
     int k;
     kza_ui_need(line, col);
     k = kza_ui_key_of(name, line, col);
-    return pressed ? kza_ui.keys_pressed[k] != 0 : kza_ui.keys_down[k] != 0;
+    return pressed ? KZA_W->keys_pressed[k] != 0 : KZA_W->keys_down[k] != 0;
 }
 
 static kza_str kza_ui_typed_text(int line, int col) {
     kza_ui_need(line, col);
-    return kza_str_copy(kza_ui.typed ? kza_ui.typed : "", (size_t)kza_ui.typed_len);
+    return kza_str_copy(KZA_W->typed ? KZA_W->typed : "", (size_t)KZA_W->typed_len);
 }

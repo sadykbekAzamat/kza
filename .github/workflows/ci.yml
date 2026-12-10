@@ -63,6 +63,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth
           xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked --test native real_windows
           KZA_UI_FRAMES=20 xvfb-run -a -s "-screen 0 1280x1024x24" cargo run --quiet -- run examples/zhylan.kza
+      # Real Win32 windows (src/ui/windows.rs, the Windows part of kza_ui.c), several of them
+      # (0.10): test windows take no focus and close by themselves.
+      - name: Real windows on Windows
+        if: runner.os == 'Windows'
+        env:
+          KZA_UI_REAL: "1"
+        run: cargo test --locked --test native real_windows
 
   # Build every example on macOS for Windows and Linux (with Zig), then run the programs on
   # those systems and compare with the interpreter.

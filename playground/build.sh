@@ -9,7 +9,7 @@ cargo build --release --locked --target wasm32-unknown-unknown
 
 rm -rf dist
 mkdir -p dist
-cp web/index.html web/style.css web/playground.js web/worker.js web/kza.js web/events.js web/dialog.js web/sw.js dist/
+cp web/index.html web/style.css web/playground.js web/worker.js web/kza.js web/events.js web/dialog.js web/media.js web/sw.js dist/
 cp target/wasm32-unknown-unknown/release/kza_playground.wasm dist/kza.wasm
 cp ../editors/vscode/images/icon.png dist/icon.png
 node tools/examples.mjs > dist/examples.js

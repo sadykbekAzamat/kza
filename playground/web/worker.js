@@ -7,6 +7,7 @@
 import { run, version, busySleep } from './kza.js';
 import { Events } from './events.js';
 import { waitForDialog } from './dialog.js';
+import { Media } from './media.js';
 
 const modulePromise = (async () => {
   const response = await fetch('kza.wasm');
@@ -27,28 +28,51 @@ modulePromise.then(
   (error) => postMessage({ type: 'failed', message: String(error) }),
 );
 
-/** The program's window: the page's canvas. */
+/** The program's windows: a canvas each on the page (0.10: several). */
 function pageWindow(events, scale) {
   return {
-    open(width, height, title) {
-      postMessage({ type: 'window', width, height, title, input: events !== null });
+    open(width, height, title, number = 1, owner = 0) {
+      postMessage({ type: 'window', number, owner, width, height, title, input: events !== null });
       return scale;
     },
-    frame(rgba, width, height, wait) {
-      postMessage({ type: 'frame', width, height, rgba: rgba.buffer }, [rgba.buffer]);
+    frame(pictures, wait) {
+      const shown = pictures.map(({ number, rgba, width, height }) => ({ number, width, height, rgba: rgba.buffer }));
+      postMessage({ type: 'frame', pictures: shown }, shown.map((p) => p.rgba));
       if (!events) {
-        busySleep(1000 / 60); // no input without shared memory: frames still go on
+        // No input without shared memory: frames still go on, and timers keep their time.
+        busySleep(typeof wait === 'number' ? wait : 1000 / 60);
         return '';
       }
-      if (wait) events.waitForInput();
-      else events.sleep(1000 / 60);
+      if (wait === false) events.sleep(1000 / 60);
+      else events.waitForInput(wait === true ? Infinity : wait);
       return events.take();
     },
-    close() {
-      postMessage({ type: 'window-close' });
+    close(number = 1) {
+      postMessage({ type: 'window-close', number });
     },
-    act(words) {
-      postMessage({ type: 'window-act', words });
+    act(words, number = 1) {
+      postMessage({ type: 'window-act', number, words });
+    },
+  };
+}
+
+/** The page's cameras, microphone and speakers (0.10): asked by messages, answered and fed
+ * through shared memory (media.js). Without shared memory there are none. */
+function pageMedia(buffer) {
+  if (!buffer) return null;
+  const media = new Media(buffer);
+  return {
+    ask(request) {
+      postMessage({ type: 'media', request });
+      return media.waitForAnswer();
+    },
+    frame: (camera, seen) => media.frame(camera, seen),
+    takeSamples: (max) => media.takeSamples(max),
+    play(channels, rate, bits, bytes) {
+      postMessage({ type: 'media-play', channels, rate, bits, data: bytes.buffer }, [bytes.buffer]);
+    },
+    stop() {
+      postMessage({ type: 'media-stop' });
     },
   };
 }
@@ -118,7 +142,7 @@ function pageSystem(facts) {
   return answer;
 }
 
-onmessage = async ({ data: { source, input, window: canDraw, events, scale, files, dialogs, facts } }) => {
+onmessage = async ({ data: { source, input, window: canDraw, events, scale, files, dialogs, facts, media } }) => {
   const module = await modulePromise;
   const queue = events ? new Events(events) : null;
   const write = (stream, text) => postMessage({ type: 'write', stream, text });
@@ -135,6 +159,7 @@ onmessage = async ({ data: { source, input, window: canDraw, events, scale, file
         save: (path, data) => postMessage({ type: 'file', path, data }),
       },
       system: pageSystem(facts || {}),
+      media: pageMedia(media),
       // буферге_жаз: the page copies the text to the system's clipboard.
       clipboard: (text) => postMessage({ type: 'clipboard', text }),
       // файл_ашу_терезесі: the page asks the user; the program waits for the answer.

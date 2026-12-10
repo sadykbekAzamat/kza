@@ -43,11 +43,11 @@ export class Events {
     return decoder.decode(out);
   }
 
-  /** The worker: waits until there is something to take. */
-  waitForInput() {
+  /** The worker: waits until there is something to take, at most `ms` (0.10: оқиға_күт(мс)). */
+  waitForInput(ms = Infinity) {
     const signal = Atomics.load(this.ints, 2);
     if (Atomics.load(this.ints, 0) === Atomics.load(this.ints, 1)) {
-      Atomics.wait(this.ints, 2, signal);
+      Atomics.wait(this.ints, 2, signal, ms);
     }
   }
 

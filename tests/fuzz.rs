@@ -698,7 +698,8 @@ fn drawing(seed: u64) -> String {
         };
         p += &format!("    {line};\n");
     }
-    p += "    к = к + 1;\n    жаз(к, терезе_ені(), терезе_биіктігі());\n    кадр();\n}\n";
+    // 0.10: the window's picture as PNG, compared byte for byte.
+    p += "    к = к + 1;\n    жаз(к, терезе_ені(), терезе_биіктігі());\n    терезе_суретін_сақта(\"кадр\" + мәтінге(к) + \".png\");\n    кадр();\n}\n";
     p
 }
 
@@ -725,8 +726,15 @@ fn random_drawings_look_the_same_compiled() {
                 .env("KZA_UI_TRACE", "1")
                 .env("KZA_UI_SCALE", scale);
         };
+        let pictures = |side: &str| {
+            let place = dir.join(format!("drawing{case}-{side}"));
+            let _ = fs::remove_dir_all(&place);
+            fs::create_dir_all(&place).unwrap();
+            place
+        };
+        let (here, there) = (pictures("run"), pictures("exe"));
         let mut interpreter = Command::new(kzrunb);
-        window(interpreter.arg("run").arg(&path));
+        window(interpreter.arg("run").arg(&path).current_dir(&here));
         let interpreted = run(&mut interpreter);
         let exe = dir.join(if cfg!(windows) {
             "drawing.exe"
@@ -745,15 +753,156 @@ fn random_drawings_look_the_same_compiled() {
         }
         assert_eq!(built.2, Some(0), "case {case}: build failed:\n{}", built.1);
         let mut native = Command::new(&exe);
-        window(&mut native);
+        window(native.current_dir(&there));
         let native = run(&mut native);
         failed += usize::from(interpreted.2 != Some(0));
         assert_eq!(
             native, interpreted,
             "case {case} (scale {scale}): native and interpreted drawings differ:\n{program}"
         );
+        let mut names: Vec<_> = fs::read_dir(&here)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        let theirs = fs::read_dir(&there).unwrap().count();
+        assert!(!names.is_empty(), "case {case}: no pictures");
+        assert_eq!(names.len(), theirs, "case {case}: other pictures compiled");
+        for name in names {
+            let (a, b) = (
+                fs::read(here.join(&name)).unwrap(),
+                fs::read(there.join(&name)),
+            );
+            assert!(
+                b.is_ok_and(|b| b == a),
+                "case {case}: {name:?} differs compiled:\n{program}"
+            );
+        }
     }
     eprintln!("random drawings: {failed} stopped with a run-time error, the same both ways");
+}
+
+/// PNG written by KZA (0.10): random pictures — noise, runs, gradients, odd sizes — read back
+/// by KZA's own decoder give their pixels (opaque).
+#[test]
+fn written_pngs_read_back() {
+    let mut rng = Rng(seed() ^ 0x9E37);
+    for case in 0..cases(200) {
+        let (w, h) = (1 + rng.below(180), 1 + rng.below(120));
+        let kind = rng.below(4);
+        let base = rng.next() as u32;
+        let pixels: Vec<u32> = (0..w * h)
+            .map(|i| match kind {
+                0 => rng.next() as u32,
+                1 if rng.chance(90) => base,
+                1 => rng.next() as u32,
+                2 => base.wrapping_add((i % w) as u32 * 0x010203 + (i / w) as u32 * 0x030201),
+                _ => [base, base ^ 0x00ff_ffff][(i / (1 + rng.below(7))) % 2],
+            })
+            .collect();
+        let png = kza::ui::image::encode_png(w, h, &pixels);
+        let image = kza::ui::image::decode(&png).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        assert_eq!((image.width, image.height), (w, h), "case {case}");
+        assert!(
+            image
+                .pixels
+                .iter()
+                .zip(&pixels)
+                .all(|(&got, &want)| got == want | 0xff00_0000),
+            "case {case}: {w}×{h}, kind {kind}"
+        );
+    }
+}
+
+/// Video (0.10): random pictures — noise, runs, gradients, odd sizes — through the stand-in
+/// camera (`KZA_CAMERA_FAKE=<png>`) into `.mov`: the same bytes from `kzrunb run` and the
+/// compiled program (the JPEG encoder and the QuickTime writer of Rust and C); and the JPEG
+/// encoder alone on many more, its markers and byte stuffing whole.
+#[test]
+fn random_videos_are_the_same_compiled() {
+    let kzrunb = env!("CARGO_BIN_EXE_kzrunb");
+    let dir = work_dir().join("videos");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(seed() ^ 0x71DE);
+    let picture = |rng: &mut Rng| {
+        let (w, h) = (1 + rng.below(90), 1 + rng.below(70));
+        let kind = rng.below(4);
+        let base = rng.next() as u32;
+        let pixels: Vec<u32> = (0..w * h)
+            .map(|i| match kind {
+                0 => rng.next() as u32,
+                1 if rng.chance(85) => base,
+                1 => rng.next() as u32,
+                2 => base.wrapping_add((i % w) as u32 * 0x030201 + (i / w) as u32 * 0x010305),
+                _ => [base, !base][(i / (1 + rng.below(9))) % 2],
+            })
+            .map(|p| p | 0xff00_0000)
+            .collect();
+        (w, h, pixels)
+    };
+    for case in 0..cases(300) {
+        let (w, h, pixels) = picture(&mut rng);
+        let jpeg = kza::media::video::encode_jpeg(w, h, &pixels);
+        assert_eq!(&jpeg[..2], &[0xff, 0xd8], "case {case}");
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xff, 0xd9], "case {case}");
+        let sos = jpeg.windows(2).position(|p| p == [0xff, 0xda]).unwrap();
+        let data = &jpeg[sos + 14..jpeg.len() - 2];
+        assert!(
+            data.windows(2).all(|p| p[0] != 0xff || p[1] == 0),
+            "case {case}: stuffing"
+        );
+    }
+    let program = dir.join("video.kza");
+    fs::write(
+        &program,
+        "тұрақты к = камера_қос();\nтерезе(64, 64, \"в\");\nбейне_жазу(к, \"в.mov\");\nкадр();\nкадр();\nжазуды_тоқтат();\nжаз(файл_өлшемі(\"в.mov\") > 0);\n",
+    )
+    .unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "4 жабу\n").unwrap();
+    let exe = dir.join(if cfg!(windows) { "video.exe" } else { "video" });
+    let built = run(Command::new(kzrunb)
+        .arg("build")
+        .arg(&program)
+        .arg("-o")
+        .arg(&exe));
+    if built.2 == Some(3) {
+        assert!(env::var_os("KZA_REQUIRE_CC").is_none(), "no C compiler");
+        eprintln!("skipped: no C compiler");
+        return;
+    }
+    assert_eq!(built.2, Some(0), "{}", built.1);
+    for case in 0..cases(6) {
+        let (w, h, pixels) = picture(&mut rng);
+        let png = dir.join(format!("camera{case}.png"));
+        fs::write(&png, kza::ui::image::encode_png(w, h, &pixels)).unwrap();
+        let side = |name: &str| {
+            let place = dir.join(format!("{name}{case}"));
+            fs::create_dir_all(&place).unwrap();
+            place
+        };
+        let (here, there) = (side("run"), side("exe"));
+        let with = |command: &mut Command| {
+            command
+                .env("KZA_CAMERA_FAKE", &png)
+                .env("KZA_UI_HEADLESS", &script)
+                .env_remove("KZA_MIC_FAKE");
+        };
+        let mut interpreter = Command::new(kzrunb);
+        with(interpreter.arg("run").arg(&program).current_dir(&here));
+        let interpreted = run(&mut interpreter);
+        let mut native = Command::new(&exe);
+        with(native.current_dir(&there));
+        let native = run(&mut native);
+        assert_eq!(native, interpreted, "case {case} ({w}×{h})");
+        assert_eq!(interpreted.0, "ақиқат\n", "case {case}: {}", interpreted.1);
+        assert_eq!(
+            fs::read(here.join("в.mov")).unwrap(),
+            fs::read(there.join("в.mov")).unwrap(),
+            "case {case} ({w}×{h}): the video differs compiled"
+        );
+    }
 }
 
 // ------------------------------------------------------------------ random JSON

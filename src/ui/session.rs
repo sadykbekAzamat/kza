@@ -18,7 +18,10 @@ use std::io::Write;
 use super::render::{self, Canvas, Color};
 
 pub const NO_WINDOW: &str = "алдымен терезе ашыңыз: терезе(ені, биіктігі, атауы)";
-pub const WINDOW_TWICE: &str = "терезе бір-ақ рет ашылады";
+pub const WINDOW_TWICE: &str =
+    "терезе бір-ақ рет ашылады (тағы бір терезе: терезе_аш(ені, биіктігі, атауы))";
+/// After a window's number (0.10).
+pub const NO_SUCH_WINDOW: &str = " нөмірлі терезе жоқ";
 pub const BAD_SIZE: &str = "терезенің ені мен биіктігі 1-ден 8192-ге дейін болуы керек";
 /// After `"<text>`.
 pub const BAD_COLOR: &str = "\" — түс емес: #rrggbb, #rrggbbaa немесе қара, ақ, сұр, қызыл, \
@@ -26,6 +29,8 @@ pub const BAD_COLOR: &str = "\" — түс емес: #rrggbb, #rrggbbaa неме
 /// After `"<name>`.
 pub const BAD_KEY: &str = "\" — белгісіз перне: сол, оң, жоғары, төмен, бос орын, енгізу, шығу, \
 өшіру, жою, басы, соңы, бет жоғары, бет төмен, tab, shift, ctrl, пәрмен, a–z, 0–9";
+/// `оқиға_күт(мс)` with `мс` below 0 (0.10).
+pub const BAD_WAIT: &str = "оқиға_күт: күту уақыты 0-ден кем болмауы керек";
 pub const NO_BACKEND: &str =
     "бұл жүйеде терезе әлі ашылмайды (сынақ үшін: KZA_UI_HEADLESS=<сценарий файлы>)";
 /// After `KZA_UI_HEADLESS <file>:<line>: `.
@@ -129,6 +134,30 @@ pub fn key(name: &str) -> Option<Key> {
     })
 }
 
+/// How `кадр` and `оқиға_күт` wait for the next frame's input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wait {
+    /// `кадр()`: the next frame, a sixtieth of a second on.
+    Frame,
+    /// `оқиға_күт()`: until some input comes.
+    Input,
+    /// `оқиға_күт(мс)` (0.10): until some input comes, or that many milliseconds have gone by
+    /// — what timers and clocks wait with.
+    Upto(u64),
+}
+
+impl Wait {
+    /// For the window hosts: `None` for a frame, else how long to wait at most, in seconds
+    /// (`f64::INFINITY`: until input comes).
+    pub fn seconds(self) -> Option<f64> {
+        match self {
+            Wait::Frame => None,
+            Wait::Input => Some(f64::INFINITY),
+            Wait::Upto(ms) => Some(ms as f64 / 1000.0),
+        }
+    }
+}
+
 /// The input as of the last frame.
 #[derive(Default, Clone)]
 pub struct Input {
@@ -200,11 +229,13 @@ pub enum Event {
 ///                         `\#` a `#`)
 /// ```
 ///
-/// After the script's last frame the window closes by itself, so that every program ends.
+/// After the script's last frame the windows close by themselves, so that every program ends.
+///
+/// Several windows (0.10): `3 @2 басу` — an event for window 2; without `@` it is window 1's.
 #[derive(Default, Debug)]
 pub struct Script {
-    /// `(frame, event)` in the order written.
-    pub events: Vec<(u64, Event)>,
+    /// `(frame, window, event)` in the order written; windows from 1.
+    pub events: Vec<(u64, usize, Event)>,
 }
 
 impl Script {
@@ -219,7 +250,17 @@ impl Script {
             let bad = || n + 1;
             let (frame, rest) = line.split_once(' ').ok_or_else(bad)?;
             let frame: u64 = frame.parse().map_err(|_| bad())?;
-            let rest = rest.trim_start();
+            let mut rest = rest.trim_start();
+            let mut window = 1;
+            if let Some(after) = rest.strip_prefix('@') {
+                let (number, tail) = after.split_once(' ').unwrap_or((after, ""));
+                window = number
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&w| w >= 1)
+                    .ok_or_else(bad)?;
+                rest = tail.trim_start();
+            }
             let (word, arg) = rest.split_once(' ').unwrap_or((rest, ""));
             let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
             let event = match word {
@@ -253,7 +294,7 @@ impl Script {
                 "буфер" => Event::Clipboard(crate::clipboard::unescape(arg)),
                 _ => return Err(bad()),
             };
-            events.push((frame, event));
+            events.push((frame, window, event));
         }
         Ok(Script { events })
     }
@@ -263,23 +304,42 @@ impl Script {
     }
 }
 
-/// A window that something other than `kzrunb` shows: the playground page's canvas. Set
-/// once, before the program runs (see [`set_window_host`]).
+/// A window's picture for [`WindowHost::frame`]: `width × height` pixels (`0xFFRRGGBB`).
+pub struct PagePicture<'a> {
+    pub number: usize,
+    pub pixels: &'a [u32],
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Windows that something other than `kzrunb` shows: the playground page's canvases (0.10: a
+/// canvas for each window). Set once, before the program runs (see [`set_window_host`]).
 #[derive(Clone, Copy)]
 pub struct WindowHost {
-    /// Opens the window: its pixels per point, or `None` when there is nowhere to show it.
-    pub open: fn(width: f64, height: f64, title: &str) -> Option<f64>,
-    /// Shows `width × height` pixels (`0xFFRRGGBB`), then gives the next frame's input
-    /// (`wait`: once there is some), as events in the script's words, one per line, without
-    /// frame numbers (see [`parse_event`]).
-    pub frame: fn(pixels: &[u32], width: usize, height: usize, wait: bool) -> String,
-    /// The program closed its window.
-    pub close: fn(),
-    /// The program asks something of its window ([`Action::words`]).
-    pub act: fn(&str),
+    /// Opens window `number` (`owner`: the window it belongs to, 0 for none): its pixels per
+    /// point, or `None` when there is nowhere to show it.
+    pub open: fn(number: usize, owner: usize, width: f64, height: f64, title: &str) -> Option<f64>,
+    /// Shows the open windows' pictures, then gives the next frame's input as events in the
+    /// script's words, one per line, without frame numbers, `@k ` before an event of window
+    /// `k` other than 1 (see [`parse_window_event`]). `wait` says how long to wait for it
+    /// ([`Wait`]).
+    pub frame: fn(pictures: &[PagePicture], wait: Wait) -> String,
+    /// The program closed window `number`.
+    pub close: fn(number: usize),
+    /// The program asks something of window `number` ([`Action::words`]).
+    pub act: fn(number: usize, words: &str),
 }
 
 static WINDOW_HOST: std::sync::OnceLock<WindowHost> = std::sync::OnceLock::new();
+
+/// The program's frames so far (`кадр()`, `оқиға_күт`): a stand-in camera's frame number
+/// grows with them (0.10, docs/MEDIA.md).
+static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The program's frames so far; 0 without a window.
+pub fn frames() -> u64 {
+    FRAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Where windows go when this is not `kzrunb` (the playground). The first call counts.
 pub fn set_window_host(host: WindowHost) {
@@ -297,11 +357,16 @@ fn without_comment(line: &str) -> &str {
 /// One event in the script's words, without its frame number: `тінтуір 12 30`, `басу`, `мәтін
 /// Сәлем`, `перне_басу сол`, `жабу`, …
 pub fn parse_event(line: &str) -> Option<Event> {
+    parse_window_event(line).map(|e| e.1)
+}
+
+/// An event of the page's input with its window: `@2 басу` is window 2's, `басу` window 1's.
+pub fn parse_window_event(line: &str) -> Option<(usize, Event)> {
     Script::parse(&format!("1 {line}"))
         .ok()?
         .events
         .pop()
-        .map(|e| e.1)
+        .map(|e| (e.1, e.2))
 }
 
 /// Where frames go.
@@ -314,20 +379,50 @@ enum Backend {
     Window(std::sync::mpsc::Sender<super::host::Request>),
 }
 
-pub struct Session {
+/// One of the program's windows: its picture, size and input.
+struct Window {
     canvas: Canvas,
     width: f64,
     height: f64,
     open: bool,
-    /// Frames shown so far.
-    frame: u64,
     input: Input,
+    /// `терезе_сүйре()`: the system's move took the mouse's release; the next frame has it.
+    release_after_drag: bool,
+    /// The window it belongs to (`терезе_аш(…, иесі)`), 0 for none: it closes with it.
+    owner: usize,
+}
+
+impl Window {
+    fn new(width: f64, height: f64, scale: f64, owner: usize) -> Window {
+        Window {
+            canvas: Canvas::new(width, height, scale),
+            width,
+            height,
+            open: true,
+            input: Input::default(),
+            release_after_drag: false,
+            owner,
+        }
+    }
+}
+
+/// A program's windows (0.10: several). Drawing and input go to the selected one
+/// (`терезені_таңда`); `кадр()` and `оқиға_күт()` show them all and read the input of all.
+pub struct Session {
+    /// Window `n` is `windows[n - 1]`: numbers are never reused.
+    windows: Vec<Window>,
+    /// The selected window, from 1.
+    current: usize,
+    /// The window with the keyboard (`белсенді_терезе`): the last one opened or pressed in.
+    focused: usize,
+    /// Frames shown so far (all windows show each one).
+    frame: u64,
     backend: Backend,
+    /// Pixels per point of a headless window.
+    scale: f64,
     trace: bool,
     dump: Option<std::path::PathBuf>,
     frame_limit: Option<u64>,
-    /// `терезе_сүйре()`: the system's move took the mouse's release; the next frame has it.
-    release_after_drag: bool,
 }
 
 /// Run-time errors of the drawing built-ins: the message; the caller adds the place.
@@ -356,12 +451,10 @@ fn env(name: &str) -> Option<String> {
 }
 
 impl Session {
-    /// `терезе(ені, биіктігі, атауы)`
-    /// `терезе(ені, биіктігі, атауы)`; `frameless` after `терезе_жақтаусыз()`.
+    /// `терезе(ені, биіктігі, атауы)` (and the first `терезе_аш`): window 1; `frameless` after
+    /// `терезе_жақтаусыз()`.
     pub fn open(width: f64, height: f64, title: &str, frameless: bool) -> UiResult<Session> {
-        if !(1.0..=MAX_SIZE).contains(&width) || !(1.0..=MAX_SIZE).contains(&height) {
-            return Err(BAD_SIZE.into());
-        }
+        check_size(width, height)?;
         let trace = env("KZA_UI_TRACE").is_some();
         if trace && frameless {
             eprintln!("терезе жақтаусыз");
@@ -381,143 +474,337 @@ impl Session {
             None => real_window(width, height, title, frame_limit.is_none(), frameless)?,
         };
         Ok(Session {
-            canvas: Canvas::new(width, height, scale),
-            width,
-            height,
-            open: true,
+            windows: vec![Window::new(width, height, scale, 0)],
+            current: 1,
+            focused: 1,
             frame: 0,
-            input: Input::default(),
             backend,
+            scale,
             trace,
             dump: env("KZA_UI_DUMP").map(Into::into),
             frame_limit,
-            release_after_drag: false,
         })
     }
 
-    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`:
-    /// nothing once the window is closed.
-    pub fn act(&mut self, action: Action) {
-        if !self.open {
-            return;
-        }
-        if self.trace {
-            eprintln!("терезе {}", action.words());
-        }
-        if action == Action::Drag {
-            self.release_after_drag = true;
-        }
-        match &self.backend {
-            Backend::Headless(_) => {}
-            Backend::Page(host) => (host.act)(&action.words()),
+    /// `терезе_аш(ені, биіктігі, атауы, иесі)` once a window is open: the new window's number.
+    /// It takes the keyboard; the selection stays where it was.
+    pub fn open_another(
+        &mut self,
+        width: f64,
+        height: f64,
+        title: &str,
+        owner: i64,
+    ) -> UiResult<i64> {
+        check_size(width, height)?;
+        let owner = match owner {
+            0 => 0,
+            n => self.number(n)?,
+        };
+        let n = self.windows.len() + 1;
+        let (width, height, scale) = match &self.backend {
+            Backend::Headless(_) => (width, height, self.scale),
+            Backend::Page(host) => match (host.open)(n, owner, width, height, title) {
+                Some(scale) if scale > 0.0 => (width, height, scale),
+                _ => return Err(NO_BACKEND.into()),
+            },
             Backend::Window(host) => {
-                let _ = host.send(super::host::Request::Act(action));
-            }
-        }
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn close(&mut self) {
-        if self.open {
-            match &self.backend {
-                Backend::Window(host) => {
-                    let _ = host.send(super::host::Request::Close);
-                }
-                Backend::Page(host) => (host.close)(),
-                Backend::Headless(_) => {}
-            }
-        }
-        self.open = false;
-    }
-
-    /// `терезе_ені()`, `терезе_биіктігі()`: in points.
-    pub fn size(&self) -> (i64, i64) {
-        (self.width.round() as i64, self.height.round() as i64)
-    }
-
-    pub fn canvas(&mut self) -> &mut Canvas {
-        &mut self.canvas
-    }
-
-    pub fn input(&self) -> &Input {
-        &self.input
-    }
-
-    /// `кадр()` (`wait` false) and `оқиға_күт()` (`wait` true): shows the picture, then reads
-    /// the input of the next frame. Nothing happens once the window is closed.
-    pub fn frame(&mut self, wait: bool) {
-        if !self.open {
-            return;
-        }
-        self.canvas.reset_clip();
-        self.frame += 1;
-        let n = self.frame;
-        if self.trace {
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "кадр {n} {:016x}", self.canvas.hash());
-        }
-        if let Some(dir) = &self.dump {
-            let _ = std::fs::write(dir.join(format!("frame-{n:04}.ppm")), self.canvas.ppm());
-        }
-        self.input.next_frame();
-        // A test window (`KZA_UI_FRAMES`) gets no input to wait for; while requests run in the
-        // background, frames go on so the program sees their answers.
-        let wait = wait && self.frame_limit.is_none() && !crate::net::busy();
-        let events = match &self.backend {
-            Backend::Headless(script) => {
-                for (_, event) in script.events.iter().filter(|e| e.0 == n) {
-                    apply(&mut self.input, &mut self.open, event);
-                }
-                if n > script.last_frame() {
-                    self.open = false;
-                }
-                Vec::new()
-            }
-            Backend::Page(host) => {
-                let text = (host.frame)(
-                    &self.canvas.pixels,
-                    self.canvas.width,
-                    self.canvas.height,
-                    wait,
-                );
-                text.lines().filter_map(parse_event).collect()
-            }
-            Backend::Window(host) => {
-                let (reply, events) = std::sync::mpsc::channel();
-                let request = super::host::Request::Frame {
-                    pixels: super::host::Pixels(self.canvas.pixels.as_ptr()),
-                    width: self.canvas.width,
-                    height: self.canvas.height,
-                    wait,
+                let (reply, answer) = std::sync::mpsc::channel();
+                let request = super::host::Request::Open {
+                    number: n,
+                    owner,
+                    width,
+                    height,
+                    title: title.to_string(),
+                    focus: self.frame_limit.is_none(),
+                    frameless: false,
                     reply,
                 };
-                if host.send(request).is_ok() {
-                    events.recv().unwrap_or_else(|_| vec![Event::Close])
-                } else {
-                    vec![Event::Close]
+                match host
+                    .send(request)
+                    .ok()
+                    .and_then(|_| answer.recv().ok())
+                    .flatten()
+                {
+                    Some(size) => size,
+                    None => return Err(NO_BACKEND.into()),
                 }
             }
         };
-        if std::mem::take(&mut self.release_after_drag) {
-            apply(&mut self.input, &mut self.open, &Event::Release);
+        self.windows.push(Window::new(width, height, scale, owner));
+        let n = self.windows.len();
+        self.focused = n;
+        if self.trace {
+            eprintln!("терезе @{n} ашу {title}");
         }
-        for event in events {
-            match event {
-                Event::Resize(width, height, scale) => {
-                    self.width = width;
-                    self.height = height;
-                    self.canvas = Canvas::new(width, height, scale);
-                }
-                event => apply(&mut self.input, &mut self.open, &event),
-            }
-        }
-        if self.frame_limit.is_some_and(|limit| n >= limit) {
-            self.close();
+        Ok(n as i64)
+    }
+
+    /// A window's number as the program gives it: an error when there is no such window.
+    fn number(&self, n: i64) -> UiResult<usize> {
+        if n >= 1 && (n as usize) <= self.windows.len() {
+            Ok(n as usize)
+        } else {
+            Err(format!("{n}{NO_SUCH_WINDOW}"))
         }
     }
+
+    /// `терезені_таңда(нөмір)`: where drawing and input go from now on.
+    pub fn select(&mut self, n: i64) -> UiResult<()> {
+        self.current = self.number(n)?;
+        Ok(())
+    }
+
+    /// `таңдалған_терезе()`.
+    pub fn current(&self) -> i64 {
+        self.current as i64
+    }
+
+    /// `белсенді_терезе()`: 0 when the window that had the keyboard is closed.
+    pub fn focused(&self) -> i64 {
+        match self.windows.get(self.focused.wrapping_sub(1)) {
+            Some(w) if w.open => self.focused as i64,
+            _ => 0,
+        }
+    }
+
+    fn window(&self) -> &Window {
+        &self.windows[self.current - 1]
+    }
+
+    fn window_mut(&mut self) -> &mut Window {
+        &mut self.windows[self.current - 1]
+    }
+
+    /// `терезе_атауы`, `терезе_кішірейт`, `терезе_үлкейт`, `терезе_сүйре`, `терезе_қараңғы`
+    /// for the selected window: nothing once it is closed.
+    pub fn act(&mut self, action: Action) {
+        if !self.window().open {
+            return;
+        }
+        if self.trace {
+            match self.current {
+                1 => eprintln!("терезе {}", action.words()),
+                n => eprintln!("терезе @{n} {}", action.words()),
+            }
+        }
+        if action == Action::Drag {
+            self.window_mut().release_after_drag = true;
+        }
+        match &self.backend {
+            Backend::Headless(_) => {}
+            Backend::Page(host) => (host.act)(self.current, &action.words()),
+            Backend::Window(host) => {
+                let _ = host.send(super::host::Request::Act(self.current, action));
+            }
+        }
+    }
+
+    /// `терезе_ашық_па()`: the selected window.
+    pub fn is_open(&self) -> bool {
+        self.window().open
+    }
+
+    /// `терезе_ашық_па(нөмір)`: 0 is the selected window; no such window is not open.
+    pub fn is_open_number(&self, n: i64) -> bool {
+        match n {
+            0 => self.is_open(),
+            n => self.number(n).is_ok_and(|n| self.windows[n - 1].open),
+        }
+    }
+
+    /// `терезе_жап()`: the selected window (and the ones it owns).
+    pub fn close(&mut self) {
+        self.close_window(self.current, true);
+    }
+
+    /// `терезе_жап(нөмір)`: 0 is the selected window.
+    pub fn close_number(&mut self, n: i64) -> UiResult<()> {
+        let n = match n {
+            0 => self.current,
+            n => self.number(n)?,
+        };
+        self.close_window(n, true);
+        Ok(())
+    }
+
+    /// Closes window `n` and, after it, the windows it owns; `tell`: the host closes it too
+    /// (not when the user closed it there).
+    fn close_window(&mut self, n: usize, tell: bool) {
+        if self.windows[n - 1].open && tell {
+            match &self.backend {
+                Backend::Window(host) => {
+                    let _ = host.send(super::host::Request::Close(n));
+                }
+                Backend::Page(host) => (host.close)(n),
+                Backend::Headless(_) => {}
+            }
+        }
+        self.windows[n - 1].open = false;
+        let owned: Vec<usize> = (1..=self.windows.len())
+            .filter(|&k| self.windows[k - 1].owner == n && self.windows[k - 1].open)
+            .collect();
+        for k in owned {
+            self.close_window(k, true);
+        }
+    }
+
+    pub fn size(&self) -> (i64, i64) {
+        (self.window().width as i64, self.window().height as i64)
+    }
+
+    pub fn canvas(&mut self) -> &mut Canvas {
+        &mut self.window_mut().canvas
+    }
+
+    pub fn input(&self) -> &Input {
+        &self.window().input
+    }
+
+    /// `кадр()` ([`Wait::Frame`]) and `оқиға_күт(мс?)`: shows every open window's picture, then
+    /// reads the input of the next frame. Nothing happens once all windows are closed. Without
+    /// a window (`KZA_UI_HEADLESS`) `оқиға_күт(мс)` sleeps `мс` when the script has nothing for
+    /// that frame, so timers see the time go by.
+    pub fn frame(&mut self, wait: Wait) {
+        if !self.windows.iter().any(|w| w.open) {
+            return;
+        }
+        self.frame += 1;
+        let n = self.frame;
+        FRAMES.store(n, std::sync::atomic::Ordering::Relaxed);
+        // 0.10: a video being recorded takes the camera's new frame.
+        crate::media::sound::frame_shown();
+        for (i, w) in self.windows.iter_mut().enumerate() {
+            w.canvas.reset_clip();
+            if !w.open {
+                continue;
+            }
+            if self.trace {
+                let mut err = std::io::stderr().lock();
+                let _ = match i {
+                    0 => writeln!(err, "кадр {n} {:016x}", w.canvas.hash()),
+                    _ => writeln!(err, "кадр {n} @{} {:016x}", i + 1, w.canvas.hash()),
+                };
+            }
+            if let Some(dir) = &self.dump {
+                let name = match i {
+                    0 => format!("frame-{n:04}.ppm"),
+                    _ => format!("frame-{n:04}-{}.ppm", i + 1),
+                };
+                let _ = std::fs::write(dir.join(name), w.canvas.ppm());
+            }
+            w.input.next_frame();
+        }
+        // While requests run in the background, frames go on so the program sees their
+        // answers. A test window (`KZA_UI_FRAMES`) gets no input: it does not wait for any,
+        // but a wait with a limit still takes its time.
+        let wait = match wait {
+            _ if crate::net::busy() => Wait::Frame,
+            Wait::Input if self.frame_limit.is_some() => Wait::Frame,
+            wait => wait,
+        };
+        // (window, event).
+        let mut events: Vec<(usize, Event)> = Vec::new();
+        let mut last_frame = false;
+        match &self.backend {
+            Backend::Headless(script) => {
+                events.extend(
+                    script
+                        .events
+                        .iter()
+                        .filter(|e| e.0 == n)
+                        .map(|e| (e.1, e.2.clone())),
+                );
+                last_frame = n > script.last_frame();
+            }
+            Backend::Page(host) => {
+                let pictures: Vec<PagePicture> = (1..=self.windows.len())
+                    .filter(|&k| self.windows[k - 1].open)
+                    .map(|k| {
+                        let c = &self.windows[k - 1].canvas;
+                        PagePicture {
+                            number: k,
+                            pixels: &c.pixels,
+                            width: c.width,
+                            height: c.height,
+                        }
+                    })
+                    .collect();
+                let text = (host.frame)(&pictures, wait);
+                events.extend(text.lines().filter_map(parse_window_event));
+            }
+            Backend::Window(host) => {
+                let pictures = (1..=self.windows.len())
+                    .filter(|&k| self.windows[k - 1].open)
+                    .map(|k| {
+                        let c = &self.windows[k - 1].canvas;
+                        super::host::Picture {
+                            number: k,
+                            pixels: super::host::Pixels(c.pixels.as_ptr()),
+                            width: c.width,
+                            height: c.height,
+                        }
+                    })
+                    .collect();
+                let (reply, answer) = std::sync::mpsc::channel();
+                let request = super::host::Request::Frame {
+                    pictures,
+                    wait: wait.seconds(),
+                    reply,
+                };
+                let got = if host.send(request).is_ok() {
+                    answer.recv().unwrap_or_else(|_| vec![(1, Event::Close)])
+                } else {
+                    vec![(1, Event::Close)]
+                };
+                events.extend(got);
+            }
+        }
+        let input = !events.is_empty();
+        for w in &mut self.windows {
+            if std::mem::take(&mut w.release_after_drag) {
+                apply(&mut w.input, &mut w.open, &Event::Release);
+            }
+        }
+        for (k, event) in events {
+            // A window the program has not opened, or one closed already.
+            if !self.windows.get(k.wrapping_sub(1)).is_some_and(|w| w.open) {
+                continue;
+            }
+            if event == Event::Close {
+                self.close_window(k, false);
+                continue;
+            }
+            if event == Event::Press || event == Event::RightPress {
+                self.focused = k;
+            }
+            let w = &mut self.windows[k - 1];
+            match event {
+                Event::Resize(width, height, scale) => {
+                    w.width = width;
+                    w.height = height;
+                    w.canvas = Canvas::new(width, height, scale);
+                }
+                event => apply(&mut w.input, &mut w.open, &event),
+            }
+        }
+        if last_frame || self.frame_limit.is_some_and(|limit| n >= limit) {
+            for k in 1..=self.windows.len() {
+                self.close_window(k, true);
+            }
+        }
+        if let (Backend::Headless(_), Wait::Upto(ms)) = (&self.backend, wait) {
+            if !input && self.windows.iter().any(|w| w.open) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+        }
+    }
+}
+
+fn check_size(width: f64, height: f64) -> UiResult<()> {
+    if !(1.0..=MAX_SIZE).contains(&width) || !(1.0..=MAX_SIZE).contains(&height) {
+        return Err(BAD_SIZE.into());
+    }
+    Ok(())
 }
 
 /// A window on the screen, if `kzrunb` (or the page) can host one here.
@@ -529,7 +816,7 @@ fn real_window(
     frameless: bool,
 ) -> UiResult<(f64, f64, f64, Backend)> {
     if let Some(host) = WINDOW_HOST.get().copied() {
-        return match (host.open)(width, height, title) {
+        return match (host.open)(1, 0, width, height, title) {
             Some(scale) if scale > 0.0 => Ok((width, height, scale, Backend::Page(host))),
             _ => Err(NO_BACKEND.into()),
         };
@@ -538,6 +825,8 @@ fn real_window(
     if let Some(host) = super::host::sender() {
         let (reply, answer) = std::sync::mpsc::channel();
         let request = super::host::Request::Open {
+            number: 1,
+            owner: 0,
             width,
             height,
             title: title.to_string(),
@@ -607,9 +896,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.events.len(), 9);
-        assert_eq!(s.events[0], (3, Event::Mouse(120.0, 40.5)));
-        assert_eq!(s.events[4], (6, Event::Text("Сәлем әлем".into())));
-        assert_eq!(s.events[6], (8, Event::KeyDown(KEY_LEFT)));
+        assert_eq!(s.events[0], (3, 1, Event::Mouse(120.0, 40.5)));
+        assert_eq!(s.events[4], (6, 1, Event::Text("Сәлем әлем".into())));
+        assert_eq!(s.events[6], (8, 1, Event::KeyDown(KEY_LEFT)));
+        let two = Script::parse("3 @2 басу\n4 @12 мәтін ә б\n5 жабу").unwrap();
+        assert_eq!(two.events[0], (3, 2, Event::Press));
+        assert_eq!(two.events[1], (4, 12, Event::Text("ә б".into())));
+        assert_eq!(two.events[2], (5, 1, Event::Close));
+        assert_eq!(Script::parse("1 @0 басу").unwrap_err(), 1);
+        assert_eq!(Script::parse("1 @ басу").unwrap_err(), 1);
         assert_eq!(s.last_frame(), 20);
         assert_eq!(Script::parse("1 ұшу").unwrap_err(), 1);
         assert_eq!(Script::parse("\n\nx басу").unwrap_err(), 3);
@@ -627,6 +922,12 @@ mod tests {
         );
         assert_eq!(parse_event("таңба 32"), Some(Event::Text(" ".into())));
         assert_eq!(parse_event("таңба 1241"), Some(Event::Text("ә".into())));
+        assert_eq!(parse_window_event("басу"), Some((1, Event::Press)));
+        assert_eq!(
+            parse_window_event("@3 тінтуір 4 5"),
+            Some((3, Event::Mouse(4.0, 5.0)))
+        );
+        assert_eq!(parse_window_event("@2"), None);
         assert_eq!(parse_event("таңба 10"), None);
         assert_eq!(
             parse_event("буфер бір\\nекі \\\\"),

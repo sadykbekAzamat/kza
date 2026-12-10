@@ -1942,8 +1942,15 @@ impl Checker {
         let (f, s, b, i) = (Type::Float, Type::Str, Type::Bool, Type::Int);
         let (params, ret): (Vec<Type>, Type) = match builtin {
             Builtin::UiOpen => (vec![f.clone(), f, s], Type::Null),
-            Builtin::UiIsOpen => (vec![], Type::Bool),
-            Builtin::UiFrame | Builtin::UiWait | Builtin::UiClose => (vec![], Type::Null),
+            // A window's number, 0 for the selected one (0.10).
+            Builtin::UiIsOpen => (vec![i.clone()], Type::Bool),
+            Builtin::UiClose => (vec![i.clone()], Type::Null),
+            Builtin::UiFrame => (vec![], Type::Null),
+            Builtin::UiNewWindow => (vec![f.clone(), f.clone(), s.clone(), i.clone()], Type::Int),
+            Builtin::UiSelect => (vec![i.clone()], Type::Null),
+            Builtin::UiCurrent | Builtin::UiFocused => (vec![], Type::Int),
+            // `оқиға_күт(мс?)`: without the limit it waits for input as long as it takes.
+            Builtin::UiWait => (vec![i.clone()], Type::Null),
             Builtin::UiWidth | Builtin::UiHeight => (vec![], Type::Int),
             Builtin::UiClear => (vec![s], Type::Null),
             Builtin::UiRect => (
@@ -1972,7 +1979,7 @@ impl Checker {
             Builtin::UiImage => (vec![s, f.clone(), f.clone(), f.clone(), f], Type::Null),
             Builtin::UiImageWidth | Builtin::UiImageHeight => (vec![s], Type::Int),
             Builtin::UiClip => (vec![f.clone(), f.clone(), f.clone(), f], Type::Null),
-            Builtin::UiTitle => (vec![s], Type::Null),
+            Builtin::UiTitle | Builtin::UiSavePicture => (vec![s], Type::Null),
             Builtin::UiDark => (vec![b], Type::Null),
             Builtin::UiMinimize | Builtin::UiMaximize | Builtin::UiDrag | Builtin::UiFrameless => {
                 (vec![], Type::Null)
@@ -1988,12 +1995,15 @@ impl Checker {
             .map(|(n, (arg, ty))| self.coerce(arg, ty, true, || arg_label(name, n)))
             .collect();
         // The optional last arguments (`түс` keeps 3 or 4: transparency has no default).
-        while values.len() < params.len() && builtin != Builtin::UiColor {
+        while values.len() < params.len() && !matches!(builtin, Builtin::UiColor | Builtin::UiWait)
+        {
             let default = match builtin {
                 Builtin::UiRect | Builtin::UiOutline => ExprKind::Float(0.0),
                 Builtin::UiText | Builtin::UiTextWidth => ExprKind::Bool(false),
                 // A picture's own size.
                 Builtin::UiImage => ExprKind::Float(-1.0),
+                // The selected window; no owner.
+                Builtin::UiIsOpen | Builtin::UiClose | Builtin::UiNewWindow => ExprKind::Int(0),
                 _ => unreachable!("only these have an optional argument"),
             };
             values.push(mk(default, params[values.len()].clone(), span));
@@ -2596,6 +2606,29 @@ impl Checker {
             Builtin::Args => Some((LibOp::Args, vec![], Type::List(Box::new(Type::Str)))),
             Builtin::Env => Some((LibOp::Env, vec![Type::Str], Type::Str)),
             Builtin::Open => Some((LibOp::Open, vec![Type::Str], Type::Null)),
+            Builtin::Cameras => Some((LibOp::Cameras, vec![], Type::List(Box::new(Type::Str)))),
+            Builtin::CameraOn => {
+                // The first camera without a number.
+                if args.is_empty() {
+                    args.push(mk(ExprKind::Int(0), Type::Int, span));
+                }
+                Some((LibOp::CameraOn, vec![Type::Int], Type::Str))
+            }
+            Builtin::CameraOff => Some((LibOp::CameraOff, vec![Type::Str], Type::Null)),
+            Builtin::Record => Some((LibOp::Record, vec![Type::Str], Type::Null)),
+            Builtin::StopRecording => Some((LibOp::StopRecording, vec![], Type::Null)),
+            Builtin::IsRecording => Some((LibOp::IsRecording, vec![], Type::Bool)),
+            Builtin::SoundLevel => Some((LibOp::SoundLevel, vec![], Type::Int)),
+            Builtin::PlaySound => Some((LibOp::PlaySound, vec![Type::Str], Type::Null)),
+            Builtin::StopSound => Some((LibOp::StopSound, vec![], Type::Null)),
+            Builtin::RecordVideo => {
+                Some((LibOp::RecordVideo, vec![Type::Str, Type::Str], Type::Null))
+            }
+            Builtin::CameraSnapshot => Some((
+                LibOp::CameraSnapshot,
+                vec![Type::Str, Type::Str],
+                Type::Null,
+            )),
             Builtin::ClipboardWrite => Some((LibOp::ClipboardWrite, vec![Type::Str], Type::Null)),
             Builtin::UrlEncode => Some((LibOp::UrlEncode, vec![Type::Str], Type::Str)),
             Builtin::NetDone => Some((LibOp::NetDone, vec![Type::Int], Type::Bool)),

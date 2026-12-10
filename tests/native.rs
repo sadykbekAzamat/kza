@@ -243,6 +243,16 @@ fn drawing_examples_behave_the_same_without_a_window() {
             "Нан, Алма, Қант, Ет\n",
         ),
         (
+            "docs/oqulyq/examples/21-terezeler.kza",
+            "# палитрадан «көк»; «Баптаулар...» — модаль терезе: мәтін, жүгірткі, «Сақтау»\n\
+             2 @2 тінтуір 80 130\n2 @2 басу\n3 @2 жіберу\n\
+             4 тінтуір 185 92\n4 басу\n5 жіберу\n\
+             7 @3 тінтуір 150 35\n7 @3 басу\n8 @3 жіберу\n9 @3 перне өшіру\n10 @3 мәтін , әлем!\n\
+             11 @3 тінтуір 270 75\n11 @3 басу\n12 @3 жіберу\n\
+             13 @3 тінтуір 58 119\n13 @3 басу\n14 @3 жіберу\n16 жабу\n",
+            "Палитра жабылды\nСоңғы сәлем: Сәлем, әлем! 48.0\n",
+        ),
+        (
             "examples/forma.kza",
             "# аты, ауыстырғыш (оң), қала (тізімнен), мәтін алаңы (Enter, Shift+сол, мәзірден бәрін\n\
              # белгілеу), қараңғы тақырып, кеңес, «Жіберу» → «Иә», Анықтама, Файл → Шығу → Esc, қайта → Иә\n\
@@ -356,6 +366,11 @@ fn arithmetic_and_number_formatting() {
 жаз(1.0 / 0, -1.0 / 0, 0.0 / 0);
 жаз(1000000.0 * 1000000.0 * 1000000.0 * 1000.0, 1.0 / 1024 / 1024 / 1024 / 1024);
 жаз(123456789.125, 0.000001, 100.0, 1.5 * 0 + 3.25);
+жаз(бөлшекке(11303666728315620) / 7.0, -1614809532616517.25, 562951127790347.25, 999999999999999.75);
+үшін і ішінде 0..24 {
+    тұрақты х = бөлшекке(1125899906842624 + і * 104729) + бөлшекке(і % 4) / 4.0;
+    жаз(х, -х, х / 2.0, х * 2.0);
+}
 жаз(9223372036854775807, -9223372036854775807 - 1);
 жаз(3 > 2, 2.5 <= 2, 1 == 1.0, 2 != 2.0, 3 >= 3, -1 < -2);
 "#,
@@ -1601,24 +1616,35 @@ fn build_refuses_an_icon_that_is_not_an_ico_file() {
 #[test]
 fn emit_c_writes_the_c_program() {
     let dir = work_dir();
-    let source = dir.join("emit.kza");
-    let c_file = dir.join("emit.c");
-    fs::write(&source, "жаз(\"сәлем\");").unwrap();
-    let result = outcome(
-        kzrunb()
-            .arg("build")
-            .arg(&source)
-            .args(["--emit", "c", "-o"])
-            .arg(&c_file),
-    );
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    let code = fs::read_to_string(&c_file).unwrap();
-    assert!(code.contains("int main(void)"));
-    // Kazakh text appears only in comments; strings are escaped.
-    let outside_comments = code.lines().filter(|l| !l.trim_start().starts_with("/*"));
-    assert!(outside_comments
-        .clone()
-        .all(|l| l.is_ascii() || l.contains("/*")));
+    // The second program brings in the window, picture, camera and sound runtime too.
+    let programs = [
+        ("emit", "жаз(\"сәлем\");"),
+        (
+            "emit-media",
+            "терезе(10, 10, \"т\");\nжаз(камералар(), дыбыс_деңгейі(), бөлшекке(1) / 3.0);\n",
+        ),
+    ];
+    for (name, program) in programs {
+        let source = dir.join(format!("{name}.kza"));
+        let c_file = dir.join(format!("{name}.c"));
+        fs::write(&source, program).unwrap();
+        let result = outcome(
+            kzrunb()
+                .arg("build")
+                .arg(&source)
+                .args(["--emit", "c", "-o"])
+                .arg(&c_file),
+        );
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        let code = fs::read_to_string(&c_file).unwrap();
+        assert!(code.contains("int main(void)"));
+        // Kazakh text appears only on lines that open a comment; strings are escaped.
+        let other = code
+            .lines()
+            .enumerate()
+            .find(|(_, l)| !l.is_ascii() && !l.contains("/*"));
+        assert!(other.is_none(), "{name}.c: not ASCII: {other:?}");
+    }
 }
 
 /// The font has two readers, `src/ui/font.rs` and `runtime/kza_font.c`: every glyph's outline
@@ -2248,9 +2274,10 @@ const TITLE_BAR_SCRIPT: &str = "\
 
 /// The notes example (`examples/zhazbalar.kza`) without a window: a new note from its own
 /// title bar (Tab, Enter), its title and text typed, «save as» and «open from a file» through
-/// the menu with dialog answers, a note deleted after the question, the dark theme. The
+/// the menu with dialog answers, a note deleted after the question, the dark theme; then the
+/// modal «Баптаулар» window (0.10) from the menu: the light theme again and a bigger font. The
 /// interpreter and the executable see, draw and keep the same; started again, the notes, the
-/// theme and the last note come back from the data folder.
+/// settings and the last note come back from the data folder.
 #[test]
 fn notes_example_keeps_its_notes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/zhazbalar.kza");
@@ -2295,8 +2322,16 @@ fn notes_example_keeps_its_notes() {
             "терезе жақтаусыз",
             "диалог сақтау Жаңа жазба — сатып алу.txt",
             "диалог ашу txt md",
-            "терезе қараңғы ақиқат"
+            "терезе қараңғы ақиқат",
+            "терезе @2 ашу Баптаулар",
+            "терезе @2 қараңғы ақиқат",
+            "терезе қараңғы жалған"
         ]
+    );
+    let settings = fs::read_to_string(dir.join("data-run/Жазбалар/баптаулар.json")).unwrap();
+    assert!(
+        settings.contains("\"қараңғы\": false") && settings.contains("\"әріп\": 24"),
+        "{settings}"
     );
     let notes = fs::read_to_string(dir.join("data-run/Жазбалар/жазбалар.json")).unwrap();
     assert!(
@@ -2319,7 +2354,7 @@ fn notes_example_keeps_its_notes() {
     );
     assert_eq!(again.stdout, "Жазбалар: 2\n", "{}", again.stderr);
     assert!(
-        again.stderr.contains("терезе қараңғы ақиқат"),
+        !again.stderr.contains("терезе қараңғы ақиқат"),
         "{}",
         again.stderr
     );
@@ -2360,7 +2395,22 @@ const NOTES_SCRIPT: &str = "\
 27 тінтуір 120 115\n\
 27 басу\n\
 28 жіберу\n\
-30 жабу\n\
+29 тінтуір 85 50\n\
+29 басу\n\
+30 жіберу\n\
+31 тінтуір 120 152\n\
+31 басу\n\
+32 жіберу\n\
+34 @2 тінтуір 30 30\n\
+34 @2 басу\n\
+35 @2 жіберу\n\
+36 @2 тінтуір 316 101\n\
+36 @2 басу\n\
+37 @2 жіберу\n\
+38 @2 тінтуір 58 145\n\
+38 @2 басу\n\
+39 @2 жіберу\n\
+41 жабу\n\
 ";
 
 /// The widgets of 0.8 in `@терезе`, by the keyboard and the mouse, without a window:
@@ -3136,7 +3186,9 @@ fn system_facts_behave_the_same_compiled() {
             "KZA_SYSTEM: қуатқа_қосулы_ма — ақиқат не жалған керек",
         ),
         (
-            "экран_ені = кең\nкомпьютер_аты = ПК\n",
+            // Everything before the bad line is given too: a real battery may change between
+            // the two runs.
+            "экран_ені = кең\nкомпьютер_аты = ПК\nбатарея_деңгейі = 5\nқуатқа_қосулы_ма = ақиқат\nжелі_бар_ма = ақиқат\nжүйе_нұсқасы = X\nжүйе_тілі = kk\nпайдаланушы_аты = а\n",
             "KZA_SYSTEM: экран_ені — бүтін сан керек",
         ),
     ] {
@@ -3389,6 +3441,817 @@ fn real_windows() {
             .count(),
         30
     );
+
+    // `оқиға_күт(мс)` (0.10): a test window does not wait for input, but its limit holds.
+    let timer = dir.join("ui_real_timer.kza");
+    fs::write(
+        &timer,
+        "терезе(240, 100, \"KZA таймер сынағы\");\nтұрақты басы = уақыт();\nайнымалы н = 0;\nәзірге терезе_ашық_па() {\n    фон(\"#0d1117\");\n    мәтін_сал(мәтінге(н), 12, 12, 18, \"ақ\");\n    н = н + 1;\n    оқиға_күт(60);\n}\nжаз(н, уақыт() - басы >= 200);\n",
+    )
+    .unwrap();
+    let vars = [("KZA_UI_FRAMES", "8")];
+    same_behaviour_in(&timer, "ui_real_timer", "", &vars);
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&timer)
+            .env_remove("KZA_UI_HEADLESS")
+            .envs(vars),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "8 ақиқат\n");
+
+    // Several windows (0.10): a palette owned by the main window, each with its frames.
+    let two = dir.join("ui_real_two.kza");
+    fs::write(
+        &two,
+        "терезе(240, 120, \"KZA: негізгі\");\nтұрақты екі = терезе_аш(160, 90, \"KZA: палитра\", 1);\nайнымалы н = 0;\nәзірге терезе_ашық_па(1) {\n    терезені_таңда(1);\n    фон(\"#0d1117\");\n    мәтін_сал(\"Негізгі \" + мәтінге(н), 12, 12, 18, \"ақ\");\n    терезені_таңда(екі);\n    фон(\"#2f8fb5\");\n    мәтін_сал(\"Палитра\", 12, 12, 16, \"ақ\");\n    н = н + 1;\n    оқиға_күт(30);\n}\nтерезені_таңда(екі);\nжаз(н, терезе_ені(), терезе_биіктігі());\n",
+    )
+    .unwrap();
+    let vars = [("KZA_UI_FRAMES", "10"), ("KZA_UI_TRACE", "1")];
+    same_behaviour_in(&two, "ui_real_two", "", &vars);
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&two)
+            .env_remove("KZA_UI_HEADLESS")
+            .envs(vars),
+    );
+    // Several windows on the screen: macOS, Windows and X11.
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "10 160 90\n");
+    let palette = |l: &&str| l.starts_with("кадр ") && l.contains(" @2 ");
+    assert_eq!(out.stderr.lines().filter(palette).count(), 10);
+
+    // `@терезе` (0.10): a palette and a modal window that timers open and close.
+    let app = dir.join("ui_real_app.kza");
+    fs::write(
+        &app,
+        "жүкте \"@терезе\";\nтұрақты қ = жаңа Қосымша(\"KZA: қосымша\", 260, 140);\nқ.қос(жаңа Жазу(\"Негізгі терезе\"));\nтұрақты палитра = жаңа Терезе(\"KZA: палитра\", 160, 100);\nпалитра.қос(жаңа Жазу(\"Палитра\"));\nпалитра.көрсет();\nтұрақты баптаулар = жаңа Терезе(\"KZA: баптаулар\", 200, 100);\nбаптаулар.қос(жаңа Жазу(\"Модаль\"));\nайнымалы рет = 0;\nайнымалы бірінші: Таймер = бос;\nбірінші = қ.таймер_қос(100, функция() {\n    бірінші.тоқтат();\n    қ.модаль_көрсет(баптаулар);\n    жаз(\"модаль жабылды\", рет);\n    қ.жап();\n});\nқ.таймер_қос(50, функция() {\n    егер баптаулар.ашық_па() {\n        рет = рет + 1;\n        егер рет == 3 {\n            баптаулар.жап();\n        }\n    }\n});\nқ.іске_қос();\nжаз(\"бітті\", палитра.ашық_па(), баптаулар.ашық_па());\n",
+    )
+    .unwrap();
+    let vars = [("KZA_UI_FRAMES", "200")];
+    same_behaviour_in(&app, "ui_real_app", "", &vars);
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&app)
+            .env_remove("KZA_UI_HEADLESS")
+            .env("KZA_UI_TRACE", "1")
+            .envs(vars),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(out.stdout, "модаль жабылды 3\nбітті жалған жалған\n");
+    // Each frame calls a timer once: the modal window draws before the second and the third
+    // tick (the third closes it), however slowly the windows open.
+    let modal = |l: &&str| l.starts_with("кадр ") && l.contains(" @3 ");
+    assert!(
+        out.stderr.lines().filter(modal).count() >= 2,
+        "{}",
+        out.stderr
+    );
+}
+
+/// `оқиға_күт(мс)` (0.10) without a window: the frames with nothing in the script sleep their
+/// limit, a frame with input does not; a limit below 0 is an error — the same both ways.
+#[test]
+fn waiting_with_a_limit_behaves_the_same_compiled() {
+    let dir = work_dir().join("wait-limit");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wait.kza");
+    fs::write(
+        &path,
+        "терезе(100, 80, \"т\");\nтұрақты басы = уақыт();\nайнымалы кадрлар = 0;\nәзірге терезе_ашық_па() {\n    оқиға_күт(200);\n    кадрлар += 1;\n}\nтұрақты өтті = уақыт() - басы;\nжаз(кадрлар, өтті >= 580, өтті < 3000);\nбайқа { оқиға_күт(-1); } ұста (қ) { жаз(қ); }\nоқиға_күт(-5);\n",
+    )
+    .unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "3 тінтуір 5 5\n5 жабу\n").unwrap();
+    let env = [("KZA_UI_HEADLESS", script.to_str().unwrap())];
+    same_behaviour_in(&path, "wait-limit-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    // Frames 1, 2 and 4 sleep (3 has input, 5 closes): 600 ms at least.
+    assert_eq!(
+        out.stdout,
+        format!("5 ақиқат ақиқат\n{}\n", kza::ui::session::BAD_WAIT)
+    );
+    assert!(
+        out.stderr.contains(kza::ui::session::BAD_WAIT),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.code, Some(1));
+}
+
+/// Timers in `@терезе` (0.10): a window nobody touches still ticks — three ticks of 100 ms
+/// change a label and close the window, a timer stops itself; a timer that opens a message
+/// is not called again inside it, while the others go on. The same both ways (the frames
+/// depend on the clock: only what the program prints is compared).
+#[test]
+fn timers_behave_the_same_compiled() {
+    let dir = work_dir().join("timers");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "1000 жабу\n").unwrap();
+    let env = [("KZA_UI_HEADLESS", script.to_str().unwrap())];
+    for (name, program, expected) in [
+        (
+            "ticks",
+            "жүкте \"@терезе\";\nтұрақты жазу = жаңа Жазу(\"0\");\nайнымалы рет = 0;\nайнымалы бір_рет = 0;\nтұрақты қ = жаңа Қосымша(\"Таймер\", 200, 100);\nқ.қос(жазу);\nтұрақты т = қ.таймер_қос(100, функция() {\n    рет = рет + 1;\n    жазу.мәтіні = мәтінге(рет);\n    егер рет == 3 {\n        қ.жап();\n    }\n});\nайнымалы екінші: Таймер = бос;\nекінші = қ.таймер_қос(50, функция() {\n    бір_рет = бір_рет + 1;\n    екінші.тоқтат();\n});\nтұрақты басы = уақыт();\nқ.іске_қос();\nтұрақты өтті = уақыт() - басы;\nжаз(рет, бір_рет, жазу.мәтіні, т.тоқтатылды, екінші.тоқтатылды, өтті >= 280, өтті < 5000);\n",
+            "3 1 3 жалған ақиқат ақиқат ақиқат\n",
+        ),
+        (
+            "message",
+            "жүкте \"@терезе\";\nайнымалы рет = 0;\nайнымалы хабар = 0;\nтұрақты қ = жаңа Қосымша(\"Таймер\", 300, 200);\nқ.қос(жаңа Жазу(\"...\"));\nқ.таймер_қос(100, функция() {\n    рет = рет + 1;\n    егер рет == 3 {\n        қ.жап();\n    }\n});\nқ.таймер_қос(30, функция() {\n    хабар = хабар + 1;\n    қ.хабар_көрсет(\"Хабар\", \"Таймерлер жүріп тұр\");\n});\nқ.іске_қос();\nжаз(рет, хабар);\n",
+            "3 1\n",
+        ),
+    ] {
+        let path = dir.join(format!("{name}.kza"));
+        fs::write(&path, program).unwrap();
+        let interpreted = outcome(kzrunb().arg("run").arg(&path).envs(env));
+        assert_eq!(interpreted.stdout, expected, "{name}: {}", interpreted.stderr);
+        assert_eq!(interpreted.code, Some(0), "{name}");
+        if let Some(exe) = build(&path, &format!("timers-{name}")) {
+            let native = outcome(native(&exe).envs(env));
+            assert_eq!(native.stdout, expected, "{name} (exe): {}", native.stderr);
+        }
+    }
+}
+
+/// Cameras (0.10) with the stand-in (`KZA_CAMERA_FAKE`): the list, turning on (twice is
+/// once), the frames drawn every frame and at a size, a snapshot at the third frame, turning
+/// off, and every error — the same output, frames and PNG bytes from `kzrunb run` and the
+/// compiled program. Without the stand-in and without a window there is no camera at all
+/// (tests never turn on a real one). A program with a camera but no window works too; built
+/// with `--app`, its `Info.plist` says why it wants the camera.
+#[test]
+fn cameras_behave_the_same_compiled() {
+    let dir = work_dir().join("cameras");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("camera.kza");
+    fs::write(&path, include_str!("camera.kza")).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "6 жабу\n").unwrap();
+    let (here, there) = (dir.join("run"), dir.join("exe"));
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&there).unwrap();
+    let env = [
+        ("KZA_CAMERA_FAKE", "1"),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    let interpreted = outcome(kzrunb().arg("run").arg(&path).current_dir(&here).envs(env));
+    assert_eq!(
+        interpreted.stdout,
+        "[\"KZA сынақ камерасы\"]\nкамера:0 320 240 камера:0\n\"камера:0\" — камера қосылмаған\n5 нөмірлі камера жоқ\n\"сурет.png\" — камера емес: камера_қос(...) берген атау керек\n\"камера:01\" — камера емес: камера_қос(...) берген атау керек\n\"камера:7\" — камера қосылмаған\n320 240\n",
+        "{}",
+        interpreted.stderr
+    );
+    // The stand-in's frame 2 (the third frame): bars moved two places, the number in squares.
+    let snapshot = kza::ui::image::decode(&fs::read(here.join("сурет.png")).unwrap()).unwrap();
+    assert_eq!(snapshot.pixels, kza::media::fake_frame(2));
+    let frames: Vec<&str> = interpreted
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("кадр "))
+        .map(|l| l.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(frames.len(), 6);
+    assert!(
+        frames.windows(2).all(|w| w[0] != w[1]),
+        "each frame shows the next"
+    );
+    if let Some(exe) = build(&path, "cameras-exe") {
+        let native = outcome(native(&exe).current_dir(&there).envs(env));
+        assert_eq!(native, interpreted);
+        assert_eq!(
+            fs::read(there.join("сурет.png")).unwrap(),
+            fs::read(here.join("сурет.png")).unwrap()
+        );
+    }
+    let nothing = "жаз(камералар());\nбайқа { камера_қос(); } ұста (қ) { жаз(қ); }\n";
+    let empty = dir.join("empty.txt");
+    fs::write(&empty, "").unwrap();
+    let none = dir.join("none.kza");
+    fs::write(&none, nothing).unwrap();
+    same_behaviour_in(
+        &none,
+        "cameras_none",
+        "",
+        &[("KZA_UI_HEADLESS", empty.to_str().unwrap())],
+    );
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&none)
+            .env("KZA_UI_HEADLESS", &empty),
+    );
+    assert_eq!(out.stdout, "[]\nкамера жоқ\n");
+    let console = dir.join("console.kza");
+    // In the test's folder: both runs start in the current one.
+    let shot = dir
+        .join("алғашқы.png")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    fs::write(
+        &console,
+        format!("тұрақты к = камера_қос();\nсуретке_түсір(к, \"{shot}\");\nжаз(файл_бар_ма(\"{shot}\"));\n"),
+    )
+    .unwrap();
+    same_behaviour_in(&console, "cameras_console", "", &[("KZA_CAMERA_FAKE", "1")]);
+    if cfg!(target_os = "macos") {
+        let app = dir.join("Камера");
+        let made = outcome(
+            kzrunb()
+                .arg("build")
+                .arg(&path)
+                .arg("--app")
+                .arg("-o")
+                .arg(&app),
+        );
+        assert_eq!(made.code, Some(0), "{}", made.stderr);
+        let plist = fs::read_to_string(dir.join("Камера.app/Contents/Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>NSCameraUsageDescription</key>"),
+            "{plist}"
+        );
+        assert!(!plist.contains("NSMicrophoneUsageDescription"), "{plist}");
+    }
+}
+
+/// Sound (0.10) with the stand-in microphone (`KZA_MIC_FAKE`, a 440 Hz tone): a recording over
+/// five frames and `күт(100)` — 5 × 735 + 4410 samples, the tone's first ones — its level
+/// while it runs, a second recording refused, stopping twice, playing (silently: only
+/// `KZA_UI_TRACE` tells), every error, and a recording the program leaves running, written
+/// when it ends — the same output and WAV bytes from `kzrunb run` and the compiled program.
+/// Without the stand-in and without a window there is no microphone. Built with `--app`, a
+/// program that records says why in `Info.plist`.
+#[test]
+fn sounds_behave_the_same_compiled() {
+    let dir = work_dir().join("sounds");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let tone: Vec<i16> = (0..22050)
+        .map(|i| {
+            (12000.0
+                * (i as f64 / 22050.0)
+                * (std::f64::consts::TAU * 440.0 * i as f64 / 44100.0).sin()) as i16
+        })
+        .collect();
+    let fake = dir.join("fake.wav");
+    fs::write(&fake, kza::media::sound::wav_bytes(&tone)).unwrap();
+    let path = dir.join("sound.kza");
+    fs::write(&path, include_str!("sound.kza")).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "5 жабу\n").unwrap();
+    let (here, there) = (dir.join("run"), dir.join("exe"));
+    fs::create_dir_all(&here).unwrap();
+    fs::create_dir_all(&there).unwrap();
+    let env = [
+        ("KZA_MIC_FAKE", fake.to_str().unwrap()),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    let interpreted = outcome(kzrunb().arg("run").arg(&path).current_dir(&here).envs(env));
+    assert_eq!(
+        interpreted.stdout,
+        "жалған 0\nақиқат 44\nжазу жүріп жатыр: алдымен жазуды_тоқтат()\nдеңгей 2\nдеңгей 13\nжалған 16214\n\"жоқ.wav\" жоқ\n\"мәтін.wav\" — WAV емес\n\"жоқ_бума/а.wav\" — оның бумасы жоқ\nжалған\n",
+        "{}",
+        interpreted.stderr
+    );
+    assert!(
+        interpreted.stderr.contains("\nдыбыс жазба.wav 183\n"),
+        "{}",
+        interpreted.stderr
+    );
+    let recorded = kza::media::sound::parse_wav(&fs::read(here.join("жазба.wav")).unwrap())
+        .ok()
+        .unwrap();
+    assert_eq!(
+        (recorded.channels, recorded.rate, recorded.bits),
+        (1, 44_100, 16)
+    );
+    let samples: Vec<i16> = recorded
+        .data
+        .chunks(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    assert_eq!(samples, tone[..8085]);
+    // Left running: 20 ms of `күт`, written when the program ended.
+    assert_eq!(fs::read(here.join("соңы.wav")).unwrap().len(), 44 + 882 * 2);
+    if let Some(exe) = build(&path, "sounds-exe") {
+        let native = outcome(native(&exe).current_dir(&there).envs(env));
+        assert_eq!(native, interpreted);
+        for name in ["жазба.wav", "соңы.wav"] {
+            assert_eq!(
+                fs::read(there.join(name)).unwrap(),
+                fs::read(here.join(name)).unwrap(),
+                "{name}"
+            );
+        }
+    }
+    let empty = dir.join("empty.txt");
+    fs::write(&empty, "").unwrap();
+    let none = dir.join("none.kza");
+    fs::write(&none, "байқа { микрофон_жазу(\"а.wav\"); } ұста (қ) { жаз(қ); }\nжаз(жазып_жатыр_ма(), дыбыс_деңгейі());\n").unwrap();
+    same_behaviour_in(
+        &none,
+        "sounds_none",
+        "",
+        &[("KZA_UI_HEADLESS", empty.to_str().unwrap())],
+    );
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&none)
+            .env("KZA_UI_HEADLESS", &empty),
+    );
+    assert_eq!(out.stdout, "микрофон жоқ\nжалған 0\n");
+    if cfg!(target_os = "macos") {
+        let app = dir.join("Дыбыс");
+        let made = outcome(
+            kzrunb()
+                .arg("build")
+                .arg(&path)
+                .arg("--app")
+                .arg("-o")
+                .arg(&app),
+        );
+        assert_eq!(made.code, Some(0), "{}", made.stderr);
+        let plist = fs::read_to_string(dir.join("Дыбыс.app/Contents/Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>NSMicrophoneUsageDescription</key>"),
+            "{plist}"
+        );
+        assert!(!plist.contains("NSCameraUsageDescription"), "{plist}");
+    }
+}
+
+/// Video (0.10): the stand-in camera and microphone into `.mov` — a frame when recording
+/// starts and one at each of 30 frames, the sound of those frames (30 × 735 samples); a second
+/// recording refused — the same output and file bytes from `kzrunb run` and the compiled
+/// program; the file's boxes in order (`ftyp`, `mdat` of the right size, `moov` with 31
+/// frames and 22 050 samples). Without a microphone a video has no sound track; a camera
+/// that is off is an error. Built with `--app`, it says why it wants both.
+#[test]
+fn videos_behave_the_same_compiled() {
+    let dir = work_dir().join("videos");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let tone: Vec<i16> = (0..44100)
+        .map(|i| ((i * 37) % 2000 - 1000) as i16)
+        .collect();
+    let fake = dir.join("fake.wav");
+    fs::write(&fake, kza::media::sound::wav_bytes(&tone)).unwrap();
+    let path = dir.join("video.kza");
+    fs::write(&path, include_str!("video.kza")).unwrap();
+    let script = dir.join("script.txt");
+    fs::write(&script, "30 жабу\n").unwrap();
+    let (here, there, silent) = (dir.join("run"), dir.join("exe"), dir.join("silent"));
+    for d in [&here, &there, &silent] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let env = [
+        ("KZA_CAMERA_FAKE", "1"),
+        ("KZA_MIC_FAKE", fake.to_str().unwrap()),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    let interpreted = outcome(kzrunb().arg("run").arg(&path).current_dir(&here).envs(env));
+    assert_eq!(
+        interpreted.stdout, "ақиқат\nжазу жүріп жатыр: алдымен жазуды_тоқтат()\nжалған ақиқат\n",
+        "{}",
+        interpreted.stderr
+    );
+    let movie = fs::read(here.join("бейне.mov")).unwrap();
+    // The boxes: ftyp, mdat (its 64-bit size), then moov to the end.
+    assert_eq!(&movie[4..12], b"ftypqt  ");
+    assert_eq!(&movie[24..28], b"mdat");
+    let mdat = u64::from_be_bytes(movie[28..36].try_into().unwrap()) as usize;
+    let moov = 20 + mdat;
+    assert_eq!(&movie[moov + 4..moov + 8], b"moov");
+    assert_eq!(
+        u32::from_be_bytes(movie[moov..moov + 4].try_into().unwrap()) as usize,
+        movie.len() - moov
+    );
+    let counts: Vec<u32> = movie
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == b"stsz")
+        .map(|(at, _)| u32::from_be_bytes(movie[at + 12..at + 16].try_into().unwrap()))
+        .collect();
+    assert_eq!(counts, [31, 30 * 735]);
+    // The sound is the stand-in's first samples, right before moov.
+    let sound = &movie[moov - 30 * 735 * 2..moov];
+    assert_eq!(
+        sound[..4],
+        [tone[0].to_le_bytes(), tone[1].to_le_bytes()].concat()[..]
+    );
+    if let Some(exe) = build(&path, "videos-exe") {
+        let native = outcome(native(&exe).current_dir(&there).envs(env));
+        assert_eq!(native, interpreted);
+        assert_eq!(fs::read(there.join("бейне.mov")).unwrap(), movie);
+    }
+    // No microphone: a video without sound.
+    let quiet = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .current_dir(&silent)
+            .env("KZA_CAMERA_FAKE", "1")
+            .env("KZA_UI_HEADLESS", &script),
+    );
+    assert_eq!(quiet.code, Some(0), "{}", quiet.stderr);
+    let movie = fs::read(silent.join("бейне.mov")).unwrap();
+    assert_eq!(movie.windows(4).filter(|w| *w == b"trak").count(), 1);
+    assert!(!movie.windows(4).any(|w| w == b"sowt"));
+    let off = dir.join("off.kza");
+    fs::write(
+        &off,
+        "тұрақты к = камера_қос();\nкамера_тоқтат(к);\nбайқа { бейне_жазу(к, \"а.mov\"); } ұста (қ) { жаз(қ); }\nбайқа { бейне_жазу(\"сурет.png\", \"а.mov\"); } ұста (қ) { жаз(қ); }\nжаз(жазып_жатыр_ма(), файл_бар_ма(\"а.mov\"));\n",
+    )
+    .unwrap();
+    same_behaviour_in(&off, "videos_off", "", &[("KZA_CAMERA_FAKE", "1")]);
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&off)
+            .current_dir(&dir)
+            .env("KZA_CAMERA_FAKE", "1"),
+    );
+    assert_eq!(
+        out.stdout,
+        "\"камера:0\" — камера қосылмаған\n\"сурет.png\" — камера емес: камера_қос(...) берген атау керек\nжалған жалған\n"
+    );
+    if cfg!(target_os = "macos") {
+        let app = dir.join("Бейне");
+        let made = outcome(
+            kzrunb()
+                .arg("build")
+                .arg(&path)
+                .arg("--app")
+                .arg("-o")
+                .arg(&app),
+        );
+        assert_eq!(made.code, Some(0), "{}", made.stderr);
+        let plist = fs::read_to_string(dir.join("Бейне.app/Contents/Info.plist")).unwrap();
+        assert!(
+            plist.contains("NSCameraUsageDescription")
+                && plist.contains("NSMicrophoneUsageDescription")
+        );
+    }
+}
+
+/// The camera example (`examples/kamera.kza`, 0.10) with the stand-in camera and microphone:
+/// a snapshot, a sound recorded and stopped, a video recorded and stopped (the buttons' words
+/// change), the snapshot chosen in the gallery (its picture shows), the sound chosen (it
+/// plays) — the same output, frames and files (PNG, WAV, MOV) from `kzrunb run` and the
+/// compiled program.
+#[test]
+fn camera_example_behaves_the_same_compiled() {
+    let dir = work_dir().join("camera-example");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let tone: Vec<i16> = (0..44100)
+        .map(|i| ((i * 53) % 3000 - 1500) as i16)
+        .collect();
+    let fake = dir.join("fake.wav");
+    fs::write(&fake, kza::media::sound::wav_bytes(&tone)).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/kamera.kza");
+    let script = dir.join("script.txt");
+    fs::write(&script, include_str!("kamera-script.txt")).unwrap();
+    let data = dir.join("data");
+    let env = [
+        ("KZA_CAMERA_FAKE", "1"),
+        ("KZA_MIC_FAKE", fake.to_str().unwrap()),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+        ("KZA_DATA_HOME", data.to_str().unwrap()),
+    ];
+    let files = |data: &Path| -> Vec<(String, Vec<u8>)> {
+        let folder = data.join("Камера");
+        let mut names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|n| (n.clone(), fs::read(folder.join(&n)).unwrap()))
+            .collect()
+    };
+    let interpreted = outcome(kzrunb().arg("run").arg(&path).envs(env));
+    assert_eq!(
+        interpreted.stdout, "Камера: 3 файл\n",
+        "{}",
+        interpreted.stderr
+    );
+    let wav = data.join("Камера").join("дыбыс-1.wav");
+    assert!(
+        interpreted
+            .stderr
+            .contains(&format!("дыбыс {} ", wav.display())),
+        "{}",
+        interpreted.stderr
+    );
+    let made = files(&data);
+    let names: Vec<&str> = made.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["бейне-1.mov", "дыбыс-1.wav", "сурет-1.png"]);
+    assert_eq!(&made[0].1[4..12], b"ftypqt  ");
+    if let Some(exe) = build(&path, "camera-example-exe") {
+        fs::remove_dir_all(&data).unwrap();
+        let native = outcome(native(&exe).envs(env));
+        assert_eq!(native, interpreted);
+        assert_eq!(files(&data), made, "the files differ compiled");
+    }
+    // Lesson 22: a snapshot, a voice recorded, stopped and played.
+    let lesson = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/oqulyq/examples/22-kamera.kza");
+    let script = dir.join("lesson.txt");
+    fs::write(
+        &script,
+        "3 тінтуір 88 389\n3 басу\n4 жіберу\n6 тінтуір 230 389\n6 басу\n7 жіберу\n10 тінтуір 230 389\n10 басу\n11 жіберу\n14 жабу\n",
+    )
+    .unwrap();
+    let env = [
+        ("KZA_CAMERA_FAKE", "1"),
+        ("KZA_MIC_FAKE", fake.to_str().unwrap()),
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+        ("KZA_DATA_HOME", data.to_str().unwrap()),
+    ];
+    let interpreted = outcome(kzrunb().arg("run").arg(&lesson).envs(env));
+    assert_eq!(
+        interpreted.stdout, "Суреттер: 1\n",
+        "{}",
+        interpreted.stderr
+    );
+    assert!(
+        interpreted.stderr.contains("дауыс.wav 66\n"),
+        "{}",
+        interpreted.stderr
+    );
+    if let Some(exe) = build(&lesson, "camera-lesson-exe") {
+        let native = outcome(native(&exe).envs(env));
+        assert_eq!(native, interpreted);
+    }
+}
+
+/// A real microphone and speakers, by hand only (`KZA_MIC_REAL=1 cargo test --test native
+/// real_microphone`): records two seconds (say something), shows the level, plays the
+/// recording back — `kzrunb run` and the compiled program.
+#[test]
+fn real_microphone() {
+    if env::var_os("KZA_MIC_REAL").is_none() {
+        eprintln!("skipped: a real microphone only by hand (KZA_MIC_REAL=1)");
+        return;
+    }
+    let dir = work_dir().join("real-microphone");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("real.kza");
+    fs::write(
+        &path,
+        "жаз(\"2 секунд жазамын: бірдеңе айтыңыз\");\nмикрофон_жазу(\"дауыс.wav\");\nайнымалы ең = 0;\nүшін і ішінде 0..20 {\n    күт(100);\n    ең = ең_үлкен(ең, дыбыс_деңгейі());\n}\nжазуды_тоқтат();\nжаз(\"ең қатты:\", ең, \"өлшемі:\", файл_өлшемі(\"дауыс.wav\"));\nдыбыс_ойнат(\"дауыс.wav\");\n",
+    )
+    .unwrap();
+    let out = outcome(kzrunb().arg("run").arg(&path).current_dir(&dir));
+    eprintln!("{}{}", out.stdout, out.stderr);
+    assert_eq!(out.code, Some(0));
+    if let Some(exe) = build(&path, "real-microphone") {
+        let out = outcome(native(&exe).current_dir(&dir));
+        eprintln!("{}{}", out.stdout, out.stderr);
+        assert_eq!(out.code, Some(0));
+    }
+}
+
+/// A real camera, by hand only (`KZA_CAMERA_REAL=1 cargo test --test native real_cameras`):
+/// the system asks for permission and the camera's light comes on, so tests never do this by
+/// themselves. Lists the cameras, turns on the first, waits up to 5 s for a frame, shows it in
+/// a window for a moment and saves it — `kzrunb run` and the compiled program.
+#[test]
+fn real_cameras() {
+    if env::var_os("KZA_CAMERA_REAL").is_none() {
+        eprintln!("skipped: a real camera only by hand (KZA_CAMERA_REAL=1)");
+        return;
+    }
+    let dir = work_dir().join("real-camera");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("real.kza");
+    fs::write(
+        &path,
+        "жаз(камералар());\nтұрақты к = камера_қос();\nтұрақты басы = уақыт();\nәзірге сурет_ені(к) == 0 және уақыт() - басы < 5000 {\n    күт(50);\n}\nжаз(сурет_ені(к) > 0, сурет_биіктігі(к) > 0);\nтерезе(640, 480, \"KZA: камера\");\nайнымалы н = 0;\nәзірге терезе_ашық_па() және н < 60 {\n    сурет_сал(к, 0, 0, 640);\n    н = н + 1;\n    кадр();\n}\nсуретке_түсір(к, \"камерадан.png\");\nкамера_тоқтат(к);\nжаз(\"сақталды\", сурет_ені(\"камерадан.png\") > 0);\n",
+    )
+    .unwrap();
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .current_dir(&dir)
+            .env("KZA_UI_FRAMES", "120"),
+    );
+    eprintln!("{}{}", out.stdout, out.stderr);
+    assert_eq!(out.code, Some(0));
+    assert!(
+        out.stdout.ends_with("ақиқат ақиқат\nсақталды ақиқат\n"),
+        "{}",
+        out.stdout
+    );
+    if let Some(exe) = build(&path, "real-camera") {
+        let out = outcome(native(&exe).current_dir(&dir).env("KZA_UI_FRAMES", "120"));
+        eprintln!("{}{}", out.stdout, out.stderr);
+        assert!(
+            out.stdout.ends_with("ақиқат ақиқат\nсақталды ақиқат\n"),
+            "{}",
+            out.stdout
+        );
+    }
+}
+
+/// `терезе_суретін_сақта` (0.10): the window's picture as a PNG file — shapes, text, a
+/// gradient, random dots, at two scales — the same bytes from `kzrunb run` and the compiled
+/// program; the file reads back as a picture of the window's pixel size; a missing folder is
+/// the error of `файл_жаз`, no window the usual one.
+#[test]
+fn window_pictures_save_the_same_compiled() {
+    let dir = work_dir().join("window-pictures");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("save.kza");
+    fs::write(
+        &path,
+        "терезе(220, 140, \"Сурет\");\nфон(\"#f5f6f8\");\nүшін і ішінде 0..220 {\n    сызық(і, 100, і, 140, 1, түс(і, 255 - і, 128));\n}\nшеңбер(60, 50, 30, \"көк\");\nтіктөртбұрыш(110, 20, 90, 50, \"#e53935\", 10);\nмәтін_сал(\"Сәлем, KZA!\", 12, 104, 18, \"ақ\", ақиқат);\nүшін і ішінде 0..200 {\n    тіктөртбұрыш(кездейсоқ(0, 219), кездейсоқ(0, 99), 1, 1, түс(кездейсоқ(0, 255), кездейсоқ(0, 255), кездейсоқ(0, 255)));\n}\nтерезе_суретін_сақта(\"терезе.png\");\nкадр();\nбайқа { терезе_суретін_сақта(\"жоқ_бума/а.png\"); } ұста (қ) { жаз(қ); }\nжаз(сурет_ені(\"терезе.png\"), сурет_биіктігі(\"терезе.png\"));\n",
+    )
+    .unwrap();
+    let script = dir.join("none.txt");
+    fs::write(&script, "").unwrap();
+    for scale in ["1", "2"] {
+        let (here, there) = (
+            dir.join(format!("run{scale}")),
+            dir.join(format!("exe{scale}")),
+        );
+        fs::create_dir_all(&here).unwrap();
+        fs::create_dir_all(&there).unwrap();
+        let env = [
+            ("KZA_SEED", "3"),
+            ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+            ("KZA_UI_SCALE", scale),
+        ];
+        let interpreted = outcome(kzrunb().arg("run").arg(&path).current_dir(&here).envs(env));
+        let size = if scale == "1" { "220 140" } else { "440 280" };
+        assert_eq!(
+            interpreted.stdout,
+            format!("\"жоқ_бума/а.png\" — оның бумасы жоқ\n{size}\n"),
+            "{}",
+            interpreted.stderr
+        );
+        let png = fs::read(here.join("терезе.png")).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let image = kza::ui::image::decode(&png).unwrap();
+        assert_eq!(
+            format!("{} {}", image.width, image.height),
+            size,
+            "the window's pixels"
+        );
+        if let Some(exe) = build(&path, &format!("window-pictures-{scale}")) {
+            let native = outcome(native(&exe).current_dir(&there).envs(env));
+            assert_eq!(native, interpreted);
+            assert_eq!(
+                fs::read(there.join("терезе.png")).unwrap(),
+                png,
+                "scale {scale}: other bytes compiled"
+            );
+        }
+    }
+    same_behaviour(
+        "window_picture_no_window",
+        "байқа { терезе_суретін_сақта(\"а.png\"); } ұста (қ) { жаз(қ); }\n",
+    );
+}
+
+/// More windows in `@терезе` (0.10), without a window: a palette shown before `іске_қос` opens
+/// with the application (window 2); a modal «Баптаулар» (`қ.модаль_көрсет`) takes the input
+/// while it is open — a press in the main window is lost — and closes with its button, then,
+/// shown again as window 4, with Esc; a message in the palette blocks the main window too;
+/// `жабылғанда` runs when the program or the user closes a window; the dark theme is the
+/// application's. A modal window before `іске_қос` (window 1) works too. The same output and
+/// the frames of every window both ways.
+#[test]
+fn app_windows_behave_the_same_compiled() {
+    let dir = work_dir().join("app-windows");
+    fs::create_dir_all(&dir).unwrap();
+    let early = "жүкте \"@терезе\";\nтұрақты қ = жаңа Қосымша(\"Негізгі\", 300, 200);\nтұрақты кіру = жаңа Терезе(\"Кіру\", 200, 100);\nкіру.қос(жаңа Батырма(\"Кіру\", функция() { кіру.жап(); }));\nқ.модаль_көрсет(кіру);\nжаз(\"кірді\", кіру.нөмірі, таңдалған_терезе());\nқ.іске_қос();\nжаз(\"бітті\", қ.нөмірі);\n";
+    for (name, program, script, expected) in [
+        (
+            "app_windows",
+            include_str!("app_windows.kza"),
+            "2 @2 тінтуір 40 30\n2 @2 басу\n3 @2 жіберу\n4 тінтуір 40 65\n4 басу\n5 жіберу\n6 тінтуір 40 115\n6 басу\n7 жіберу\n9 тінтуір 40 65\n9 басу\n10 жіберу\n11 @3 перне tab\n12 @3 мәтін Айгерім\n13 @3 перне tab\n14 @3 перне енгізу\n16 тінтуір 40 65\n16 басу\n17 жіберу\n18 тінтуір 40 115\n18 басу\n19 жіберу\n21 @4 перне шығу\n23 @2 тінтуір 40 78\n23 @2 басу\n24 @2 жіберу\n26 тінтуір 40 65\n26 басу\n27 жіберу\n28 @2 перне енгізу\n30 @2 жабу\n32 жабу\n",
+            "палитра 2 2 2\nмодаль ашылды 1\nбаптаулар жабылды Айгерім ақиқат\nмодаль жабылды 1 Айгерім 0 1\nмодаль ашылды 2\nбаптаулар жабылды Айгерім ақиқат\nмодаль жабылды 2 Айгерім 0 1\nхабар жабылды 2\nпалитра жабылды\nбітті 2 Айгерім 2 жалған жалған Сәлем, Айгерім\n",
+        ),
+        (
+            "app_windows_early",
+            early,
+            "2 перне tab\n3 перне енгізу\n6 @2 жабу\n",
+            "кірді 0 1\nбітті 0\n",
+        ),
+    ] {
+        let path = dir.join(format!("{name}.kza"));
+        fs::write(&path, program).unwrap();
+        let script_path = dir.join(format!("{name}.txt"));
+        fs::write(&script_path, script).unwrap();
+        let script_path = script_path.to_str().unwrap();
+        let out = outcome(
+            kzrunb()
+                .arg("run")
+                .arg(&path)
+                .env("KZA_UI_HEADLESS", script_path),
+        );
+        assert_eq!(out.code, Some(0), "{name}: {}", out.stderr);
+        assert_eq!(out.stdout, expected, "{name}");
+        same_behaviour_in(
+            &path,
+            name,
+            "",
+            &[
+                ("KZA_UI_HEADLESS", script_path),
+                ("KZA_UI_TRACE", "1"),
+                ("KZA_GC_STRESS", "1"),
+            ],
+        );
+    }
+}
+
+/// Several windows (0.10) without a window: `терезе_аш` opens a palette owned by the main
+/// window; drawing and input go to the selected window; a script's `@2` lines are the
+/// palette's; a press gives a window the keyboard; the user closes the palette, then the main
+/// window, whose owned windows close with it; the trace has each window's frames — the same
+/// in `kzrunb run` and the compiled program.
+#[test]
+fn several_windows_without_a_window() {
+    let dir = work_dir().join("windows");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.kza");
+    fs::write(
+        &path,
+        "терезе(200, 120, \"Негізгі\");\nтұрақты палитра = терезе_аш(120, 80, \"Палитра\", 1);\nтұрақты көмек = терезе_аш(100, 60, \"Көмек\", палитра);\nжаз(палитра, көмек, таңдалған_терезе(), белсенді_терезе());\nайнымалы түс = \"қызыл\";\nәзірге терезе_ашық_па(1) {\n    терезені_таңда(палитра);\n    егер терезе_ашық_па() {\n        фон(\"ақ\");\n        егер тінтуір_басылды() {\n            түс = \"көк\";\n            жаз(\"палитра\", тінтуір_х(), белсенді_терезе());\n        }\n    }\n    терезені_таңда(1);\n    фон(\"#f5f6f8\");\n    шеңбер(100, 60, 30, түс);\n    егер тінтуір_басылды() {\n        жаз(\"негізгі\", белсенді_терезе(), терезе_ашық_па(палитра), терезе_ашық_па(көмек));\n    }\n    оқиға_күт();\n}\nжаз(түс, терезе_ашық_па(палитра), терезе_ашық_па(көмек), терезе_ашық_па(9), белсенді_терезе());\nбайқа { терезені_таңда(9); } ұста (қ) { жаз(қ); }\nбайқа { терезе_жап(0 - 1); } ұста (қ) { жаз(қ); }\n",
+    )
+    .unwrap();
+    let script = dir.join("script.txt");
+    fs::write(
+        &script,
+        "2 @2 тінтуір 20 20\n2 @2 басу\n3 @2 жіберу\n4 тінтуір 100 60\n4 басу\n5 жіберу\n6 @2 жабу\n7 басу\n8 жіберу\n9 жабу\n",
+    )
+    .unwrap();
+    let out = outcome(
+        kzrunb()
+            .arg("run")
+            .arg(&path)
+            .env("KZA_UI_HEADLESS", &script)
+            .env("KZA_UI_TRACE", "1"),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "2 3 1 3\nпалитра 20.0 2\nнегізгі 1 ақиқат ақиқат\nнегізгі 1 жалған жалған\nкөк жалған жалған жалған 0\n9 нөмірлі терезе жоқ\n-1 нөмірлі терезе жоқ\n"
+    );
+    let frames = |window: &str| {
+        out.stderr
+            .lines()
+            .filter(|l| l.starts_with("кадр ") && l.split(' ').nth(2) == Some(window))
+            .count()
+    };
+    // The palette until the user closes it (frames 1–6), its own window until then too.
+    assert_eq!((frames("@2"), frames("@3")), (6, 6), "{}", out.stderr);
+    assert!(out.stderr.contains("терезе @2 ашу Палитра"));
+
+    // One window, compiled: window 1 is the window, @2 lines go nowhere, the same both ways.
+    let one = dir.join("one.kza");
+    fs::write(
+        &one,
+        "жаз(таңдалған_терезе(), белсенді_терезе(), терезе_ашық_па(1));\nбайқа { терезені_таңда(1); } ұста (қ) { жаз(қ); }\nтерезе(100, 80, \"Бір\");\nтерезені_таңда(1);\nжаз(таңдалған_терезе(), белсенді_терезе(), терезе_ашық_па(), терезе_ашық_па(1), терезе_ашық_па(2));\nайнымалы басу = 0;\nәзірге терезе_ашық_па(1) {\n    егер тінтуір_басылды() { басу += 1; }\n    оқиға_күт();\n}\nжаз(басу, белсенді_терезе(), терезе_ашық_па(0));\nбайқа { терезені_таңда(2); } ұста (қ) { жаз(қ); }\nбайқа { терезе_жап(2); } ұста (қ) { жаз(қ); }\nтерезе_жап(1);\n",
+    )
+    .unwrap();
+    let one_script = dir.join("one.txt");
+    fs::write(
+        &one_script,
+        "2 басу\n3 жіберу\n4 @2 басу\n5 @2 жіберу\n6 жабу\n",
+    )
+    .unwrap();
+    let env = [("KZA_UI_HEADLESS", one_script.to_str().unwrap())];
+    same_behaviour_in(&one, "windows-one-exe", "", &env);
+    let out = outcome(kzrunb().arg("run").arg(&one).envs(env));
+    assert_eq!(
+        out.stdout,
+        "0 0 жалған\nалдымен терезе ашыңыз: терезе(ені, биіктігі, атауы)\n1 1 ақиқат ақиқат жалған\n1 0 жалған\n2 нөмірлі терезе жоқ\n2 нөмірлі терезе жоқ\n",
+        "{}",
+        out.stderr
+    );
+
+    // Compiled: the same output and the same frames of every window (and the dumps).
+    let env = [
+        ("KZA_UI_HEADLESS", script.to_str().unwrap()),
+        ("KZA_UI_TRACE", "1"),
+    ];
+    same_behaviour_in(&path, "windows-two-exe", "", &env);
 }
 
 /// Anonymous functions compiled: the same as the interpreter.
@@ -3605,6 +4468,7 @@ fn cross_png_icons_and_mac_apps() {
         plist.contains("<string>kz.kza.app.kalkulyator</string>"),
         "{plist}"
     );
+    assert!(!plist.contains("UsageDescription"), "{plist}");
     let icns = fs::read(contents.join("Resources/icon.icns")).unwrap();
     assert_eq!(&icns[..4], b"icns");
     assert!(icns.windows(png.len()).any(|w| w == png));

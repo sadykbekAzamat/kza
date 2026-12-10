@@ -112,6 +112,8 @@ impl<'a> Interpreter<'a> {
         let globals = self.globals.clone();
         let result = self.exec_block(program, &globals);
         let _ = self.out.flush();
+        // A recording is written, a sound plays to its end, the cameras go off (0.10).
+        crate::media::finish();
         result.map(|_| ())
     }
 
@@ -1031,6 +1033,7 @@ impl<'a> Interpreter<'a> {
                     .flush()
                     .map_err(|e| runtime(format!("енгізу/шығару қатесі: {e}")))?;
                 stdlib::sleep_millis(ms);
+                crate::media::sound::slept(ms);
                 Value::Null
             }
             Builtin::Sqrt => Value::Float(float_arg(&args[0], span)?.sqrt()),
@@ -1130,6 +1133,48 @@ impl<'a> Interpreter<'a> {
             Builtin::Battery => Value::Int(crate::system::battery_level().map_err(runtime)?),
             Builtin::OnPower => Value::Bool(crate::system::on_power().map_err(runtime)?),
             Builtin::Online => Value::Bool(crate::system::online().map_err(runtime)?),
+            Builtin::Cameras => Value::list(
+                crate::media::names()
+                    .iter()
+                    .map(|n| Value::str(n))
+                    .collect(),
+            ),
+            Builtin::CameraOn => {
+                let number = args.first().map_or(Ok(0), |v| int_arg(v, span))?;
+                Value::str(&crate::media::open(number).map_err(runtime)?)
+            }
+            Builtin::CameraOff => {
+                crate::media::close(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::Record => {
+                crate::media::sound::record(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::StopRecording => {
+                crate::media::sound::stop().map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::IsRecording => Value::Bool(crate::media::sound::recording()),
+            Builtin::SoundLevel => Value::Int(crate::media::sound::level()),
+            Builtin::PlaySound => {
+                crate::media::sound::play(str_arg(&args[0], span)?).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::StopSound => {
+                crate::media::sound::stop_playing();
+                Value::Null
+            }
+            Builtin::RecordVideo => {
+                let (camera, path) = (str_arg(&args[0], span)?, str_arg(&args[1], span)?);
+                crate::media::sound::record_video(camera, path).map_err(runtime)?;
+                Value::Null
+            }
+            Builtin::CameraSnapshot => {
+                let (camera, path) = (str_arg(&args[0], span)?, str_arg(&args[1], span)?);
+                crate::media::snapshot(camera, path).map_err(runtime)?;
+                Value::Null
+            }
             Builtin::OsVersion => Value::str(&crate::system::os_version().map_err(runtime)?),
             Builtin::Language => Value::str(&crate::system::language().map_err(runtime)?),
             Builtin::ComputerName => Value::str(&crate::system::computer_name().map_err(runtime)?),
@@ -1243,8 +1288,42 @@ impl<'a> Interpreter<'a> {
                 self.ui = Some(Box::new(window));
                 return Ok(Value::Null);
             }
+            Builtin::UiNewWindow => {
+                let owner = args
+                    .get(3)
+                    .map(|v| int_arg(v, span))
+                    .transpose()?
+                    .unwrap_or(0);
+                let (width, height, title) = (f(0)?, f(1)?, s(2)?);
+                if let Some(ui) = &mut self.ui {
+                    return Ok(Value::Int(
+                        ui.open_another(width, height, title, owner).map_err(err)?,
+                    ));
+                }
+                // The first window is window 1, as with терезе(...).
+                if owner != 0 {
+                    return Err(err(format!("{owner}{}", session::NO_SUCH_WINDOW)));
+                }
+                let window =
+                    session::Session::open(width, height, title, self.ui_frameless).map_err(err)?;
+                self.ui = Some(Box::new(window));
+                return Ok(Value::Int(1));
+            }
+            Builtin::UiCurrent => {
+                return Ok(Value::Int(self.ui.as_ref().map_or(0, |ui| ui.current())));
+            }
+            Builtin::UiFocused => {
+                return Ok(Value::Int(self.ui.as_ref().map_or(0, |ui| ui.focused())));
+            }
             Builtin::UiIsOpen => {
-                return Ok(Value::Bool(self.ui.as_ref().is_some_and(|ui| ui.is_open())));
+                let n = args
+                    .first()
+                    .map(|v| int_arg(v, span))
+                    .transpose()?
+                    .unwrap_or(0);
+                return Ok(Value::Bool(
+                    self.ui.as_ref().is_some_and(|ui| ui.is_open_number(n)),
+                ));
             }
             Builtin::UiFrameless => {
                 if self.ui.is_some() {
@@ -1254,8 +1333,15 @@ impl<'a> Interpreter<'a> {
                 return Ok(Value::Null);
             }
             Builtin::UiClose => {
-                if let Some(ui) = &mut self.ui {
-                    ui.close();
+                let n = args
+                    .first()
+                    .map(|v| int_arg(v, span))
+                    .transpose()?
+                    .unwrap_or(0);
+                match &mut self.ui {
+                    Some(ui) => ui.close_number(n).map_err(err)?,
+                    None if n != 0 => return Err(err(format!("{n}{}", session::NO_SUCH_WINDOW))),
+                    None => {}
                 }
                 return Ok(Value::Null);
             }
@@ -1269,10 +1355,21 @@ impl<'a> Interpreter<'a> {
         let input = ui.input();
         Ok(match builtin {
             Builtin::UiFrame | Builtin::UiWait => {
+                let wait = match (builtin, args.first()) {
+                    (Builtin::UiFrame, _) => session::Wait::Frame,
+                    (_, None) => session::Wait::Input,
+                    (_, Some(ms)) => {
+                        let ms = int_arg(ms, span)?;
+                        if ms < 0 {
+                            return Err(err(session::BAD_WAIT.into()));
+                        }
+                        session::Wait::Upto(ms as u64)
+                    }
+                };
                 self.out
                     .flush()
                     .map_err(|e| err(format!("енгізу/шығару қатесі: {e}")))?;
-                ui.frame(builtin == Builtin::UiWait);
+                ui.frame(wait);
                 Value::Null
             }
             Builtin::UiWidth => Value::Int(ui.size().0),
@@ -1314,6 +1411,10 @@ impl<'a> Interpreter<'a> {
                 ui.canvas().clip(f(0)?, f(1)?, f(2)?, f(3)?);
                 Value::Null
             }
+            Builtin::UiSelect => {
+                ui.select(int_arg(&args[0], span)?).map_err(err)?;
+                Value::Null
+            }
             Builtin::UiTitle => {
                 ui.act(session::Action::Title(s(0)?.to_string()));
                 Value::Null
@@ -1334,12 +1435,22 @@ impl<'a> Interpreter<'a> {
                 ui.act(session::Action::Dark(b(0)?));
                 Value::Null
             }
+            Builtin::UiSavePicture => {
+                let path = s(0)?;
+                let canvas = ui.canvas();
+                let png = crate::ui::image::encode_png(canvas.width, canvas.height, &canvas.pixels);
+                crate::files::write_bytes(path, &png).map_err(err)?;
+                Value::Null
+            }
             Builtin::UiUnclip => {
                 ui.canvas().unclip();
                 Value::Null
             }
             Builtin::UiImage => {
                 let image = crate::ui::image::load(s(0)?).map_err(err)?;
+                if image.width == 0 || image.height == 0 {
+                    return Ok(Value::Null); // a camera before its first frame
+                }
                 let opt = |i: usize| args.get(i).map_or(Ok(-1.0), |v| float_arg(v, span));
                 let (w, h) = crate::ui::image::size_of(&image, opt(3)?, opt(4)?);
                 ui.canvas().image(&image, f(1)?, f(2)?, w, h);

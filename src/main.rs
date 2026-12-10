@@ -388,7 +388,15 @@ fn cmd_build(args: &[String]) -> u8 {
             .and_then(|_| {
                 fs::write(
                     contents.join("Info.plist"),
-                    kza::icon::info_plist(&name, &name, &stem),
+                    kza::icon::info_plist(
+                        &name,
+                        &name,
+                        &stem,
+                        kza::icon::Privacy {
+                            camera: c_code.contains(kza::codegen_c::CAMERA_MARK),
+                            microphone: c_code.contains(kza::codegen_c::MICROPHONE_MARK),
+                        },
+                    ),
                 )
             })
             .and_then(|_| {

@@ -4,6 +4,7 @@
 import { EXAMPLES } from './examples.js';
 import { Events, newEventBuffer } from './events.js';
 import { answerDialog, newDialogBuffer } from './dialog.js';
+import { Media, newMediaBuffer } from './media.js';
 
 // Cross-origin isolation, for the input of programs that draw (sw.js). The first visit
 // registers the service worker and loads the page once more, now through it.
@@ -63,7 +64,11 @@ const BUILTINS = new Set(
     // The system (0.9)
     'батарея_деңгейі қуатқа_қосулы_ма желі_бар_ма жүйе_нұсқасы жүйе_тілі компьютер_аты ' +
     'пайдаланушы_аты экран_ені экран_биіктігі процессор_саны жад_көлемі бос_орын аргументтер ' +
-    'орта_айнымалысы жүйеде_аш')
+    'орта_айнымалысы жүйеде_аш ' +
+    // Several windows, the camera and sound (0.10)
+    'терезе_аш терезені_таңда таңдалған_терезе белсенді_терезе терезе_суретін_сақта ' +
+    'камералар камера_қос камера_тоқтат суретке_түсір микрофон_жазу бейне_жазу жазуды_тоқтат ' +
+    'жазып_жатыр_ма дыбыс_деңгейі дыбыс_ойнат дыбысты_тоқтат')
     .split(' '),
 );
 const TOKEN =
@@ -191,9 +196,15 @@ function newWorker() {
     } else if (data.type === 'window') {
       showWindow(data);
     } else if (data.type === 'window-close') {
-      windowPanel.hidden = true;
+      closeWindow(data.number || 1);
     } else if (data.type === 'file') {
       keepFile(data.path, data.data);
+    } else if (data.type === 'media') {
+      handleMedia(data.request); // камера_қос, микрофон_жазу … (0.10)
+    } else if (data.type === 'media-play') {
+      playSound(data);
+    } else if (data.type === 'media-stop') {
+      stopSound();
     } else if (data.type === 'dialog') {
       chooseFile(data.argument);
     } else if (data.type === 'open') {
@@ -202,12 +213,189 @@ function newWorker() {
       // буферге_жаз: the program keeps its own copy whether or not the browser allows this.
       navigator.clipboard?.writeText(data.text).catch(() => {});
     } else if (data.type === 'window-act' && data.words.startsWith('атауы ')) {
-      windowTitle.textContent = data.words.slice('атауы '.length) || 'Терезе'; // терезе_атауы
+      setWindowTitle(data.number || 1, data.words.slice('атауы '.length)); // терезе_атауы
     }
   };
 }
 
 let dialogs = null;
+
+// ------------------------------------------------------------------ cameras and sound (0.10)
+
+let media = null; // the run's shared buffer (media.js)
+let camera = null; // {index, stream, video, canvas, timer}
+let microphone = null; // {stream, context}
+let sound = null; // {context, source}
+
+/** The browser's reason as the program's: `permission`, `none` or `failed`. */
+function refusal(error) {
+  if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) return 'permission';
+  if (error && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')) return 'none';
+  return 'failed';
+}
+
+async function cameraDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return devices.filter((d) => d.kind === 'videoinput');
+}
+
+function cameraOff() {
+  if (!camera) return;
+  clearInterval(camera.timer);
+  camera.stream.getTracks().forEach((t) => t.stop());
+  camera = null;
+  media?.clearFrames();
+}
+
+async function cameraOn(index) {
+  if (camera && camera.index === index) return 'ok';
+  cameraOff();
+  if (!navigator.mediaDevices?.getUserMedia) return 'none';
+  const devices = await cameraDevices();
+  const device = devices[index];
+  const video = { width: { ideal: 640 }, height: { ideal: 480 } };
+  if (device?.deviceId) video.deviceId = { exact: device.deviceId };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  } catch (error) {
+    return refusal(error);
+  }
+  const element = document.createElement('video');
+  element.muted = true;
+  element.playsInline = true;
+  element.srcObject = stream;
+  await element.play().catch(() => {});
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const current = { index, stream, video: element, canvas, timer: 0 };
+  // About 30 frames a second, at most 1280 × 720 (bigger ones scaled down).
+  current.timer = setInterval(() => {
+    const w0 = element.videoWidth;
+    const h0 = element.videoHeight;
+    if (!w0 || !h0 || !media) return;
+    const scale = Math.min(1, 1280 / w0, 720 / h0);
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    context.drawImage(element, 0, 0, w, h);
+    media.putFrame(index, w, h, context.getImageData(0, 0, w, h).data);
+  }, 33);
+  camera = current;
+  return 'ok';
+}
+
+function microphoneOff() {
+  if (!microphone) return;
+  microphone.stream.getTracks().forEach((t) => t.stop());
+  microphone.context.close().catch(() => {});
+  microphone = null;
+}
+
+// The microphone's samples go to the page in blocks of 128 (an AudioWorklet).
+const MIC_WORKLET = `registerProcessor('kza-microphone', class extends AudioWorkletProcessor {
+  process(inputs) {
+    const channel = inputs[0] && inputs[0][0];
+    if (channel) this.port.postMessage(channel.slice(0));
+    return true;
+  }
+});`;
+
+async function microphoneOn() {
+  microphoneOff();
+  if (!navigator.mediaDevices?.getUserMedia) return 'none';
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch (error) {
+    return refusal(error);
+  }
+  try {
+    const context = new AudioContext({ sampleRate: 44100 });
+    const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }));
+    await context.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(context, 'kza-microphone');
+    node.port.onmessage = ({ data }) => media?.putSamples(data);
+    const silent = context.createGain();
+    silent.gain.value = 0;
+    context.createMediaStreamSource(stream).connect(node).connect(silent).connect(context.destination);
+    await context.resume();
+    microphone = { stream, context };
+    return 'ok';
+  } catch {
+    stream.getTracks().forEach((t) => t.stop());
+    return 'failed';
+  }
+}
+
+/** A request of the worker (media.js): answered through the shared buffer. */
+async function handleMedia(request) {
+  const [what, argument] = request.split(' ');
+  let answer = '';
+  try {
+    if (what === 'cameras') {
+      answer = (await cameraDevices()).map((d, i) => d.label || `Камера ${i + 1}`).join('\n');
+    } else if (what === 'camera_on') {
+      answer = await cameraOn(Number(argument));
+    } else if (what === 'camera_off') {
+      if (camera?.index === Number(argument)) cameraOff();
+    } else if (what === 'mic_on') {
+      answer = await microphoneOn();
+    } else if (what === 'mic_off') {
+      microphoneOff();
+    }
+  } catch {
+    answer = 'failed';
+  }
+  media?.answer(answer);
+}
+
+/** дыбыс_ойнат: PCM into an AudioBuffer (16-bit signed or 8-bit unsigned, as in WAV). */
+function playSound({ channels, rate, bits, data }) {
+  stopSound();
+  const bytes = new DataView(data);
+  const step = (bits / 8) * channels;
+  const frames = Math.floor(data.byteLength / step);
+  if (!frames) return;
+  const context = new AudioContext();
+  const buffer = context.createBuffer(channels, frames, rate);
+  for (let c = 0; c < channels; c++) {
+    const out = buffer.getChannelData(c);
+    for (let i = 0; i < frames; i++) {
+      const at = i * step + c * (bits / 8);
+      out[i] = bits === 16 ? bytes.getInt16(at, true) / 32768 : (bytes.getUint8(at) - 128) / 128;
+    }
+  }
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  source.onended = () => context.close().catch(() => {});
+  source.start();
+  sound = { context, source };
+}
+
+function stopSound() {
+  if (!sound) return;
+  try {
+    sound.source.stop();
+  } catch {
+    // ended already
+  }
+  sound = null;
+}
+
+/** The program ended or was stopped: its camera and microphone go off (a sound plays on). */
+function mediaOff() {
+  cameraOff();
+  microphoneOff();
+}
 
 /** A file from the program (base64), downloaded by the browser. */
 function download(name, data) {
@@ -325,9 +513,12 @@ const windowPanel = $('window');
 const windowTitle = $('window-title');
 const windowBody = $('window-body');
 const windowNote = $('window-note');
-let canvas = null;
 let events = null;
-let windowSize = [1, 1];
+// The program's windows by number: window 1 in its panel beside the output, the others
+// (0.10) in panels over the page that can be dragged. Each: {panel, title, canvas, size,
+// floating}.
+const windows = new Map();
+let topLayer = 20;
 
 const KEYS = {
   ArrowLeft: 'left',
@@ -374,21 +565,22 @@ function keyName(code) {
   return KEYS[code] || null;
 }
 
-function send(line) {
+function sendInput(line) {
   if (events && running) events.push(line);
 }
 
-/** A fresh canvas for each run. */
-function newCanvas() {
-  if (canvas) canvas.remove();
-  canvas = document.createElement('canvas');
+/** A canvas for window `number`: what happens on it is that window's input (`@2 басу`). */
+function newCanvas(number) {
+  const canvas = document.createElement('canvas');
   canvas.className = 'screen';
   canvas.tabIndex = 0;
-  windowBody.append(canvas);
+  const prefix = number === 1 ? '' : `@${number} `;
+  const send = (line) => sendInput(prefix + line);
   const at = (event) => {
+    const [width, height] = windows.get(number)?.size || [1, 1];
     const r = canvas.getBoundingClientRect();
-    const x = ((event.clientX - r.left) * windowSize[0]) / r.width;
-    const y = ((event.clientY - r.top) * windowSize[1]) / r.height;
+    const x = ((event.clientX - r.left) * width) / r.width;
+    const y = ((event.clientY - r.top) * height) / r.height;
     return `тінтуір ${x.toFixed(2)} ${y.toFixed(2)}`;
   };
   canvas.addEventListener('pointermove', (event) => send(at(event)));
@@ -452,45 +644,165 @@ function newCanvas() {
     if (key) send(`перне_жіберу ${key}`);
     if (isCommand(event.code)) send('перне_жіберу cmd');
   });
+  return canvas;
 }
 
 $('window-close').addEventListener('click', () => {
-  send('жабу');
+  sendInput('жабу');
   windowPanel.hidden = true;
 });
 
-// Frames come faster than the screen may show them: draw the newest one at each refresh.
-let latest = null;
-function drawFrame() {
-  const frame = latest;
-  latest = null;
-  if (!frame || !canvas) return;
-  if (canvas.width !== frame.width || canvas.height !== frame.height) {
-    canvas.width = frame.width;
-    canvas.height = frame.height;
-  }
-  const pixels = new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
-  canvas.getContext('2d').putImageData(pixels, 0, 0);
-}
-function showFrame(frame) {
-  if (!latest) requestAnimationFrame(drawFrame);
-  latest = frame;
+/** Brings a window's panel over the others. */
+function raise(w) {
+  if (w.floating) w.panel.style.zIndex = String(++topLayer);
 }
 
-function showWindow({ width, height, title, input }) {
-  windowSize = [width, height];
-  windowTitle.textContent = title || 'Терезе';
-  canvas.style.width = `${width}px`;
-  canvas.style.aspectRatio = `${width} / ${height}`;
-  windowNote.hidden = input;
-  windowPanel.hidden = false;
-  canvas.focus({ preventScroll: true });
+/** Dragging `handle` (a panel's title bar) moves `panel` (one over the page). */
+function dragBy(handle, panel) {
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.target.closest('button')) return;
+    event.preventDefault();
+    const r = panel.getBoundingClientRect();
+    const dx = event.clientX - r.left;
+    const dy = event.clientY - r.top;
+    handle.setPointerCapture(event.pointerId);
+    const move = (e) => {
+      panel.style.left = `${Math.max(0, Math.min(e.clientX - dx, innerWidth - 48))}px`;
+      panel.style.top = `${Math.max(0, Math.min(e.clientY - dy, innerHeight - 32))}px`;
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+}
+
+/** Window `number` after the first (терезе_аш): a panel over the page, near its owner's. */
+function newFloatingWindow(number, owner) {
+  const panel = document.createElement('div');
+  panel.className = 'panel window-panel float-window';
+  const bar = document.createElement('div');
+  bar.className = 'panel-title window-bar';
+  const title = document.createElement('span');
+  const close = document.createElement('button');
+  close.textContent = '✕';
+  close.title = 'Терезені жабу';
+  bar.append(title, close);
+  const body = document.createElement('div');
+  body.className = 'window-body';
+  const canvas = newCanvas(number);
+  body.append(canvas);
+  panel.append(bar, body);
+  document.body.append(panel);
+  const w = { panel, title, canvas, size: [1, 1], floating: true };
+  windows.set(number, w);
+  close.addEventListener('click', () => {
+    sendInput(`@${number} жабу`);
+    closeWindow(number);
+  });
+  panel.addEventListener('pointerdown', () => raise(w), true);
+  dragBy(bar, panel);
+  w.owner = owner;
+  raise(w);
+  return w;
+}
+
+/**
+ * Puts a new window's panel beside its owner's (or window 1's, or the output's) so that it
+ * covers neither: to the left (over the editor), else to the right, else a little lower and
+ * to the right over it; windows of one owner go one under the other. Inside the page.
+ */
+function place(w) {
+  const near = [windows.get(w.owner), windows.get(1)].find((o) => o && o !== w && !o.panel.hidden);
+  const base = (near ? near.panel : $('output')).getBoundingClientRect();
+  const r = w.panel.getBoundingClientRect();
+  const siblings = [...windows.values()].filter((o) => o.floating && o !== w && o.owner === w.owner).length;
+  let left = base.left - r.width - 12;
+  let top = base.top + 28 * siblings;
+  if (left < 8) left = base.right + 12;
+  if (left + r.width > innerWidth - 8) {
+    left = base.left + 32 + 24 * siblings;
+    top = base.top + 32 + 24 * siblings;
+  }
+  w.panel.style.left = `${Math.max(8, Math.min(left, innerWidth - r.width - 8))}px`;
+  w.panel.style.top = `${Math.max(8, Math.min(top, innerHeight - r.height - 8))}px`;
+}
+
+function closeWindow(number) {
+  const w = windows.get(number);
+  if (!w) return;
+  if (w.floating) {
+    w.panel.remove();
+    windows.delete(number);
+  } else {
+    w.panel.hidden = true;
+  }
+}
+
+/** A fresh window 1 for each run; the others of the last run go. */
+function resetWindows() {
+  for (const w of windows.values()) {
+    if (w.floating) w.panel.remove();
+    else w.canvas.remove();
+  }
+  windows.clear();
+  latest.clear();
+  windowPanel.hidden = true;
+  const canvas = newCanvas(1);
+  windowBody.append(canvas);
+  windows.set(1, { panel: windowPanel, title: windowTitle, canvas, size: [1, 1], floating: false });
+}
+
+// Frames come faster than the screen may show them: draw the newest of each window at each
+// refresh.
+const latest = new Map();
+let drawing = false;
+function drawFrames() {
+  drawing = false;
+  for (const [number, frame] of latest) {
+    const canvas = windows.get(number)?.canvas;
+    if (!canvas) continue;
+    if (canvas.width !== frame.width || canvas.height !== frame.height) {
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+    }
+    const pixels = new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
+    canvas.getContext('2d').putImageData(pixels, 0, 0);
+  }
+  latest.clear();
+}
+function showFrame({ pictures }) {
+  for (const picture of pictures) latest.set(picture.number, picture);
+  if (!drawing) {
+    drawing = true;
+    requestAnimationFrame(drawFrames);
+  }
+}
+
+function showWindow({ number = 1, owner = 0, width, height, title, input }) {
+  const w = windows.get(number) || newFloatingWindow(number, owner);
+  w.size = [width, height];
+  w.title.textContent = title || 'Терезе';
+  w.canvas.style.width = `${width}px`;
+  w.canvas.style.aspectRatio = `${width} / ${height}`;
+  if (number === 1) windowNote.hidden = input;
+  w.panel.hidden = false;
+  if (w.floating) place(w);
+  w.canvas.focus({ preventScroll: true });
+}
+
+function setWindowTitle(number, title) {
+  const w = windows.get(number);
+  if (w) w.title.textContent = title || 'Терезе';
 }
 
 function start() {
   if (running || !ready) return;
   running = true;
-  windowPanel.hidden = true;
   output.textContent = '';
   pending = [];
   shown = 0;
@@ -500,11 +812,14 @@ function start() {
   started = performance.now();
   let text = input.value;
   if (text && !text.endsWith('\n')) text += '\n';
-  newCanvas();
-  latest = null;
+  resetWindows();
   const buffer = newEventBuffer();
   events = buffer ? new Events(buffer) : null;
   dialogs = newDialogBuffer();
+  mediaOff();
+  stopSound();
+  const mediaBuffer = newMediaBuffer();
+  media = mediaBuffer ? new Media(mediaBuffer) : null;
   worker.postMessage({
     source: source.value,
     input: text,
@@ -513,6 +828,7 @@ function start() {
     scale: window.devicePixelRatio || 1,
     files: keptFiles(),
     dialogs,
+    media: mediaBuffer,
     facts: { ...battery, screenWidth: screen.width, screenHeight: screen.height },
   });
 }
@@ -537,6 +853,7 @@ function elapsed() {
 
 function finish(result) {
   flush();
+  mediaOff();
   running = false;
   runButton.disabled = false;
   stopButton.disabled = true;

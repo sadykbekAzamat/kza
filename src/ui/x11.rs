@@ -44,6 +44,15 @@ pub(super) enum Stream {
 }
 
 impl Stream {
+    /// The socket, for `poll`.
+    fn fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        match self {
+            Stream::Unix(s) => s.as_raw_fd(),
+            Stream::Tcp(s) => s.as_raw_fd(),
+        }
+    }
+
     pub(super) fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
         match self {
             Stream::Unix(s) => s.set_nonblocking(on),
@@ -317,12 +326,14 @@ struct WmAtoms {
 impl Window {
     /// Opens a window of `width × height` points, or `None` if no X server takes it.
     /// `focus: false` (a test window) asks the window manager not to give it the keyboard.
+    /// `owner`: the X window it belongs to (`WM_TRANSIENT_FOR`: kept above it).
     pub fn open(
         width: f64,
         height: f64,
         title: &str,
         focus: bool,
         frameless: bool,
+        owner: Option<u32>,
     ) -> Option<Window> {
         let display = std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())?;
         let (stream, number, screen) = connect(&display)?;
@@ -414,6 +425,10 @@ impl Window {
         w.property(window, net_wm_name, utf8, 8, title.as_bytes());
         w.property(window, WM_CLASS, STRING, 8, b"kza\0KZA\0");
         w.property(window, wm_protocols, ATOM, 32, &wm_delete.to_le_bytes());
+        if let Some(owner) = owner {
+            // WM_TRANSIENT_FOR (a WINDOW): the owner's window, on its own connection.
+            w.property(window, 68, 33, 32, &owner.to_le_bytes());
+        }
         if !focus {
             // EWMH: a window whose user time is 0 is not focused when it appears.
             w.property(window, user_time, CARDINAL, 32, &0u32.to_le_bytes());
@@ -869,16 +884,24 @@ impl Window {
         self.visible && !self.lost
     }
 
-    /// Handles the server's events for `seconds`, or (`wait`) until some input has come.
-    /// Returns the input, in order; `Event::Resize` and `Event::Close` too.
+    /// The X window's id (an owned window names it in `WM_TRANSIENT_FOR`).
+    pub fn id(&self) -> u32 {
+        self.window
+    }
+
+    /// Handles the server's events for `seconds`, or (`wait`) until some input has come — at
+    /// most `seconds` (`f64::INFINITY`: no limit). Returns the input, in order;
+    /// `Event::Resize` and `Event::Close` too.
     pub fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
         let mut events = Vec::new();
-        let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
+        let limit = seconds.is_finite();
+        let end =
+            Instant::now() + Duration::from_secs_f64(if limit { seconds.max(0.0) } else { 0.0 });
         let mut got = false;
         loop {
-            let timeout = if wait && !got {
+            let timeout = if wait && !got && !limit {
                 None
-            } else if !wait {
+            } else if !wait || !got {
                 Some(end.saturating_duration_since(Instant::now()))
             } else {
                 Some(Duration::ZERO)
@@ -1052,6 +1075,78 @@ impl Window {
         };
         char::from_u32(unicode(sym)?).filter(|&c| c >= ' ' && c != '\u{7f}')
     }
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+type NFds = std::ffi::c_ulong;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+type NFds = std::ffi::c_uint;
+
+extern "C" {
+    fn poll(fds: *mut PollFd, n: NFds, timeout: i32) -> i32;
+}
+
+/// Handles the server's events for all the program's windows (0.10: several), each on its own
+/// connection: what has come on each, then `poll` on all of them. `wait`: until some input
+/// has come, at most `seconds` (`f64::INFINITY`: no limit); otherwise for `seconds`. The input
+/// with its window's number; `Event::Resize` and `Event::Close` too.
+pub fn pump(windows: &mut [(usize, &mut Window)], wait: bool, seconds: f64) -> Vec<(usize, Event)> {
+    if let [(n, w)] = windows {
+        let n = *n;
+        return w.pump(wait, seconds).into_iter().map(|e| (n, e)).collect();
+    }
+    let mut events = Vec::new();
+    let limit = seconds.is_finite();
+    let end = Instant::now() + Duration::from_secs_f64(if limit { seconds.max(0.0) } else { 0.0 });
+    let mut got = false;
+    loop {
+        let mut closed = false;
+        for (n, w) in windows.iter_mut() {
+            while let Some(m) = w.next(Some(Duration::ZERO)) {
+                let mut out = Vec::new();
+                if w.event(&m, &mut out) {
+                    got = true;
+                }
+                let close = out.contains(&Event::Close);
+                events.extend(out.into_iter().map(|e| (*n, e)));
+                if close {
+                    closed = true;
+                    break;
+                }
+            }
+            if w.lost && !events.contains(&(*n, Event::Close)) {
+                events.push((*n, Event::Close));
+                closed = true;
+            }
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if closed || (wait && got) || ((!wait || limit) && left.is_zero()) {
+            break;
+        }
+        let timeout = if wait && !limit {
+            -1
+        } else {
+            left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
+        };
+        let mut fds: Vec<PollFd> = windows
+            .iter()
+            .map(|(_, w)| PollFd {
+                fd: w.stream.fd(),
+                events: 1, // POLLIN
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: the array is as long as we say; the sockets stay open meanwhile.
+        unsafe { poll(fds.as_mut_ptr(), fds.len() as NFds, timeout) };
+    }
+    events
 }
 
 /// `Xft.dpi` in the X resources: the screen's scale (1 to 4).

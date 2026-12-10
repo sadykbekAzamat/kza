@@ -92,4 +92,4 @@ json_жаз("Жаңа JSON", тобы);
 
 ---
 
-[← 19-сабақ](19-qoldanba.md) · [Мазмұны →](README.md)
+[← 19-сабақ](19-qoldanba.md) · [21-сабақ →](21-terezeler.md)

@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::session::{Action, KEY_END, KEY_HOME, KEY_PAGE_DOWN, KEY_PAGE_UP};
@@ -252,7 +253,25 @@ struct State {
 }
 
 thread_local! {
-    static STATE: State = State::default();
+    /// Each window's state by its `HWND` (0.10: several windows).
+    static STATES: RefCell<Vec<(HWND, Rc<State>)>> = const { RefCell::new(Vec::new()) };
+    /// The state of the window being created: its messages come before its `HWND` is known.
+    static CREATING: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
+    /// The window class is registered once.
+    static REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The state of a window of this program.
+fn state_of(hwnd: HWND) -> Option<Rc<State>> {
+    STATES
+        .with(|states| {
+            states
+                .borrow()
+                .iter()
+                .find(|(h, _)| *h == hwnd)
+                .map(|(_, s)| s.clone())
+        })
+        .or_else(|| CREATING.with(|c| c.borrow().clone()))
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -349,7 +368,8 @@ unsafe fn blit(hwnd: HWND, dc: HANDLE, s: &State) {
 /// A frameless window (`терезе_жақтаусыз()`): no title bar or frame of its own, but the system
 /// still resizes it by its edges; maximized, it fills the monitor's work area.
 unsafe fn frameless_message(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-    let (frameless, scale) = STATE.with(|s| (s.frameless.get(), s.scale.get()));
+    let s = state_of(hwnd)?;
+    let (frameless, scale) = (s.frameless.get(), s.scale.get());
     if !frameless {
         return None;
     }
@@ -421,7 +441,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
     if let Some(result) = frameless_message(hwnd, msg, wp, lp) {
         return result;
     }
-    let handled = STATE.with(|s| {
+    let handled = state_of(hwnd).is_some_and(|s| {
+        let s = &*s;
         if !s.ready.get() {
             return false;
         }
@@ -539,6 +560,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPA
 
 pub struct Window {
     hwnd: HWND,
+    state: Rc<State>,
     /// The client area in points, and pixels per point.
     pub width: f64,
     pub height: f64,
@@ -546,14 +568,16 @@ pub struct Window {
 }
 
 impl Window {
-    /// Opens the window; `None` when it cannot. `focus`: come to the front (not test windows).
-    /// `frameless`: no title bar or frame of the system's (`терезе_жақтаусыз()`).
+    /// Opens a window; `None` when it cannot. `focus`: come to the front (not test windows).
+    /// `frameless`: no title bar or frame of the system's (`терезе_жақтаусыз()`). `owner`: the
+    /// window it belongs to (`терезе_аш(…, иесі)`): it stays above it and goes with it.
     pub fn open(
         width: f64,
         height: f64,
         title: &str,
         focus: bool,
         frameless: bool,
+        owner: Option<&Window>,
     ) -> Option<Window> {
         unsafe {
             let user = GetModuleHandleW(wide("user32.dll").as_ptr());
@@ -587,8 +611,11 @@ impl Window {
                 lpszClassName: class.as_ptr(),
                 hIconSm: std::ptr::null_mut(),
             };
-            if RegisterClassExW(&wc) == 0 {
-                return None;
+            if !REGISTERED.with(Cell::get) {
+                if RegisterClassExW(&wc) == 0 {
+                    return None;
+                }
+                REGISTERED.with(|r| r.set(true));
             }
             let title = wide(&title.replace('\0', ""));
             let style = if frameless {
@@ -596,7 +623,9 @@ impl Window {
             } else {
                 WS_OVERLAPPEDWINDOW
             };
-            STATE.with(|s| s.frameless.set(frameless));
+            let state = Rc::new(State::default());
+            state.frameless.set(frameless);
+            CREATING.with(|c| *c.borrow_mut() = Some(state.clone()));
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -606,14 +635,16 @@ impl Window {
                 CW_USEDEFAULT,
                 100,
                 100,
-                std::ptr::null_mut(),
+                owner.map_or(std::ptr::null_mut(), |o| o.hwnd),
                 std::ptr::null_mut(),
                 instance,
                 std::ptr::null_mut(),
             );
+            CREATING.with(|c| *c.borrow_mut() = None);
             if hwnd.is_null() {
                 return None;
             }
+            STATES.with(|states| states.borrow_mut().push((hwnd, state.clone())));
             let dpi_for_window = lookup(b"GetDpiForWindow\0");
             let scale = if dpi_for_window.is_null() {
                 1.0
@@ -632,7 +663,7 @@ impl Window {
             if !frameless {
                 AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, 0, 0);
             }
-            STATE.with(|s| s.scale.set(scale));
+            state.scale.set(scale);
             if frameless {
                 // The system's shadow and rounded corners (Windows 11) without its frame.
                 let extend = dwm(b"DwmExtendFrameIntoClientArea\0");
@@ -660,17 +691,16 @@ impl Window {
                 r.bottom - r.top,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
-            STATE.with(|s| {
-                measure(hwnd, s);
-                s.ready.set(true);
-            });
+            measure(hwnd, &state);
+            state.ready.set(true);
             ShowWindow(hwnd, if focus { SW_SHOW } else { SW_SHOWNOACTIVATE });
             if focus {
                 SetForegroundWindow(hwnd);
             }
-            let (width, height) = STATE.with(|s| (s.width.get(), s.height.get()));
+            let (width, height) = (state.width.get(), state.height.get());
             Some(Window {
                 hwnd,
+                state,
                 width,
                 height,
                 scale,
@@ -680,11 +710,11 @@ impl Window {
 
     /// Puts `width × height` pixels (`0xFFRRGGBB`) on the screen.
     pub fn present(&self, pixels: *const u32, width: usize, height: usize) {
-        STATE.with(|s| s.shown.set((pixels as usize, width, height)));
+        self.state.shown.set((pixels as usize, width, height));
         unsafe {
             let dc = GetDC(self.hwnd);
             if !dc.is_null() {
-                STATE.with(|s| blit(self.hwnd, dc, s));
+                blit(self.hwnd, dc, &self.state);
                 ReleaseDC(self.hwnd, dc);
             }
         }
@@ -742,56 +772,80 @@ impl Window {
         unsafe { IsWindowVisible(self.hwnd) != 0 }
     }
 
-    /// Handles the window's messages for `seconds`, or (`wait`) until some input has come.
-    /// Returns the input, in order; `Event::Resize` and `Event::Close` too.
-    pub fn pump(&mut self, wait: bool, seconds: f64) -> Vec<Event> {
-        let end = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
-        STATE.with(|s| s.input.set(false));
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            loop {
-                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                let (input, closed) =
-                    STATE.with(|s| (s.input.get(), s.events.borrow().contains(&Event::Close)));
-                if closed {
+    /// The size the window procedure last saw.
+    fn update(&mut self) {
+        self.width = self.state.width.get();
+        self.height = self.state.height.get();
+        self.scale = self.state.scale.get();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let hwnd = self.hwnd;
+        STATES.with(|states| states.borrow_mut().retain(|(h, _)| *h != hwnd));
+    }
+}
+
+/// Handles the thread's messages — every window's — for `seconds`, or (`wait`) until some input
+/// has come to any window, at most `seconds` (`f64::INFINITY`: no limit). The input with its
+/// window's number, in order per window; `Event::Resize` and `Event::Close` too.
+pub fn pump(windows: &mut [(usize, &mut Window)], wait: bool, seconds: f64) -> Vec<(usize, Event)> {
+    let limit = seconds.is_finite();
+    let end = Instant::now() + Duration::from_secs_f64(if limit { seconds.max(0.0) } else { 0.0 });
+    for (_, w) in windows.iter() {
+        w.state.input.set(false);
+    }
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        loop {
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let input = windows.iter().any(|(_, w)| w.state.input.get());
+            let closed = windows
+                .iter()
+                .any(|(_, w)| w.state.events.borrow().contains(&Event::Close));
+            if closed {
+                break;
+            }
+            if wait {
+                if input {
                     break;
                 }
-                if wait {
-                    if input {
-                        break;
-                    }
-                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, INFINITE, QS_ALLINPUT);
-                } else {
+                let timeout = if limit {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         break;
                     }
-                    MsgWaitForMultipleObjects(
-                        0,
-                        std::ptr::null(),
-                        0,
-                        left.as_millis() as DWORD,
-                        QS_ALLINPUT,
-                    );
+                    // Rounded up: a millisecond short would wake once more for nothing.
+                    left.as_micros().div_ceil(1000) as DWORD
+                } else {
+                    INFINITE
+                };
+                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, timeout, QS_ALLINPUT);
+            } else {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
                 }
+                MsgWaitForMultipleObjects(
+                    0,
+                    std::ptr::null(),
+                    0,
+                    left.as_millis() as DWORD,
+                    QS_ALLINPUT,
+                );
             }
         }
-        let (events, width, height, scale) = STATE.with(|s| {
-            (
-                s.events.take(),
-                s.width.get(),
-                s.height.get(),
-                s.scale.get(),
-            )
-        });
-        self.width = width;
-        self.height = height;
-        self.scale = scale;
-        events
     }
+    let mut events = Vec::new();
+    for (n, w) in windows.iter_mut() {
+        events.extend(w.state.events.take().into_iter().map(|e| (*n, e)));
+        w.update();
+    }
+    events
 }
 
 #[repr(C)]

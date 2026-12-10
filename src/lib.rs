@@ -20,6 +20,7 @@ pub mod ir;
 pub mod json;
 pub mod lexer;
 pub mod lsp;
+pub mod media;
 pub mod modules;
 pub mod native;
 pub mod net;
