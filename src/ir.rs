@@ -715,7 +715,7 @@ impl Printer<'_> {
             }
             Type::Null => "бос".into(),
             Type::Builtin(b) => format!("<{}>", b.name()),
-            Type::Class(class) => format!("<сынып {}>", self.module.class(*class).name),
+            Type::Class(class) => format!("<класс {}>", self.module.class(*class).name),
             Type::Error => "<қате>".into(),
         }
     }
@@ -937,7 +937,7 @@ impl Printer<'_> {
             ExprKind::Var(var) => write!(s, "{}", self.var(*var)),
             ExprKind::Function(f) => write!(s, "{f}:{}", self.module.function(*f).name),
             ExprKind::Builtin(b) => write!(s, "<{}>", b.name()),
-            ExprKind::Class(c) => write!(s, "<сынып {}>", self.module.class(*c).name),
+            ExprKind::Class(c) => write!(s, "<класс {}>", self.module.class(*c).name),
             ExprKind::List(items) => write!(s, "[{}]:{}", self.exprs(items), self.ty(&expr.ty)),
             ExprKind::Dict(entries) => {
                 let entries: Vec<String> = entries

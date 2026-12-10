@@ -2,7 +2,7 @@
   "name": "kza-language",
   "displayName": "KZA Language",
   "description": "KZA — an open-source programming language with Kazakh syntax: highlighting, snippets, errors while typing, completion, go to definition and formatting",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "kz-beta",
   "author": "KZ Beta",
   "license": "MIT",

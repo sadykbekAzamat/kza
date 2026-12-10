@@ -32,18 +32,20 @@ pub enum TokenKind {
     Ident(String),
 
     // Keywords
-    Let,         // айнымалы
-    Const,       // тұрақты
-    Fn,          // функция
-    Return,      // қайтар
-    If,          // егер
-    Else,        // әйтпесе
-    While,       // әзірге
-    For,         // үшін
-    In,          // ішінде
-    Break,       // тоқта
-    Continue,    // жалғастыр
-    Class,       // сынып
+    Let,      // айнымалы
+    Const,    // тұрақты
+    Fn,       // функция
+    Return,   // қайтар
+    If,       // егер
+    Else,     // әйтпесе
+    While,    // әзірге
+    For,      // үшін
+    In,       // ішінде
+    Break,    // тоқта
+    Continue, // жалғастыр
+    /// `класс`, or `сынып`, the word before 0.10.1: the same keyword; the word as written, for
+    /// messages.
+    Class(&'static str),
     Constructor, // конструктор
     This,        // бұл
     New,         // жаңа
@@ -110,7 +112,8 @@ pub const KEYWORDS: &[(&str, &str)] = &[
     ("ішінде", "in"),
     ("тоқта", "break"),
     ("жалғастыр", "continue"),
-    ("сынып", "class"),
+    ("класс", "class"),
+    ("сынып", "class (the earlier word, the same as класс)"),
     ("конструктор", "constructor"),
     ("бұл", "this"),
     ("жаңа", "new"),
@@ -143,7 +146,9 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         "ішінде" => In,
         "тоқта" => Break,
         "жалғастыр" => Continue,
-        "сынып" => Class,
+        // 0.10.1: `класс`; `сынып`, the earlier word, means the same.
+        "класс" => Class("класс"),
+        "сынып" => Class("сынып"),
         "конструктор" => Constructor,
         "бұл" => This,
         "жаңа" => New,
@@ -183,7 +188,7 @@ impl fmt::Display for TokenKind {
             In => "ішінде",
             Break => "тоқта",
             Continue => "жалғастыр",
-            Class => "сынып",
+            Class(word) => word,
             Constructor => "конструктор",
             This => "бұл",
             New => "жаңа",

@@ -157,7 +157,8 @@ fn the_language_server_helps_while_typing() {
         .iter()
         .filter_map(|i| i.get("label").as_str())
         .collect();
-    for wanted in ["егер", "жаз", "кездейсоқ", "қос", "сан"] {
+    for wanted in ["егер", "класс", "сынып", "жаз", "кездейсоқ", "қос", "сан"]
+    {
         assert!(labels.contains(&wanted), "{wanted} not in {labels:?}");
     }
 
@@ -219,7 +220,7 @@ fn the_language_server_knows_modules() {
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     std::fs::write(
         dir.join("lib/esep.kza"),
-        "тұрақты ЕҢ_КӨП = 100;\nжеке функция тексер(х: бүтін): бүтін { қайтар х; }\nфункция қос(а: бүтін, б: бүтін): бүтін {\n    қайтар тексер(а + б);\n}\nсынып Санауыш { сан: бүтін; }\n",
+        "тұрақты ЕҢ_КӨП = 100;\nжеке функция тексер(х: бүтін): бүтін { қайтар х; }\nфункция қос(а: бүтін, б: бүтін): бүтін {\n    қайтар тексер(а + б);\n}\nкласс Санауыш { сан: бүтін; }\n",
     )
     .unwrap();
     let main = dir.join("main.kza");

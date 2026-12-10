@@ -450,7 +450,7 @@ impl Checker {
             Type::Null => "бос".into(),
             Type::Error => "белгісіз".into(),
             Type::Object(class) => self.module.classes[class.0].name.clone(),
-            Type::Class(_) => "сынып".into(),
+            Type::Class(_) => "класс".into(),
             Type::Builtin(_) => "кірістірілген функция".into(),
             Type::Function(ft) => {
                 let params: Vec<String> = ft.params.iter().map(|p| self.show(p)).collect();
@@ -764,7 +764,7 @@ impl Checker {
     fn resolve_parents(&mut self, decl: &ast::ClassDecl, id: ClassId, scope: &Scope) {
         for (name, span) in &decl.parents {
             let Some(BindingKind::Class(parent)) = scope.lookup(name).map(|b| b.kind) else {
-                let message = format!("белгісіз сынып не интерфейс '{name}'");
+                let message = format!("белгісіз класс не интерфейс '{name}'");
                 self.report(ErrorKind::Name, message, *span);
                 continue;
             };
@@ -775,13 +775,10 @@ impl Checker {
                 self.members[id.0].interfaces.push(parent);
                 self.module.classes[id.0].interfaces.push(parent);
             } else if self.members[id.0].parent.is_some() {
-                let message = format!("'{}' сыныбының тек бір ата сыныбы болады", decl.name);
+                let message = format!("'{}' класының тек бір ата класы болады", decl.name);
                 self.report(ErrorKind::Type, message, *span);
             } else if parent == id || self.is_subclass(parent, id) {
-                let message = format!(
-                    "'{}' сыныбы өзінен мұраланады (тұйық мұрагерлік)",
-                    decl.name
-                );
+                let message = format!("'{}' класы өзінен мұраланады (тұйық мұрагерлік)", decl.name);
                 self.report(ErrorKind::Type, message, *span);
             } else {
                 self.members[id.0].parent = Some(parent);
@@ -831,7 +828,7 @@ impl Checker {
     fn check_private(&mut self, owner: ClassId, name: &str, span: Span) {
         if self.members[owner.0].private.contains(name) && self.class_context() != Some(owner) {
             let message = format!(
-                "'{name}' — '{}' сыныбының жеке мүшесі: оны тек сол сыныптың ішінде қолдануға болады",
+                "'{name}' — '{}' класының жеке мүшесі: оны тек сол кластың ішінде қолдануға болады",
                 self.module.classes[owner.0].name
             );
             self.report(ErrorKind::Type, message, span);
@@ -894,7 +891,7 @@ impl Checker {
             if self.members[id.0].fields.contains_key(&field.name)
                 || self.members[id.0].methods.contains_key(&field.name)
             {
-                let message = format!("'{}' мүшесі ата сыныпта бар", field.name);
+                let message = format!("'{}' мүшесі ата класта бар", field.name);
                 self.report(ErrorKind::Name, message, field.span);
                 continue;
             }
@@ -921,13 +918,13 @@ impl Checker {
                 let parent_sig = self.sigs[inherited.0].clone();
                 if !self.same_signature(&sig, &parent_sig) {
                     let message = format!(
-                        "қайта анықталған '{}' әдісінің параметрлері мен қайтару түрі ата сыныптағыдай болуы керек",
+                        "қайта анықталған '{}' әдісінің параметрлері мен қайтару түрі ата кластағыдай болуы керек",
                         method.name
                     );
                     self.report(ErrorKind::Type, message, method.span);
                 }
             } else if self.members[id.0].fields.contains_key(&method.name) {
-                let message = format!("'{}' мүшесі ата сыныпта бар", method.name);
+                let message = format!("'{}' мүшесі ата класта бар", method.name);
                 self.report(ErrorKind::Name, message, method.span);
             }
             self.sigs[func.0] = sig;
@@ -971,7 +968,7 @@ impl Checker {
                 let ok = found.is_some_and(|f| self.same_signature(&self.sigs[f.0], &sig));
                 if !ok {
                     let message = format!(
-                        "'{}' сыныбында '{}' интерфейсінің '{name}' әдісі жоқ не оның түрі басқа",
+                        "'{}' класында '{}' интерфейсінің '{name}' әдісі жоқ не оның түрі басқа",
                         decl.name, self.module.classes[interface.0].name
                     );
                     self.report(ErrorKind::Type, message, decl.span);
@@ -1693,7 +1690,7 @@ impl Checker {
                     None if !args.is_empty() => {
                         self.check_all(args, scope);
                         let message = format!(
-                            "'{}' сыныбында конструктор жоқ, бірақ {} аргумент берілді",
+                            "'{}' класында конструктор жоқ, бірақ {} аргумент берілді",
                             self.module.classes[id.0].name,
                             args.len()
                         );
@@ -1706,7 +1703,7 @@ impl Checker {
             }
             Some(_) => {
                 self.check_all(args, scope);
-                self.fail(ErrorKind::Type, format!("'{class}' сынып емес"), span)
+                self.fail(ErrorKind::Type, format!("'{class}' класс емес"), span)
             }
             None => {
                 self.check_all(args, scope);
@@ -1714,7 +1711,7 @@ impl Checker {
                 let hint = did_you_mean(class, names.iter().map(String::as_str));
                 self.fail(
                     ErrorKind::Name,
-                    format!("белгісіз сынып '{class}'{hint}"),
+                    format!("белгісіз класс '{class}'{hint}"),
                     span,
                 )
             }
@@ -1769,7 +1766,7 @@ impl Checker {
                         let Some(field) = self.members[class.0].fields.get(name).copied() else {
                             self.check_expr(value, scope);
                             let message = format!(
-                                "'{}' сыныбында '{name}' өрісі жоқ",
+                                "'{}' класында '{name}' өрісі жоқ",
                                 self.module.classes[class.0].name
                             );
                             return self.fail(ErrorKind::Type, message, target.span);
@@ -2123,12 +2120,12 @@ impl Checker {
                 self.check_all(args, scope);
                 let hint = self.member_hint(class, name);
                 let message = format!(
-                    "'{}' сыныбында '{name}' әдісі жоқ{hint}",
+                    "'{}' класында '{name}' әдісі жоқ{hint}",
                     self.module.classes[class.0].name
                 );
                 self.fail(ErrorKind::Type, message, span)
             }
-            // `Сынып.әдіс(...)`: an `ортақ` method.
+            // `Класс.әдіс(...)`: an `ортақ` method.
             Type::Class(class) => match self.find_static(class, name, span) {
                 Some(func) => {
                     let sig = self.sigs[func.0].clone();
@@ -2139,7 +2136,7 @@ impl Checker {
                 None => {
                     self.check_all(args, scope);
                     let message = format!(
-                        "'{}' сыныбында '{name}' ортақ әдісі жоқ",
+                        "'{}' класында '{name}' ортақ әдісі жоқ",
                         self.module.classes[class.0].name
                     );
                     self.fail(ErrorKind::Type, message, span)
@@ -2294,12 +2291,12 @@ impl Checker {
                 }
                 let hint = self.member_hint(class, name);
                 let message = format!(
-                    "'{}' сыныбында '{name}' мүшесі жоқ{hint}",
+                    "'{}' класында '{name}' мүшесі жоқ{hint}",
                     self.module.classes[class.0].name
                 );
                 self.fail(ErrorKind::Type, message, span)
             }
-            // `Сынып.әдіс` of an `ортақ` method: a function value.
+            // `Класс.әдіс` of an `ортақ` method: a function value.
             Type::Class(class) => match self.find_static(class, name, span) {
                 Some(func) => {
                     let ty = Type::Function(self.sigs[func.0].fn_type());
@@ -2307,7 +2304,7 @@ impl Checker {
                 }
                 None => {
                     let message = format!(
-                        "'{}' сыныбында '{name}' ортақ әдісі жоқ",
+                        "'{}' класында '{name}' ортақ әдісі жоқ",
                         self.module.classes[class.0].name
                     );
                     self.fail(ErrorKind::Type, message, span)
@@ -2368,7 +2365,7 @@ impl Checker {
         let parent = class.and_then(|c| self.members[c.0].parent);
         let (Some(class), Some(parent), Some(this)) = (class, parent, scope.lookup(THIS)) else {
             self.check_all(args, scope);
-            return self.fail(ErrorKind::Type, "бұл сыныпта ата сынып жоқ", span);
+            return self.fail(ErrorKind::Type, "бұл класта ата класс жоқ", span);
         };
         let in_constructor = self
             .fn_stack
@@ -2390,7 +2387,7 @@ impl Checker {
             self.check_all(args, scope);
             let what = method.unwrap_or("конструктор");
             let message = format!(
-                "'{}' сыныбында '{what}' жоқ",
+                "'{}' класында '{what}' жоқ",
                 self.module.classes[parent.0].name
             );
             return self.fail(ErrorKind::Type, message, span);

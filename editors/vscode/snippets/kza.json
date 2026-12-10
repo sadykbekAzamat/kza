@@ -23,10 +23,10 @@
     ],
     "description": "Функция / function"
   },
-  "Сынып (class)": {
-    "prefix": ["сынып", "class"],
+  "Класс (class)": {
+    "prefix": ["класс", "class", "сынып"],
     "body": [
-      "сынып ${1:Атауы} {",
+      "класс ${1:Атауы} {",
       "\t${2:өріс}: ${3:мәтін};",
       "",
       "\tконструктор(${2}: ${3}) {",
@@ -36,7 +36,7 @@
       "\t$0",
       "}"
     ],
-    "description": "Сынып конструкторымен / class with a constructor"
+    "description": "Класс конструкторымен / class with a constructor"
   },
   "Конструктор (constructor)": {
     "prefix": ["конструктор", "ctor"],
@@ -54,7 +54,7 @@
       "\t$0",
       "}"
     ],
-    "description": "Сынып әдісі / class method"
+    "description": "Класс әдісі / class method"
   },
   "Егер (if)": {
     "prefix": ["егер", "if"],
@@ -119,17 +119,17 @@
     "body": ["айнымалы ${1:атауы}: сөздік<${2:мәтін}, ${3:бүтін}> = {${4}};"],
     "description": "Сөздік айнымалысы / a dictionary variable"
   },
-  "Мұрагер сынып (subclass)": {
+  "Мұрагер класс (subclass)": {
     "prefix": ["мұрагер", "extends"],
     "body": [
-      "сынып ${1:Ит}: ${2:Жануар} {",
+      "класс ${1:Ит}: ${2:Жануар} {",
       "\tконструктор(${3:аты}: ${4:мәтін}) {",
       "\t\tнегіз(${3:аты});",
       "\t}",
       "\t$0",
       "}"
     ],
-    "description": "Ата сыныптан мұраланатын сынып / a class with a parent class"
+    "description": "Ата кластан мұраланатын класс / a class with a parent class"
   },
   "Интерфейс (interface)": {
     "prefix": ["интерфейс", "interface"],

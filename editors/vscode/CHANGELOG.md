@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1
+
+- KZA 0.10.1: `класс` is highlighted as the word for a class (`класс Ит: Жануар`), and so is the
+  earlier `сынып`; the snippet `класс` / `class` (also `сынып`) writes `класс`
+
 ## 0.10.0
 
 - KZA 0.10, timers and several windows: highlighting for `терезе_аш`, `терезені_таңда`,

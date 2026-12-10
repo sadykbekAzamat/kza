@@ -626,7 +626,7 @@ impl Value {
             Value::List(_) => "тізім".into(),
             Value::Dict(_) => "сөздік".into(),
             Value::Function(_) | Value::Builtin(_) => "функция".into(),
-            Value::Class(_) => "сынып".into(),
+            Value::Class(_) => "класс".into(),
             Value::Instance(inst) => inst.class.decl.name.clone(),
         }
     }
@@ -801,7 +801,7 @@ fn write_value(
         }
         Value::Function(func) => write!(f, "<функция {}>", func.decl.name),
         Value::Builtin(b) => write!(f, "<кірістірілген функция {}>", b.name()),
-        Value::Class(class) => write!(f, "<сынып {}>", class.decl.name),
+        Value::Class(class) => write!(f, "<класс {}>", class.decl.name),
         Value::Instance(inst) => write!(f, "<{} нысаны>", inst.class.decl.name),
     }
 }

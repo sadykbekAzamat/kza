@@ -118,7 +118,7 @@ proto = "=http,https"
 proto-redir = "=http,https"
 max-time = 30.000
 max-filesize = 104857600
-user-agent = "KZA/0.10.0"
+user-agent = "KZA/0.10.1"
 url = "https://api.example.kz/rates?from=KZT"
 request = "PUT"                                  # only when curl would not choose it
 header = "Content-Type: application/json"

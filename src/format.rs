@@ -162,6 +162,14 @@ mod tests {
         assert_eq!(format(want), want);
     }
 
+    /// The word for a class is kept as written: `сынып` (before 0.10.1) stays `сынып`.
+    #[test]
+    fn the_words_are_kept() {
+        let messy = "сынып А {\nх: бүтін;\n}\nкласс Б: А {\n}\n";
+        let want = "сынып А {\n    х: бүтін;\n}\nкласс Б: А {\n}\n";
+        assert_eq!(format(messy), want);
+    }
+
     #[test]
     fn chains_of_calls_go_one_step_deeper() {
         let messy = "тұрақты м = жаңа Мәзір()\n.қос(\"А\", функция() {\nжаз(1);\n})\n  .бөлгіш();\nжаз(м);\n";

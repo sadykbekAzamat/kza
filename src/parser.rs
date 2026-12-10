@@ -70,7 +70,7 @@ impl Parser {
         &self.private
     }
 
-    /// The next token is the word `word`, before `функция`, `сынып`, `интерфейс`,
+    /// The next token is the word `word`, before `функция`, `класс`, `интерфейс`,
     /// `айнымалы` or `тұрақты` (`жеке` is not a reserved word).
     fn before_declaration(&self, word: &str) -> bool {
         matches!(&self.peek().kind, TokenKind::Ident(w) if w == word)
@@ -78,7 +78,7 @@ impl Parser {
                 self.tokens.get(self.pos + 1).map(|t| &t.kind),
                 Some(
                     TokenKind::Fn
-                        | TokenKind::Class
+                        | TokenKind::Class(_)
                         | TokenKind::Interface
                         | TokenKind::Let
                         | TokenKind::Const
@@ -249,7 +249,7 @@ impl Parser {
         let span = self.peek().span;
         if self.before_declaration("жеке") {
             return Err(KzaError::syntax(
-                "'жеке' файлдың жоғарғы деңгейінде (не сынып мүшесінің алдында) ғана жазылады",
+                "'жеке' файлдың жоғарғы деңгейінде (не класс мүшесінің алдында) ғана жазылады",
                 span,
             ));
         }
@@ -267,7 +267,7 @@ impl Parser {
                 let (name, name_span) = self.identifier("функция атауы")?;
                 StmtKind::Function(Rc::new(self.function_rest(name, name_span)?))
             }
-            T::Class => return self.class_decl(false),
+            T::Class(_) => return self.class_decl(false),
             T::Interface => return self.class_decl(true),
             T::Return => {
                 self.advance();
@@ -460,19 +460,19 @@ impl Parser {
         Ok((params, ret))
     }
 
-    /// `сынып Атауы: Ата, Интерфейс { ... }` or `интерфейс Атауы { әдіс(...): түр; ... }`.
+    /// `класс Атауы: Ата, Интерфейс { ... }` or `интерфейс Атауы { әдіс(...): түр; ... }`.
     fn class_decl(&mut self, is_interface: bool) -> Result<Stmt> {
         let keyword = self.advance();
         let what = if is_interface {
             "интерфейс атауы"
         } else {
-            "сынып атауы"
+            "класс атауы"
         };
         let (name, _) = self.identifier(what)?;
         let mut parents = Vec::new();
         if self.eat(&TokenKind::Colon) {
             loop {
-                parents.push(self.dotted("ата сынып не интерфейс атауы")?);
+                parents.push(self.dotted("ата класс не интерфейс атауы")?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -498,7 +498,7 @@ impl Parser {
                 }
                 if constructor.is_some() {
                     return Err(KzaError::syntax(
-                        "сыныпта тек бір конструктор болуы мүмкін",
+                        "класта тек бір конструктор болуы мүмкін",
                         member_span,
                     ));
                 }
@@ -548,7 +548,7 @@ impl Parser {
                 || methods.iter().chain(&statics).any(|m| m.name == member);
             if taken {
                 return Err(KzaError::syntax(
-                    format!("'{member}' мүшесі '{name}' сыныбында қайталанады"),
+                    format!("'{member}' мүшесі '{name}' класында қайталанады"),
                     span,
                 ));
             }
@@ -883,7 +883,7 @@ impl Parser {
             T::Super => {
                 if self.class_depth == 0 {
                     return Err(KzaError::syntax(
-                        "'негіз' тек сынып ішінде қолданылады",
+                        "'негіз' тек класс ішінде қолданылады",
                         token.span,
                     ));
                 }
@@ -892,7 +892,7 @@ impl Parser {
             T::This => {
                 if self.class_depth == 0 {
                     return Err(KzaError::syntax(
-                        "'бұл' тек сынып ішінде қолданылады",
+                        "'бұл' тек класс ішінде қолданылады",
                         token.span,
                     ));
                 }
@@ -941,7 +941,7 @@ impl Parser {
             }
             T::New => {
                 self.advance();
-                let (class, _) = self.dotted("сынып атауы")?;
+                let (class, _) = self.dotted("класс атауы")?;
                 self.expect(&T::LParen, "'('")?;
                 let args = self.arguments(&T::RParen, "')'")?;
                 return Ok(Expr {

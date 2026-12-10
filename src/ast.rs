@@ -244,7 +244,7 @@ pub enum ExprKind {
         object: Box<Expr>,
         index: Box<Expr>,
     },
-    /// `жаңа Сынып(args)`
+    /// `жаңа Класс(args)`
     New {
         class: String,
         args: Vec<Expr>,

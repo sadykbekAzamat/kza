@@ -30,9 +30,12 @@ Identifiers are case-sensitive.
 
 ```text
 айнымалы  тұрақты  функция  қайтар  егер  әйтпесе  әзірге  үшін  ішінде
-тоқта  жалғастыр  сынып  конструктор  бұл  жаңа  ақиқат  жалған  бос
+тоқта  жалғастыр  класс  конструктор  бұл  жаңа  ақиқат  жалған  бос
 және  немесе  емес  байқа  ұста  лақтыр  жүкте  интерфейс  негіз
 ```
+
+`сынып`, the word for `класс` before 0.10.1, is a keyword too and means the same: programs
+written with it work unchanged (`kzrunb fmt` keeps the word that is written).
 
 `жеке` and `ортақ` are words with a meaning only before a member of a class (see Classes);
 elsewhere they are ordinary names.
@@ -159,7 +162,7 @@ shadow outer names.
 ### Classes
 
 ```kza
-сынып Шот {
+класс Шот {
     иесі: мәтін;                 // field with the type's default value
     қалдық: бөлшек = 0.0;        // field with an initial value
 
@@ -180,7 +183,7 @@ shadow outer names.
 - Field initial values are evaluated for each new object, before the constructor runs, in
   the order the fields are declared. Until its initial value is set, a field has its type's
   default value: an initializer that reads a field declared after it gets that default.
-- A class has at most one constructor. Without a constructor, `жаңа Сынып()` takes no
+- A class has at most one constructor. Without a constructor, `жаңа Класс()` takes no
   arguments.
 - Inside methods and the constructor, `бұл` refers to the current object.
 - Objects are passed by reference. `==` on objects compares identity.
@@ -192,7 +195,7 @@ shadow outer names.
     дыбыс(): мәтін;                       // a method without a body
 }
 
-сынып Жануар: Дыбысты {                   // implements an interface
+класс Жануар: Дыбысты {                   // implements an interface
     аты: мәтін;
     жеке жасы: бүтін = 1;                 // private: only inside Жануар
     конструктор(аты: мәтін) { бұл.аты = аты; }
@@ -202,17 +205,17 @@ shadow outer names.
     }
 }
 
-сынып Ит: Жануар {                        // inherits from Жануар
+класс Ит: Жануар {                        // inherits from Жануар
     дыбыс(): мәтін { қайтар "Ау-ау"; }   // overrides
 }
 
-сынып Күшік: Ит {
+класс Күшік: Ит {
     конструктор(аты: мәтін) { негіз(аты + " (кіші)"); }   // the parent's constructor
     дыбыс(): мәтін { қайтар негіз.дыбыс() + "!"; }        // the parent's method
 }
 ```
 
-- `сынып Атауы: Ата, Интерфейс1, ...`: at most one parent class, any number of interfaces.
+- `класс Атауы: Ата, Интерфейс1, ...`: at most one parent class, any number of interfaces.
   A class has every field and method of its parent; it may not declare a field again, and a
   method it declares again (overrides) must have the same parameter and return types.
 - Methods are virtual: a call runs the method of the object's class when the program runs.
@@ -226,8 +229,8 @@ shadow outer names.
   calls the parent's constructor; `негіз.әдіс(...)` calls the parent's version of a method.
 - `интерфейс` declares method signatures only. A class that names it must have all of
   them, with the same types. An interface is a type; objects of it cannot be created.
-- `ортақ` methods belong to the class: called as `Сынып.әдіс(...)`, without `бұл`; they are
-  inherited, and `Сынып.әдіс` without `(...)` is a function value.
+- `ортақ` methods belong to the class: called as `Класс.әдіс(...)`, without `бұл`; they are
+  inherited, and `Класс.әдіс` without `(...)` is a function value.
 - `жеке` members can be used only inside the class that declares them (not in subclasses).
 
 ## 5. Statements

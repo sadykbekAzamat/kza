@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1 — 2026-12-10
+
+- **`класс`** is the word for a class now: `класс Адам { … }`, `класс Ит: Жануар`. `сынып`, the
+  word before, still works and means the same — programs written with it need no change, both
+  may be used in one program, and `kzrunb fmt` keeps the word that is written. Messages say
+  `класс` (`белгісіз класс 'А'`, `'А' класында 'х' өрісі жоқ`), and so do `түрі(...)` of a
+  class (`класс`) and a class printed (`<класс Адам>`); a message about a word in the wrong
+  place names it as written. The examples, the tutorial, the libraries and the documents use
+  `класс`.
+
 ## 0.10.0 — 2026-12-10
 
 Timers, several windows, the camera and the microphone: a KZA application ticks by itself,

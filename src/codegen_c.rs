@@ -2383,7 +2383,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
             Type::List(_) => "тізім",
             Type::Dict(..) => "сөздік",
             Type::Builtin(_) => "функция",
-            Type::Class(_) => "сынып",
+            Type::Class(_) => "класс",
             // An object's class is decided when the program runs (a subclass, or `бос`).
             Type::Object(_) => {
                 let value = self.expr(arg)?;
@@ -2552,7 +2552,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 str_literal(&format!("<кірістірілген функция {}>", builtin.name()))
             }
             Type::Class(class) => {
-                str_literal(&format!("<сынып {}>", self.module.class(*class).name))
+                str_literal(&format!("<класс {}>", self.module.class(*class).name))
             }
             _ => unreachable!("only built-in functions and classes"),
         }
@@ -2568,7 +2568,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
         ));
     }
 
-    /// `жаңа Сынып(args)`: the arguments, a new object, its field initializers (not counted
+    /// `жаңа Класс(args)`: the arguments, a new object, its field initializers (not counted
     /// in the call depth), then the constructor.
     fn new_object(&mut self, class: ClassId, args: &[Expr], span: Span) -> Result<String> {
         let module = self.module;
@@ -2655,7 +2655,7 @@ static bool kza_eq_{name}(kza_list *a, kza_list *b) {{
                 if !self.frame_visible(*frame) && groups.len() > 1 {
                     return Err(KzaError::new(
                         ErrorKind::Unsupported,
-                        "Компиляция шектеуі: функция ішінде жарияланған мұрагер сыныптың әдісін осы жерден шақыру",
+                        "Компиляция шектеуі: функция ішінде жарияланған мұрагер кластың әдісін осы жерден шақыру",
                         span,
                     ));
                 }

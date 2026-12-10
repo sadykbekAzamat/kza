@@ -12,7 +12,7 @@
 </div>
 
 ```kza
-сынып Адам {
+класс Адам {
     атау: мәтін;
     жас: бүтін;
 
@@ -68,7 +68,7 @@ irm https://raw.githubusercontent.com/sadykbekAzamat/kza/main/install.ps1 | iex
 
 The scripts download `kzrunb` for your system from the latest
 [release](https://github.com/sadykbekAzamat/kza/releases), check its SHA-256, put it in
-`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.10.0` for a particular release,
+`~/.kza/bin` and add that to your `PATH`. Set `KZA_VERSION=v0.10.1` for a particular release,
 `KZA_INSTALL_DIR` for another directory, `KZA_NO_MODIFY_PATH=1` to leave `PATH` alone. Or
 download an archive from the releases page yourself: it holds just `kzrunb` (`kzrunb.exe`).
 
@@ -362,7 +362,7 @@ file. To install from source:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension kza-language-0.10.0.vsix
+code --install-extension kza-language-0.10.1.vsix
 ```
 
 **Other editors:** `kzrunb lsp` is a language server (Language Server Protocol over
@@ -435,7 +435,7 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 
 | KZA           | English     | KZA          | English     |
 |---------------|-------------|--------------|-------------|
-| `айнымалы`    | let / var   | `сынып`      | class       |
+| `айнымалы`    | let / var   | `класс`      | class       |
 | `тұрақты`     | const       | `конструктор`| constructor |
 | `функция`     | function (also as a value: `функция(х: бүтін) { … }`) | `бұл` | this |
 | `қайтар`      | return      | `жаңа`       | new         |
@@ -449,6 +449,8 @@ More programs are in [`examples/`](examples). The full reference is in [`docs/SP
 | `ұста`        | catch       | `лақтыр`     | throw       |
 | `жүкте`       | load a file (`жүкте "көмекші.kza";`; `… ретінде м;` as a module, 0.9) | `интерфейс` | interface |
 | `негіз`       | base (parent class) | `жеке` / `ортақ` | private / static (before a class member) |
+
+Before 0.10.1 a class was `сынып`; that word still works and means the same as `класс`.
 
 ### Types
 
@@ -559,7 +561,7 @@ The compiler is written in Rust with no external dependencies.
 
 **Phase 2 — Object-oriented programming**
 - [x] Classes, fields, methods, constructors
-- [x] Inheritance and polymorphism (`сынып Ит: Жануар`, `негіз`)
+- [x] Inheritance and polymorphism (`класс Ит: Жануар`, `негіз`)
 - [x] Encapsulation (`жеке` members)
 - [x] Interfaces (`интерфейс`), static methods (`ортақ`)
 - [x] Typed lists (`тізім<бүтін>`) and function types (`функция(бүтін): бүтін`)

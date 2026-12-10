@@ -502,13 +502,13 @@ impl<'a> Interpreter<'a> {
                     Some(Value::Class(c)) => c,
                     Some(_) => {
                         return Err(KzaError::type_error(
-                            format!("'{class}' сынып емес"),
+                            format!("'{class}' класс емес"),
                             expr.span,
                         ))
                     }
                     None => {
                         return Err(KzaError::runtime(
-                            format!("белгісіз сынып '{class}'"),
+                            format!("белгісіз класс '{class}'"),
                             expr.span,
                         ))
                     }
@@ -618,7 +618,7 @@ impl<'a> Interpreter<'a> {
                 };
                 let Some((field_ty, _)) = inst.class.field_type(name) else {
                     return Err(KzaError::runtime(
-                        format!("'{}' сыныбында '{name}' өрісі жоқ", inst.class.decl.name),
+                        format!("'{}' класында '{name}' өрісі жоқ", inst.class.decl.name),
                         target.span,
                     ));
                 };
@@ -763,7 +763,7 @@ impl<'a> Interpreter<'a> {
                 match field {
                     Some(value) => self.call_value(value, args, span),
                     None => Err(KzaError::runtime(
-                        format!("'{}' сыныбында '{name}' әдісі жоқ", inst.class.decl.name),
+                        format!("'{}' класында '{name}' әдісі жоқ", inst.class.decl.name),
                         span,
                     )),
                 }
@@ -799,7 +799,7 @@ impl<'a> Interpreter<'a> {
                     self.call_function(&method, args, span)
                 }
                 None => Err(KzaError::runtime(
-                    format!("'{}' сыныбында '{name}' ортақ әдісі жоқ", class.decl.name),
+                    format!("'{}' класында '{name}' ортақ әдісі жоқ", class.decl.name),
                     span,
                 )),
             },
@@ -863,7 +863,7 @@ impl<'a> Interpreter<'a> {
             None if !args.is_empty() => {
                 return Err(KzaError::runtime(
                     format!(
-                        "'{}' сыныбында конструктор жоқ, бірақ {} аргумент берілді",
+                        "'{}' класында конструктор жоқ, бірақ {} аргумент берілді",
                         class.decl.name,
                         args.len()
                     ),
@@ -885,7 +885,7 @@ impl<'a> Interpreter<'a> {
         span: Span,
     ) -> Result<Value> {
         let Some(Value::Class(parent)) = lookup(env, SUPER) else {
-            return Err(KzaError::type_error("бұл сыныпта ата сынып жоқ", span));
+            return Err(KzaError::type_error("бұл класта ата класс жоқ", span));
         };
         let Some(Value::Instance(this)) = lookup(env, THIS) else {
             return Err(KzaError::type_error(
@@ -900,7 +900,7 @@ impl<'a> Interpreter<'a> {
         let Some((decl, owner)) = found else {
             let what = method.unwrap_or("конструктор");
             return Err(KzaError::runtime(
-                format!("'{}' сыныбында '{what}' жоқ", parent.decl.name),
+                format!("'{}' класында '{what}' жоқ", parent.decl.name),
                 span,
             ));
         };
@@ -1809,7 +1809,7 @@ fn get_member(object: &Value, name: &str, span: Span) -> Result<Value> {
         })));
     }
     Err(KzaError::runtime(
-        format!("'{}' сыныбында '{name}' мүшесі жоқ", inst.class.decl.name),
+        format!("'{}' класында '{name}' мүшесі жоқ", inst.class.decl.name),
         span,
     ))
 }

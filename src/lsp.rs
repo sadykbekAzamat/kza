@@ -732,7 +732,7 @@ fn class_members(class: &Rc<ClassDecl>, out: &mut Vec<Declaration>) {
     let keyword = if class.is_interface {
         "интерфейс"
     } else {
-        "сынып"
+        "класс"
     };
     let parents: Vec<&str> = class.parents.iter().map(|(p, _)| p.as_str()).collect();
     let detail = if parents.is_empty() {

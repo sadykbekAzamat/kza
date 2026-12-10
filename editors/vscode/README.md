@@ -4,7 +4,7 @@ Syntax highlighting and snippets for **[KZA](https://github.com/sadykbekAzamat/k
 open-source programming language with Kazakh syntax.
 
 ```kza
-сынып Адам {
+класс Адам {
     атау: мәтін;
     жас: бүтін;
 
@@ -39,7 +39,7 @@ open-source programming language with Kazakh syntax.
   too), strings,
   numbers, comments and operators
 - Highlighting of ` ```kza ` code blocks in Markdown files
-- Snippets in Kazakh and English (type `сынып` or `class`, `функция` or `fn`, …)
+- Snippets in Kazakh and English (type `класс` or `class`, `функция` or `fn`, …)
 - Comment toggling (`Cmd+/` / `Ctrl+/`), bracket matching, auto-closing quotes and brackets,
   automatic indentation
 - A file icon for `.kza` files
@@ -52,7 +52,7 @@ open-source programming language with Kazakh syntax.
 | `тұрақты`       | `const`        | constant                     |
 | `тізім`         | `list`         | typed list variable          |
 | `функция`       | `fn`           | function                     |
-| `сынып`         | `class`        | class with a constructor     |
+| `класс`         | `class`        | class with a constructor     |
 | `конструктор`   | `ctor`         | constructor                  |
 | `әдіс`          | `method`       | method                       |
 | `егер`          | `if`           | `егер` block                 |

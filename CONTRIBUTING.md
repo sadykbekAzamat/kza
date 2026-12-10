@@ -129,12 +129,12 @@ does it on Linux under Xvfb).
 1. Set the new `version` in `Cargo.toml` and `playground/Cargo.toml` (run `cargo build` in
    both to update the `Cargo.lock` files), and add the changes to `CHANGELOG.md`.
 2. Commit, wait for CI to pass, then tag the commit with the same version and push the tag:
-   `git tag v0.10.0 && git push origin v0.10.0`.
+   `git tag v0.10.1 && git push origin v0.10.1`.
 3. `.github/workflows/release.yml` builds `kzrunb` for Windows, Linux and macOS (x64 and
    ARM64), checks that the tag matches `Cargo.toml`, and publishes a release with the
    archives and `SHA256SUMS`. `install.sh` and `install.ps1` install from the latest release.
 4. Homebrew: in the [tap](https://github.com/sadykbekAzamat/homebrew-kza), run
-   `./update.sh 0.10.0`, then commit and push the formula.
+   `./update.sh 0.10.1`, then commit and push the formula.
 
 Running the workflow by hand (Actions → Release → Run workflow) builds the archives without
 publishing anything. The `install` job of CI tests both install scripts on every push.

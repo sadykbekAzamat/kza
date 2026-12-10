@@ -33,7 +33,7 @@ main f0 main() {
 /// Field initial values, methods and `бұл` as the first parameter.
 #[test]
 fn classes_become_functions_with_this() {
-    let source = r#"сынып Нүкте {
+    let source = r#"класс Нүкте {
     x: бүтін = 0;
     жылжыт(dx: бүтін) { бұл.x += dx; }
 }
@@ -142,7 +142,7 @@ fn equality_needs_compatible_types() {
     let errors = [
         "жаз(1 == \"а\");",
         "жаз([1] == [1.0]);",
-        "сынып А { } сынып Б { } жаз(жаңа А() == жаңа Б());",
+        "класс А { } класс Б { } жаз(жаңа А() == жаңа Б());",
         "жаз(жаз == ұзындық);",
     ];
     for source in errors {
@@ -153,7 +153,7 @@ fn equality_needs_compatible_types() {
     }
     let fine = [
         "жаз(1 == 1.0);",
-        "сынып А { } тұрақты а: А = бос; жаз(а == бос, бос == бос);",
+        "класс А { } тұрақты а: А = бос; жаз(а == бос, бос == бос);",
         "жаз([[1]] == [[1]], жаз == жаз);",
     ];
     for source in fine {
