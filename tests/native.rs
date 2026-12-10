@@ -37,12 +37,11 @@ fn outcome_with_input(command: &mut Command, input: &str) -> Outcome {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start process");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    // A program that does not read its input may end before it is all written: that is how
+    // it behaves, not a failure (a broken pipe, sometimes, on a fast machine).
+    if let Err(error) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     let output = child.wait_with_output().expect("wait for process");
     Outcome {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -178,6 +177,13 @@ fn examples() {
 }
 
 /// The tutorial's examples, with input for the lessons that read some.
+/// A program that never reads its input ends while the test still writes it — always so with
+/// more than a pipe holds: the broken pipe is not a failure (CI, Ubuntu, 10 December 2026).
+#[test]
+fn input_a_program_does_not_read() {
+    same_behaviour_with_input("unread_input", "жаз(\"бітті\");\n", &"х\n".repeat(300_000));
+}
+
 #[test]
 fn tutorial_examples() {
     let programs = programs_in("docs/oqulyq/examples");
@@ -4056,12 +4062,22 @@ fn sound_through_commands_behaves_the_same_compiled() {
     use std::os::unix::fs::PermissionsExt;
     let dir = work_dir().join("sound-commands");
     let _ = fs::remove_dir_all(&dir);
+    // Each stand-in is run once first (`KZA_TEST_WARM`: it ends at once): macOS checks a new
+    // program the first time it runs — about a second, more than five under the load of every
+    // test at once — and the programs below wait for `arecord` at most five seconds.
     let script = |folder: &str, name: &str, text: &str| {
         let bin = dir.join(folder);
         fs::create_dir_all(&bin).unwrap();
         let path = bin.join(name);
+        let text = text.replacen('\n', "\n[ -n \"$KZA_TEST_WARM\" ] && exit 0\n", 1);
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let warm = Command::new(&path).env("KZA_TEST_WARM", "1").status();
+        assert!(
+            warm.as_ref().is_ok_and(|s| s.success()),
+            "{}: {warm:?}",
+            path.display()
+        );
     };
     // 4410 samples, ±12000 by turns of 21: the same level in any piece read.
     let raw: Vec<u8> = (0..4410)
